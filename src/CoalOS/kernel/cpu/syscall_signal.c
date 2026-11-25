@@ -280,17 +280,18 @@ long sc_rt_sigtimedwait(uintptr_t uset, uintptr_t uinfo, uintptr_t uts, size_t s
     p->sig_blocked &= ~set;                 /* the waited-for signals must wake this thread, so they count as unblocked meanwhile */
     uint64_t deadline = timeout_ms > 0 ? timer_uptime_ms() + (uint32_t)timeout_ms : 0;
     for (;;) {
-        uint64_t ready = signal_ready(p) & set;
-        while (ready) {
-            int s = __builtin_ctzll(ready) + 1;
-            ready &= ready - 1;
+        uint64_t ready = signal_ready(p);
+        uint64_t mine = ready & set;
+        while (mine) {
+            int s = __builtin_ctzll(mine) + 1;
+            mine &= mine - 1;
             if (signal_claim(p, s)) { sig = s; break; }
         }
         if (sig) break;
-        if (signal_pending()) { sig = -EINTR; break; }
+        if (ready & ~set) { sig = -EINTR; break; }          /* another signal wants delivery */
         if (timeout_ms == 0 || (deadline && timer_uptime_ms() >= deadline)) { sig = -EAGAIN; break; }
         int rc = deadline ? drv_wait_timeout(&g_signal_sleepers, (uint32_t)(deadline - timer_uptime_ms())) : drv_wait(&g_signal_sleepers);
-        if (rc) { sig = rc; break; }
+        if (rc && rc != -EINTR) { sig = rc; break; }       /* -EINTR: a signal arrived, look at it above */
     }
     p->sig_blocked = saved;
     local_irq_restore(f);
