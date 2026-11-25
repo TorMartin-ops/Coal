@@ -35,10 +35,16 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 22 | pipe | `sc_pipe` |  |
 | 23 | select | `sc_select` | descriptors below 32 |
 | 24 | sched_yield | `sc_sched_yield` |  |
-| 28 | madvise | `sc_madvise` | accepted, no effect |
+| 25 | mremap | `sc_mremap` | private anonymous memory; growing may move the pages; `MREMAP_FIXED` is `ENOSYS` |
+| 26 | msync | `sc_msync` | argument checks only; nothing is shared file-backed |
+| 28 | madvise | `sc_madvise` | `MADV_DONTNEED` zeroes private anonymous pages; other advice is checked and ignored |
 | 32 | dup | `sc_dup` |  |
 | 33 | dup2 | `sc_dup2` |  |
+| 34 | pause | `sc_pause` |  |
 | 35 | nanosleep | `sc_nanosleep` |  |
+| 36 | getitimer | `sc_getitimer` | `ITIMER_REAL` only |
+| 37 | alarm | `sc_alarm` |  |
+| 38 | setitimer | `sc_setitimer` | `ITIMER_REAL` only; one timer per process, delivered to the group |
 | 39 | getpid | `sc_getpid` |  |
 | 41 | socket | `sc_socket` |  |
 | 42 | connect | `sc_connect` |  |
@@ -55,10 +61,11 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 53 | socketpair | `sc_socketpair` | AF_UNIX, SOCK_STREAM only |
 | 54 | setsockopt | `sc_setsockopt` |  |
 | 55 | getsockopt | `sc_getsockopt` |  |
+| 56 | clone | `sc_clone` | `CLONE_VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`, `SYSVSEM`, `SETTLS`, `PARENT_SETTID`, `CHILD_SETTID`, `CHILD_CLEARTID`, `VFORK`, `PARENT`; namespaces are `EINVAL` |
 | 57 | fork | `sc_fork` |  |
-| 58 | vfork | `sc_fork` | same as fork (copy-on-write); the parent does not wait |
+| 58 | vfork | `sc_vfork` | shares the address space; the parent sleeps until the child execs or exits |
 | 59 | execve | `sc_execve` |  |
-| 60 | exit | `sc_exit` |  |
+| 60 | exit | `sc_exit` | ends the calling thread; the group lives until its last thread is gone |
 | 61 | wait4 | `sc_wait4` |  |
 | 62 | kill | `sc_kill` |  |
 | 63 | uname | `sc_uname` |  |
@@ -76,6 +83,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 89 | readlink | `sc_readlink` | EINVAL: no symbolic links |
 | 96 | gettimeofday | `sc_gettimeofday` | served by the vDSO without a system call |
 | 97 | getrlimit | `sc_getrlimit` |  |
+| 98 | getrusage | `sc_getrusage` | `ru_utime` only (all CPU time counts as user time); children read zero |
 | 99 | sysinfo | `sc_sysinfo` | uptime, memory, process count |
 | 102 | getuid | `sc_zero` |  |
 | 103 | syslog | `sc_syslog` |  |
@@ -88,34 +96,69 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 112 | setsid | `sc_setsid` |  |
 | 121 | getpgid | `sc_getpgid` |  |
 | 124 | getsid | `sc_getsid` |  |
+| 127 | rt_sigpending | `sc_rt_sigpending` |  |
+| 128 | rt_sigtimedwait | `sc_rt_sigtimedwait` | `siginfo` carries the signal number only |
+| 130 | rt_sigsuspend | `sc_rt_sigsuspend` |  |
 | 131 | sigaltstack | `sc_sigaltstack` | SA_ONSTACK handlers run on it |
 | 132 | utime | `sc_utime` |  |
 | 137 | statfs | `sc_statfs` |  |
 | 138 | fstatfs | `sc_fstatfs` |  |
 | 140 | getpriority | `sc_getpriority` | `PRIO_PROCESS` only; returns 20 - nice like Linux |
 | 141 | setpriority | `sc_setpriority` | `PRIO_PROCESS` only |
+| 142 | sched_setparam | `sc_sched_setparam` | priority 0 only |
+| 143 | sched_getparam | `sc_sched_getparam` |  |
+| 144 | sched_setscheduler | `sc_sched_setscheduler` | `SCHED_OTHER`, `SCHED_BATCH`, `SCHED_IDLE` (no effect); real-time policies give `EPERM` |
+| 145 | sched_getscheduler | `sc_sched_getscheduler` | always `SCHED_OTHER` |
+| 146 | sched_get_priority_max | `sc_sched_get_priority_max` |  |
+| 147 | sched_get_priority_min | `sc_sched_get_priority_min` |  |
+| 148 | sched_rr_get_interval | `sc_sched_rr_get_interval` | 0 |
+| 149 | mlock | `sc_mlock` | accepted, no effect (no swap) |
+| 150 | munlock | `sc_munlock` |  |
+| 151 | mlockall | `sc_mlockall` |  |
+| 152 | munlockall | `sc_munlockall` |  |
+| 157 | prctl | `sc_prctl` | `PR_SET/GET_PDEATHSIG`, `SET/GET_NAME`, `SET/GET_NO_NEW_PRIVS`, `SET/GET_DUMPABLE`, timer slack, child subreaper (accepted); others `EINVAL` |
 | 158 | arch_prctl | `sc_arch_prctl` | ARCH_SET_FS/GET_FS/SET_GS/GET_GS |
 | 160 | setrlimit | `sc_setrlimit` | CPU, AS, NPROC only (see below) |
 | 162 | sync | `sc_sync` |  |
 | 165 | mount | `sc_mount` | types `fat` (device `hdb`..`hdd` or `/dev/hdX`) and `procfs` |
 | 166 | umount2 | `sc_umount2` |  |
 | 169 | reboot | `sc_reboot` |  |
-| 186 | gettid | `sc_getpid` | same as getpid |
-| 200 | tkill | `sc_tkill` | single-threaded: same as kill |
+| 186 | gettid | `sc_gettid` | the thread id; `getpid` returns the thread group id |
+| 200 | tkill | `sc_tkill` | signal to one thread |
 | 201 | time | `sc_time` | served by the vDSO without a system call |
+| 202 | futex | `do_futex` | `WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, `PRIVATE`, `CLOCK_REALTIME`; other operations `ENOSYS` |
+| 203 | sched_setaffinity | `sc_sched_setaffinity` | one CPU: the mask must contain CPU 0 |
+| 204 | sched_getaffinity | `sc_sched_getaffinity` | returns 8 bytes, CPU 0 |
+| 213 | epoll_create | `sc_epoll_create` |  |
 | 217 | getdents64 | `sc_getdents64` |  |
-| 218 | set_tid_address | `sc_set_tid_address` |  |
-| 228 | clock_gettime | `sc_clock_gettime` | served by the vDSO without a system call for CLOCK_REALTIME and CLOCK_MONOTONIC |
-| 229 | clock_getres | `sc_clock_getres` | 1 ns |
-| 231 | exit_group | `sc_exit` |  |
-| 234 | tgkill | `sc_tgkill` | single-threaded: same as kill |
+| 218 | set_tid_address | `sc_set_tid_address` | per thread |
+| 228 | clock_gettime | `sc_clock_gettime` | vDSO for `CLOCK_REALTIME` and `CLOCK_MONOTONIC`; `MONOTONIC_RAW`, `BOOTTIME` and the coarse clocks read the same sources, process and thread CPU-time clocks from the scheduler |
+| 229 | clock_getres | `sc_clock_getres` | 1 ns, 1 ms for the coarse clocks |
+| 231 | exit_group | `sc_exit_group` | kills every thread of the group |
+| 232 | epoll_wait | `sc_epoll_wait` |  |
+| 233 | epoll_ctl | `sc_epoll_ctl` | see Events below |
+| 234 | tgkill | `sc_tgkill` |  |
 | 257 | openat | `sc_openat` |  |
 | 262 | newfstatat | `sc_newfstatat` | AT_FDCWD and absolute paths |
 | 270 | pselect6 | `sc_pselect6` | temporary signal mask, timespec timeout |
+| 271 | ppoll | `sc_ppoll` | temporary signal mask, timespec timeout |
+| 273 | set_robust_list | `sc_set_robust_list` | walked at thread exit: owner-died is set and one waiter woken |
+| 274 | get_robust_list | `sc_get_robust_list` |  |
+| 281 | epoll_pwait | `sc_epoll_pwait` |  |
+| 282 | signalfd | `sc_signalfd` |  |
+| 283 | timerfd_create | `sc_timerfd_create` | `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME` |
+| 284 | eventfd | `sc_eventfd` |  |
+| 286 | timerfd_settime | `sc_timerfd_settime` | millisecond resolution |
+| 287 | timerfd_gettime | `sc_timerfd_gettime` |  |
 | 288 | accept4 | `sc_accept4` |  |
+| 289 | signalfd4 | `sc_signalfd4` |  |
+| 290 | eventfd2 | `sc_eventfd2` |  |
+| 291 | epoll_create1 | `sc_epoll_create1` |  |
 | 293 | pipe2 | `sc_pipe2` |  |
 | 302 | prlimit64 | `sc_prlimit64` | any process; 64-bit values |
 | 318 | getrandom | `sc_getrandom` | RDRAND, else a TSC-seeded generator |
+| 435 | clone3 | `sc_clone3` | no `set_tid` or `cgroup`; `pidfd` is ignored as on Linux without `CLONE_PIDFD` |
+| 441 | epoll_pwait2 | `sc_epoll_pwait2` |  |
 
 Behaviour worth knowing:
 
@@ -128,7 +171,19 @@ Behaviour worth knowing:
   parent when the process exits, so the parent can read them from the zombie before it reaps it.
 - A process whose parent exits sends it `SIGCHLD` (ignored by default). A parent with a handler
   therefore wakes from `poll` with `EINTR` when a child dies.
-- Single-threaded processes, no users: `getuid` and friends return 0.
+- No users: `getuid` and friends return 0.
+- Threads: a process is a thread group; `getpid` is the group id, `gettid` the thread id (the leader's is the pid). Threads share
+  the address space, descriptor table, signal dispositions and cwd/umask, each by reference count. Signal masks and pending sets are
+  per thread; a signal sent to the process goes to the first thread that does not block it. A fatal signal or `exit_group` ends every
+  thread, `exit` only the caller. `wait4` reports a group once its last thread is gone, whichever thread was the leader.
+  `execve` from a thread ends the others and keeps the process id. `/proc/<pid>/task/<tid>` lists the threads. `rseq` is `ENOSYS`.
+- Futex: waiters are queued by address in the address space for private futexes and by physical page for shared ones; the word is
+  compared under the queue lock, so a wake cannot be lost. Timeouts have millisecond resolution.
+- Events: `epoll`, `eventfd`, `timerfd` and `signalfd` are descriptors like any other and work with `poll`, `select` and `epoll`
+  (pipes, sockets, terminals and the other three kinds). `EPOLLONESHOT` and `EPOLLET` are honoured; after any wake-up in the system
+  every ready edge-triggered item may be reported again, so edge-triggered users must read until `EAGAIN`. `EPOLLEXCLUSIVE` and
+  `EPOLLWAKEUP` are accepted and behave like plain level triggering. `epoll_ctl` keeps no reference to the file: closing it removes
+  the item at the next scan. Nesting an epoll in an epoll is `EINVAL`.
 - Signals: handlers, `sa_mask`, `SA_RESETHAND`, `SA_NODEFER`, `SA_RESTORER` and
   `SA_RESTART` work; delivery happens on return from system calls and interrupts.
   `SIGSTOP`/`SIGTSTP` have no effect (no job control stop).
