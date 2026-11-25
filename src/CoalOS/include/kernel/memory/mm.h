@@ -48,6 +48,7 @@ typedef struct mm_struct {
     void *pgd_phys;             /* physical address of the PML4 */
     spinlock_t lock;            /* protects the VMA tree */
     int map_count;
+    int users;                  /* threads and vfork parents sharing this address space */
     uintptr_t start_code, end_code;
     uintptr_t start_data, end_data;
     uintptr_t start_brk, end_brk;   /* program break (see mm_brk()) */
@@ -56,6 +57,26 @@ typedef struct mm_struct {
 
 /** New empty address space around an existing page directory. */
 mm_struct_t *create_mm(void *pgd_phys);
+
+/** Another task shares mm. mm_put() drops one; the last one destroys the address space (never the one that is loaded). */
+void mm_get(mm_struct_t *mm);
+void mm_put(mm_struct_t *mm);
+
+/** Writes len bytes into mm's memory at addr from the kernel, faulting pages in and breaking copy-on-write. -EFAULT if unmapped. */
+int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len);
+
+/** A kernel pointer (direct map) to the 4-byte aligned word at addr, with the page present and, for write, private to mm.
+ *  NULL if the word is not mapped. Valid until the mapping is removed; use atomic operations on it. */
+uint32_t *mm_user_word(mm_struct_t *mm, uintptr_t addr, bool write);
+
+/** Drops the pages of [start, start+length) but keeps the VMAs (MADV_DONTNEED). */
+int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length);
+
+/** The flags of the VMA containing addr, 0 if unmapped. */
+uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr);
+
+/** The physical address behind addr when it lies in a shared mapping, else 0 (futex keys). */
+uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr);
 
 /** Free all VMAs, user pages and user page tables and the mm itself. The page
  *  directory frame is not freed; its owner releases it with put_frame(). */

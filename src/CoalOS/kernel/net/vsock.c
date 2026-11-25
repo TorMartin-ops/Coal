@@ -360,7 +360,7 @@ static ssize_t vs_send(struct sock *s, const void *buf, size_t len, int flags) {
         if (v->state == VS_CLOSED && v->err) { rc = -v->err; v->err = 0; }
         else if (v->state == VS_CLOSED || (v->peer_shut & VSOCK_SHUTDOWN_RCV) || (v->local_shut & VSOCK_SHUTDOWN_SEND)) {
             rc = -EPIPE;
-            if (!(flags & MSG_NOSIGNAL) && get_current_process()) process_kill((int)get_current_process()->pid, SIGPIPE);
+            if (!(flags & MSG_NOSIGNAL) && get_current_process()) signal_send_thread(get_current_process(), SIGPIPE);
         } else if (v->state != VS_CONNECTED) rc = -ENOTCONN;
         else {
             uint32_t credit = tx_credit(v);

@@ -22,9 +22,7 @@
 _Static_assert(sizeof(struct kstat) == 144 && sizeof(struct kstatfs) == 120, "x86_64 struct stat and statfs sizes");
 
 static void set_cloexec(int fd, bool on) {
-    pcb_t *p = get_current_process();
-    if (fd < 0 || fd >= MAX_FD) return;
-    if (on) p->cloexec |= 1u << fd; else p->cloexec &= ~(1u << fd);
+    if (fd >= 0 && fd < MAX_FD) sys_fd_set_cloexec(fd, on);
 }
 
 //============================================================================
@@ -70,23 +68,14 @@ long sc_dup2(uint32_t oldfd, uint32_t newfd) {
 
 /* F_DUPFD: lowest free descriptor >= min. */
 static long dup_from(uint32_t fd, uint32_t min, bool cloexec) {
-    pcb_t *p = get_current_process();
     sys_file_t *sf = sys_file_get(fd);      /* the reference moves into the table */
+    long r;
 
     if (!sf) return -EBADF;
     if (min >= MAX_FD) { sys_file_put(sf); return -EINVAL; }
-    uintptr_t f = spinlock_acquire_irqsave(&p->fd_table_lock);
-    for (uint32_t i = min; i < MAX_FD; i++) {
-        if (!p->fd_table[i]) {
-            p->fd_table[i] = sf;
-            spinlock_release_irqrestore(&p->fd_table_lock, f);
-            set_cloexec(i, cloexec);
-            return i;
-        }
-    }
-    spinlock_release_irqrestore(&p->fd_table_lock, f);
-    sys_file_put(sf);
-    return -EMFILE;
+    r = sys_fd_install(sf, (int)min, cloexec);
+    if (r < 0) sys_file_put(sf);
+    return r;
 }
 
 long sc_fcntl(uint32_t fd, uint32_t cmd, unsigned long arg) {
@@ -101,7 +90,7 @@ long sc_fcntl(uint32_t fd, uint32_t cmd, unsigned long arg) {
     case F_SETFL:
         if (!(sf = sys_file_get(fd))) return -EBADF;
         if (cmd == F_GETFD) {
-            r = (get_current_process()->cloexec >> fd) & 1 ? FD_CLOEXEC : 0;
+            r = sys_fd_cloexec((int)fd) ? FD_CLOEXEC : 0;
         } else if (cmd == F_GETFL) {
             r = (sf->flags & ~(O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY)) | LINUX_O_LARGEFILE;
         } else {
@@ -347,9 +336,9 @@ long sc_fchmod(uint32_t fd, uint32_t mode) {
 
 long sc_umask(uint32_t mask) {
     pcb_t *p = get_current_process();
-    uint32_t old = p->umask;
+    uint32_t old = p->fs->umask;
 
-    p->umask = mask & 0777;
+    p->fs->umask = mask & 0777;
     return old;
 }
 
@@ -407,12 +396,12 @@ long sc_chdir(uintptr_t path) {
     if (err) return err;
     if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
     if (strlen(kpath) >= CWD_MAX) return -ENAMETOOLONG;
-    strcpy(get_current_process()->cwd, kpath);
+    strcpy(get_current_process()->fs->cwd, kpath);
     return 0;
 }
 
 long sc_getcwd(uintptr_t buf, size_t size) {
-    const char *cwd = get_current_process()->cwd;
+    const char *cwd = get_current_process()->fs->cwd;
     size_t len = strlen(cwd) + 1;
 
     if (size < len) return -ERANGE;

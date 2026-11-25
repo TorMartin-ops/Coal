@@ -77,6 +77,7 @@ mm_struct_t *create_mm(void *pgd_phys) {
         return NULL;
     memset(mm, 0, sizeof(*mm));
     mm->pgd_phys = pgd_phys;
+    mm->users = 1;
     rb_tree_init(&mm->vma_tree);
     spinlock_init(&mm->lock);
     return mm;
@@ -462,4 +463,58 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
         a = seg_end;
     }
     return true;
+}
+
+int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len) {
+    const uint8_t *in = src;
+
+    while (len) {
+        size_t n = PAGE_SIZE - (addr & PAGING_OFFSET_MASK);
+
+        if (n > len)
+            n = len;
+        if (!mm_access_ok(mm, addr, n, true, true))
+            return -EFAULT;
+        pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+        if (!pte || !(*pte & PAGE_PRESENT))
+            return -EFAULT;
+        memcpy((uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK), in, n);
+        addr += n;
+        in += n;
+        len -= n;
+    }
+    return 0;
+}
+
+uint32_t *mm_user_word(mm_struct_t *mm, uintptr_t addr, bool write) {
+    if ((addr & 3) || !mm_access_ok(mm, addr, 4, write, true))
+        return NULL;
+    pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+    if (!pte || !(*pte & PAGE_PRESENT))
+        return NULL;
+    return (uint32_t *)((uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK));
+}
+
+uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
+    bool shared = v && (v->vm_flags & VM_SHARED);
+    spinlock_release_irqrestore(&mm->lock, flags);
+    if (!shared || !mm_access_ok(mm, addr, 1, false, true))
+        return 0;
+    pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+    return pte && (*pte & PAGE_PRESENT) ? (*pte & PAGING_ADDR_MASK) | (addr & PAGING_OFFSET_MASK) : 0;
+}
+
+uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr) {
+    uintptr_t f = spinlock_acquire_irqsave(&mm->lock);
+    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
+    uint32_t flags = v ? v->vm_flags : 0;
+
+    spinlock_release_irqrestore(&mm->lock, f);
+    return flags;
+}
+
+int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length) {
+    return paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
 }

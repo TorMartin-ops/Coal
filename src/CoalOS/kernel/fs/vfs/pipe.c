@@ -108,7 +108,7 @@ static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
     }
     if (done) drv_wake_all(&p->wait);
     local_irq_restore(fl);
-    if (rc == -EPIPE) process_kill(get_current_process()->pid, SIGPIPE);
+    if (rc == -EPIPE) signal_send_thread(get_current_process(), SIGPIPE);
     return done ? (ssize_t)done : rc;
 }
 

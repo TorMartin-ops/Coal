@@ -22,7 +22,7 @@
 #define SNAPSHOT_MAX 640
 
 
-enum kind { K_ROOT, K_PIDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX };
 
 struct node {
     enum kind kind;
@@ -40,25 +40,6 @@ static int pf(char *buf, size_t size, const char *fmt, ...) {
     return n;
 }
 
-/* ---- Process accessors (weak fallbacks: only the calling process) ---------- */
-
-__attribute__((weak)) int proc_info_get(uint32_t pid, proc_info_t *out) {
-    pcb_t *p = get_current_process();
-    if (!p || p->pid != pid) return -ESRCH;
-    memset(out, 0, sizeof(*out));
-    out->pid = p->pid;
-    out->ppid = p->ppid;
-    out->state = 'R';
-    strcpy(out->name, "?");
-    return 0;
-}
-
-__attribute__((weak)) int proc_info_list(uint32_t *pids, int max) {
-    pcb_t *p = get_current_process();
-    if (!p || max < 1) return 0;
-    pids[0] = p->pid;
-    return 1;
-}
 
 /* ---- Rendering ------------------------------------------------------------ */
 
@@ -113,8 +94,8 @@ static size_t render(const struct node *n, char *out) {
             char hits[24];
             rlimit_hits_text(pi.rl_hits, hits, sizeof(hits));
             return (size_t)pf(out, SNAPSHOT_MAX,
-                              "Name:\t%s\nState:\t%c\nPid:\t%u\nPPid:\t%u\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nRlimitHits:\t%s\n",
-                              pi.name, pi.state, pi.pid, pi.ppid, pi.uid[0], pi.uid[1], pi.uid[2], pi.uid[1],
+                              "Name:\t%s\nState:\t%c\nTgid:\t%u\nPid:\t%u\nPPid:\t%u\nThreads:\t%u\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nRlimitHits:\t%s\n",
+                              pi.name, pi.state, pi.tgid, pi.pid, pi.ppid, pi.nthreads, pi.uid[0], pi.uid[1], pi.uid[2], pi.uid[1],
                               pi.gid[0], pi.gid[1], pi.gid[2], pi.gid[1], hits);
         }
     case K_STAT:                                    /* fields 1-7 are real; the accounting fields are not tracked and read 0 */
@@ -174,14 +155,14 @@ static int open_node(enum kind kind, uint32_t pid, int flags, vnode_t *v) {
 }
 
 static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode_t *v) {
-    const char *c[2] = { NULL, NULL };
-    size_t cl[2] = { 0, 0 };
+    const char *c[4] = { NULL, NULL, NULL, NULL };
+    size_t cl[4] = { 0, 0, 0, 0 };
     int nc = 0;
     if (!strcmp(path, "/sys/kernel/pid_max") || !strcmp(path, "sys/kernel/pid_max")) return open_node(K_PIDMAX, 0, flags, v);
     for (const char *p = path; *p;) {
         while (*p == '/') p++;
         if (!*p) break;
-        if (nc == 2) return -ENOENT;
+        if (nc == 4) return -ENOENT;
         c[nc] = p;
         while (*p && *p != '/') p++;
         cl[nc] = (size_t)(p - c[nc]);
@@ -200,20 +181,36 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
         else if (nc == 1 && cl[0] == 10 && !strncmp(c[0], "interrupts", 10)) kind = K_INTERRUPTS;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "cmdline", 7)) kind = K_KCMDLINE;
         else {
+            int leaf = 1;                           /* index of the component after the pid, or of the file in a task directory */
             if (cl[0] == 4 && !strncmp(c[0], "self", 4)) {
                 pcb_t *cur = get_current_process();
                 if (!cur) return -ENOENT;
-                pid = cur->pid;
+                pid = cur->tg->tgid;
             } else if (!parse_pid(c[0], cl[0], &pid)) {
                 return -ENOENT;
             }
             if (proc_info_get(pid, &pi) < 0) return -ENOENT;
             kind = K_PIDDIR;
-            if (nc == 2) {
-                if (cl[1] == 6 && !strncmp(c[1], "status", 6)) kind = K_STATUS;
-                else if (cl[1] == 7 && !strncmp(c[1], "cmdline", 7)) kind = K_CMDLINE;
-                else if (cl[1] == 4 && !strncmp(c[1], "stat", 4)) kind = K_STAT;
+            if (nc >= 2 && cl[1] == 4 && !strncmp(c[1], "task", 4)) {     /* /proc/<pid>/task[/<tid>[/file]] */
+                uint32_t tids[MAX_PIDS], tid = 0;
+                kind = K_TASKDIR;
+                if (nc >= 3) {
+                    int cnt = proc_info_tasks(pid, tids, MAX_PIDS), i = 0;
+                    if (!parse_pid(c[2], cl[2], &tid)) return -ENOENT;
+                    while (i < cnt && tids[i] != tid) i++;
+                    if (i == cnt) return -ENOENT;
+                    pid = tid;
+                    kind = K_PIDDIR;
+                    leaf = 3;
+                }
+            }
+            if (nc == leaf + 1 && kind == K_PIDDIR) {
+                if (cl[leaf] == 6 && !strncmp(c[leaf], "status", 6)) kind = K_STATUS;
+                else if (cl[leaf] == 7 && !strncmp(c[leaf], "cmdline", 7)) kind = K_CMDLINE;
+                else if (cl[leaf] == 4 && !strncmp(c[leaf], "stat", 4)) kind = K_STAT;
                 else return -ENOENT;
+            } else if (nc > leaf + 1 || (nc == leaf + 1 && kind == K_TASKDIR && nc != 2)) {
+                return -ENOENT;
             }
         }
     }
@@ -237,7 +234,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
     static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "self" };
-    static const char *const pid_names[] = { "status", "cmdline", "stat" };
+    static const char *const pid_names[] = { "status", "cmdline", "stat", "task" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
     out->type = DT_DIR;
@@ -245,10 +242,16 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
 
     if (i < 2) {
         strcpy(out->name, i == 0 ? "." : "..");
+    } else if (n->kind == K_TASKDIR) {
+        uint32_t tids[MAX_PIDS];
+        int cnt = proc_info_tasks(n->pid, tids, MAX_PIDS);
+        if (cnt < 0 || (int)(i - 2) >= cnt) return 0;
+        pf(out->name, sizeof(out->name), "%u", tids[i - 2]);
+        out->ino = 1000 + tids[i - 2];
     } else if (n->kind == K_PIDDIR) {
-        if (i - 2 >= 3) return 0;
+        if (i - 2 >= 4) return 0;
         strcpy(out->name, pid_names[i - 2]);
-        out->type = DT_REG;
+        out->type = i - 2 == 3 ? DT_DIR : DT_REG;
         out->ino = 100 + i;
     } else if (i - 2 < 7) {
         strcpy(out->name, root_names[i - 2]);

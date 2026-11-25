@@ -11,7 +11,7 @@
 #include <kernel/cpu/isr_frame.h>
 #include <kernel/cpu/linux_abi.h>
 
-#define NR_SYSCALLS 335
+#define NR_SYSCALLS 450
 
 /** Entry point called by syscall.asm with the saved register frame. */
 void syscall_dispatch(isr_frame_t *regs);

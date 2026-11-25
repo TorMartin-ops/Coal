@@ -10,6 +10,8 @@
 #include "syscall_internal.h"
 #include <kernel/lib/string.h>
 #include <kernel/process/fpu.h>
+#include <kernel/drivers/wait.h>
+#include <kernel/drivers/timer/pit.h>
 
 #define KSIGSET_SIZE    8                       /* bytes in the kernel sigset_t */
 #define UNBLOCKABLE     (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
@@ -40,7 +42,7 @@ struct ucontext {
 struct rt_sigframe {
     uint64_t pretcode;                          /* the handler "returns" into the user's SA_RESTORER stub */
     struct ucontext uc;
-    uint8_t  info[128];                         /* siginfo_t: only si_signo is filled */
+    uint8_t  info[128];                         /* siginfo_t: signo, code and sender */
 };
 
 _Static_assert(sizeof(struct sigcontext) == 256 && sizeof(struct ucontext) == 304, "x86_64 ucontext layout");
@@ -49,7 +51,7 @@ int signal_disposition(struct pcb *p, int sig) {
     uintptr_t h;
 
     if (sig == SIGKILL || sig == SIGSTOP) return SIGDISP_DEFAULT;
-    h = p->sigact[sig].handler;
+    h = p->sighand->act[sig].handler;
     if (h == SIG_IGN) return SIGDISP_IGNORE;
     return (p->sig_blocked & SIGBIT(sig)) || h > SIG_IGN ? SIGDISP_HOLD : SIGDISP_DEFAULT;
 }
@@ -64,10 +66,13 @@ long sc_rt_sigaction(uint32_t sig, uintptr_t uact, uintptr_t uoact, size_t size)
         if (copy_from_user(&act, (const void *)uact, sizeof(act)) != 0) return -EFAULT;
         if (act.handler > SIG_IGN && !(act.flags & SA_RESTORER)) return -EINVAL;   /* there is no default trampoline */
     }
-    if (uoact && copy_to_user((void *)uoact, &ps->sigact[sig], sizeof(act)) != 0) return -EFAULT;
+    if (uoact && copy_to_user((void *)uoact, &ps->sighand->act[sig], sizeof(act)) != 0) return -EFAULT;
     if (uact) {
-        ps->sigact[sig] = (struct sigact){ act.handler, act.flags, act.restorer, act.mask };
-        if (act.handler == SIG_IGN) ps->pending_signals &= ~SIGBIT(sig);
+        ps->sighand->act[sig] = (struct sigact){ act.handler, act.flags, act.restorer, act.mask };
+        if (act.handler == SIG_IGN) {                   /* an ignored signal is discarded wherever it is pending */
+            __atomic_fetch_and(&ps->pending_signals, ~SIGBIT(sig), __ATOMIC_ACQ_REL);
+            __atomic_fetch_and(&ps->tg->shared_pending, ~SIGBIT(sig), __ATOMIC_ACQ_REL);
+        }
     }
     return 0;
 }
@@ -147,12 +152,12 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
     uint64_t ready;
     int sig;
 
-    if (!(ready = p->pending_signals & ~p->sig_blocked)) return;
+    if (!(ready = signal_ready(p))) return;
     for (sig = 1; sig <= NSIG; sig++)
-        if ((ready & SIGBIT(sig)) && p->sigact[sig].handler > SIG_IGN) break;
+        if ((ready & SIGBIT(sig)) && p->sighand->act[sig].handler > SIG_IGN && signal_claim(p, sig)) break;
     if (sig > NSIG) return;
 
-    struct sigact act = p->sigact[sig];
+    struct sigact act = p->sighand->act[sig];
     struct rt_sigframe f;
 
     if (restart_nr != SIGNAL_NO_RESTART && (act.flags & SA_RESTART)) {   /* the saved context re-executes "syscall" with the same arguments */
@@ -170,6 +175,8 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
 
     f.pretcode = act.restorer;
     *(int32_t *)f.info = sig;
+    *(int32_t *)(f.info + 8) = p->sig_claimed.code;          /* si_code, then si_pid and si_uid of _kill */
+    *(uint32_t *)(f.info + 16) = p->sig_claimed.pid;
     uint64_t old_mask = p->sig_restore ? p->sig_saved : p->sig_blocked;     /* what sigreturn restores */
     p->sig_restore = false;
     f.uc.sigmask = old_mask;
@@ -184,13 +191,12 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
 
     bool have_fpu = fpu_save_current();         /* the handler may use the FPU: keep the interrupted state in the frame */
     if (have_fpu) f.uc.sc.fpstate = fp;
-    p->pending_signals &= ~SIGBIT(sig);
     if (copy_to_user((void *)sp, &f, sizeof(f)) != 0 ||
         (have_fpu && copy_to_user((void *)fp, fpu_area(p), FPU_AREA_SIZE) != 0))
         process_exit(SIGSEGV);                  /* no usable stack: Linux forces SIGSEGV */
 
     p->sig_blocked |= (act.mask | ((act.flags & SA_NODEFER) ? 0 : SIGBIT(sig))) & ~UNBLOCKABLE;
-    if (act.flags & SA_RESETHAND) p->sigact[sig] = (struct sigact){0};
+    if (act.flags & SA_RESETHAND) p->sighand->act[sig] = (struct sigact){0};
     regs->rip = act.handler;
     regs->rsp = sp;
     regs->rdi = sig;
@@ -223,4 +229,77 @@ long sc_rt_sigreturn(void) {
         if (copy_from_user(fx, (const void *)sc->fpstate, sizeof(fx)) == 0) fpu_restore_current(fx);
     }
     return regs->rax;                           /* the dispatcher stores this back into rax */
+}
+
+//============================================================================
+// Waiting for signals: pause, sigsuspend, sigpending, sigtimedwait
+//============================================================================
+
+static drv_waitq_t g_signal_sleepers;       /* nobody wakes it: a signal ends the wait */
+
+long sc_pause(void) {
+    uintptr_t f = local_irq_save();
+    int rc = 0;
+
+    while (!rc) rc = drv_wait(&g_signal_sleepers);
+    local_irq_restore(f);
+    return rc;
+}
+
+long sc_rt_sigsuspend(uintptr_t uset, size_t size) {
+    long rc = signal_mask_swap(uset, size);
+
+    return rc ? rc : sc_pause();            /* the old mask comes back when a handler returns or the call ends */
+}
+
+long sc_rt_sigpending(uintptr_t uset, size_t size) {
+    pcb_t *p = get_current_process();
+    uint64_t set = (p->pending_signals | p->tg->shared_pending) & p->sig_blocked;
+
+    if (size != KSIGSET_SIZE) return -EINVAL;
+    return copy_to_user((void *)uset, &set, sizeof(set)) ? -EFAULT : 0;
+}
+
+long sc_rt_sigtimedwait(uintptr_t uset, uintptr_t uinfo, uintptr_t uts, size_t size) {
+    pcb_t *p = get_current_process();
+    uint64_t set, saved = p->sig_blocked;
+    struct linux_timespec ts;
+    int32_t timeout_ms = -1;
+    long sig = 0;
+
+    if (size != KSIGSET_SIZE) return -EINVAL;
+    if (copy_from_user(&set, (const void *)uset, sizeof(set)) != 0) return -EFAULT;
+    set &= ~UNBLOCKABLE;
+    if (uts) {
+        if (copy_from_user(&ts, (const void *)uts, sizeof(ts)) != 0) return -EFAULT;
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) return -EINVAL;
+        uint64_t ms = ((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + 999999) / 1000000;
+        timeout_ms = ms > 0x7fffffff ? -1 : (int32_t)ms;
+    }
+    uintptr_t f = local_irq_save();
+    p->sig_blocked &= ~set;                 /* the waited-for signals must wake this thread, so they count as unblocked meanwhile */
+    uint64_t deadline = timeout_ms > 0 ? timer_uptime_ms() + (uint32_t)timeout_ms : 0;
+    for (;;) {
+        uint64_t ready = signal_ready(p) & set;
+        while (ready) {
+            int s = __builtin_ctzll(ready) + 1;
+            ready &= ready - 1;
+            if (signal_claim(p, s)) { sig = s; break; }
+        }
+        if (sig) break;
+        if (signal_pending()) { sig = -EINTR; break; }
+        if (timeout_ms == 0 || (deadline && timer_uptime_ms() >= deadline)) { sig = -EAGAIN; break; }
+        int rc = deadline ? drv_wait_timeout(&g_signal_sleepers, (uint32_t)(deadline - timer_uptime_ms())) : drv_wait(&g_signal_sleepers);
+        if (rc) { sig = rc; break; }
+    }
+    p->sig_blocked = saved;
+    local_irq_restore(f);
+    if (sig > 0 && uinfo) {
+        uint8_t info[128] = { 0 };
+        *(int32_t *)info = (int32_t)sig;
+        *(int32_t *)(info + 8) = p->sig_claimed.code;
+        *(uint32_t *)(info + 16) = p->sig_claimed.pid;
+        if (copy_to_user((void *)uinfo, info, sizeof(info)) != 0) return -EFAULT;
+    }
+    return sig;
 }

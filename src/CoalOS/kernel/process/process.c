@@ -18,6 +18,9 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/mm.h>
 #include <kernel/memory/paging_process.h>
+#include <kernel/memory/uaccess.h>
+#include <kernel/process/futex.h>
+#include <kernel/drivers/timer/timer.h>
 
 #define USER_EFLAGS 0x202                 /* IF set */
 
@@ -33,10 +36,20 @@ static uintptr_t kstack_next = KSTACK_VA_START;
 static uintptr_t kstack_free[KSTACK_FREE_MAX];
 static unsigned  kstack_nfree;
 
-static pcb_t *g_all;                      /* every live process */
-static pcb_t *g_dead;                     /* exited with no parent to wait for them */
-static void dead_push(pcb_t *p) { p->dead_next = g_dead; g_dead = p; }
-static uint32_t g_next_pid = 1;
+static spinlock_t g_tasklist;             /* protects the lists below and the links of every group */
+static pcb_t     *g_all;                  /* every live thread */
+static pcb_t     *g_dead;                 /* exited threads whose stack is still to be freed */
+static tgroup_t  *g_groups;               /* every group, zombies included */
+static tgroup_t  *g_dead_groups;          /* zombie groups nobody waits for */
+static uint32_t   g_next_pid = 1;
+
+#define IRQS_OFF(flags) ((flags) & ~(uintptr_t)0x200)     /* RFLAGS with IF cleared */
+
+uintptr_t tasklist_lock(void) { return spinlock_acquire_irqsave(&g_tasklist); }
+void tasklist_unlock(uintptr_t flags) { spinlock_release_irqrestore(&g_tasklist, flags); }
+
+/* Drops the tasklist lock but keeps interrupts off, so a sleeper can enqueue itself before a wake-up can run. */
+static void tasklist_unlock_irqs_off(uintptr_t flags) { spinlock_release_irqrestore(&g_tasklist, IRQS_OFF(flags)); }
 
 pcb_t *get_current_process(void) {
     tcb_t *t = get_current_task();
@@ -100,92 +113,97 @@ void process_init_user_frame(isr_frame_t *f, uintptr_t entry, uintptr_t sp) {
     f->rflags = USER_EFLAGS;
 }
 
-/* ---- PCB bookkeeping -------------------------------------------------- */
+/* ---- lookup ---------------------------------------------------------------- */
 
+/* A number is free when no thread has it as its id and no group (zombies too) has it as its tgid. */
 static uint32_t alloc_pid_locked(void) {
     for (;;) {
         uint32_t pid = g_next_pid++;
         if (g_next_pid > 32767) g_next_pid = 2;
         pcb_t *p = g_all;
         while (p && p->pid != pid) p = p->all_next;
-        if (!p) return pid;
+        tgroup_t *g = g_groups;
+        while (g && g->tgid != pid) g = g->all_next;
+        if (!p && !g) return pid;
     }
 }
 
-pcb_t *process_find(uint32_t pid) {
+pcb_t *process_find(uint32_t tid) {
     pcb_t *p = g_all;
-    while (p && p->pid != pid) p = p->all_next;
+    while (p && p->pid != tid) p = p->all_next;
     return p;
 }
 
-pcb_t *process_all(void) {
-    return g_all;
+tgroup_t *tg_find(uint32_t tgid) {
+    tgroup_t *g = g_groups;
+    while (g && g->tgid != tgid) g = g->all_next;
+    return g;
 }
 
-static pcb_t *pcb_new(void) {
-    pcb_t *p = kmalloc(sizeof(*p));
+pcb_t *process_all(void) { return g_all; }
+tgroup_t *tg_all(void) { return g_groups; }
 
-    if (!p) return NULL;
-    memset(p, 0, sizeof(*p));
-    spinlock_init(&p->fd_table_lock);
-    p->task.process = p;
-    strcpy(p->cwd, "/");
-    p->umask = 022;
-    rlimit_init(p);
-    if (!kstack_alloc(p)) { kfree(p); return NULL; }
-    return p;
+/* ---- state shared through clone flags ------------------------------------------ */
+
+struct files *files_alloc(void) {
+    struct files *f = kmalloc(sizeof(*f));
+
+    if (!f) return NULL;
+    memset(f, 0, sizeof(*f));
+    f->refs = 1;
+    spinlock_init(&f->lock);
+    return f;
 }
 
-/** Gives p a pid and links it into the process lists. */
-static void pcb_publish(pcb_t *p, pcb_t *parent) {
-    uintptr_t flags = local_irq_save();
+/* A copy of src's table: the descriptors share the open files. */
+static struct files *files_dup(struct files *src) {
+    struct files *f = files_alloc();
 
-    p->pid = alloc_pid_locked();
-    p->all_next = g_all;
-    g_all = p;
-    if (parent) {
-        p->parent = parent;
-        p->ppid = parent->pid;
-        p->pgid = parent->pgid;
-        p->sid = parent->sid;
-        p->sibling = parent->children;
-        parent->children = p;
-    } else {
-        p->pgid = p->sid = p->pid;
-    }
-    local_irq_restore(flags);
+    if (!f) return NULL;
+    uintptr_t fl = spinlock_acquire_irqsave(&src->lock);
+    memcpy(f->cloexec, src->cloexec, sizeof(f->cloexec));
+    for (int fd = 0; fd < MAX_FD; fd++)
+        f->fd[fd] = src->fd[fd] ? sys_file_ref(src->fd[fd]) : NULL;
+    spinlock_release_irqrestore(&src->lock, fl);
+    return f;
 }
 
-static void unlink_from(pcb_t **list, pcb_t *p, size_t next_off) {
-    while (*list && *list != p) list = (pcb_t **)((char *)*list + next_off);
-    if (*list) *list = *(pcb_t **)((char *)p + next_off);
+void files_put(struct files *f) {
+    if (!f || __atomic_fetch_sub(&f->refs, 1, __ATOMIC_ACQ_REL) != 1) return;
+    for (int fd = 0; fd < MAX_FD; fd++)
+        if (f->fd[fd]) sys_file_put(f->fd[fd]);
+    kfree(f);
 }
 
-/** Final release of a process that has fully stopped running. */
-static void pcb_free(pcb_t *p) {
-    uintptr_t flags = local_irq_save();
-    unlink_from(&g_all, p, offsetof(pcb_t, all_next));
-    local_irq_restore(flags);
-    fpu_release(p);
-    kstack_free_pages(p);
-    kfree(p);
+static struct sighand *sighand_dup(const struct sighand *src) {
+    struct sighand *h = kmalloc(sizeof(*h));
+
+    if (!h) return NULL;
+    if (src) *h = *src; else memset(h, 0, sizeof(*h));
+    h->refs = 1;
+    return h;
 }
 
-void process_reap_orphans(void) {
-    for (;;) {
-        uintptr_t flags = local_irq_save();
-        pcb_t *p = g_dead;
-        if (p) g_dead = p->dead_next;
-        local_irq_restore(flags);
-        if (!p) return;
-        pcb_free(p);
-    }
+void sighand_put(struct sighand *h) {
+    if (h && __atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) kfree(h);
 }
 
-/* ---- open files --------------------------------------------------------- */
+static struct fs_info *fs_dup(const struct fs_info *src) {
+    struct fs_info *fs = kmalloc(sizeof(*fs));
+
+    if (!fs) return NULL;
+    if (src) *fs = *src;
+    else { memset(fs, 0, sizeof(*fs)); strcpy(fs->cwd, "/"); fs->umask = 022; }
+    fs->refs = 1;
+    return fs;
+}
+
+void fs_put(struct fs_info *fs) {
+    if (fs && __atomic_fetch_sub(&fs->refs, 1, __ATOMIC_ACQ_REL) == 1) kfree(fs);
+}
 
 /** stdin, stdout and stderr share one open file on /dev/console. */
-static void fds_init_std(pcb_t *p) {
+static void files_init_std(struct files *files) {
     sys_file_t *sf = kmalloc(sizeof(*sf));
 
     if (!sf) return;
@@ -194,136 +212,339 @@ static void fds_init_std(pcb_t *p) {
     sf->vfs_file = create_console_file(O_RDWR);
     if (!sf->vfs_file) { kfree(sf); return; }
     sf->dups = 2;
-    p->fd_table[0] = p->fd_table[1] = p->fd_table[2] = sf;
-}
-
-static void fds_close_all(pcb_t *p) {
-    for (int i = 0; i < MAX_FD; i++) {
-        uintptr_t flags = spinlock_acquire_irqsave(&p->fd_table_lock);
-        sys_file_t *sf = p->fd_table[i];
-        p->fd_table[i] = NULL;
-        spinlock_release_irqrestore(&p->fd_table_lock, flags);
-        if (sf) sys_file_put(sf);
-    }
+    files->fd[0] = files->fd[1] = files->fd[2] = sf;
 }
 
 /* ---- creation ------------------------------------------------------------ */
+
+static pcb_t *pcb_new(void) {
+    pcb_t *p = kmalloc(sizeof(*p));
+
+    if (!p) return NULL;
+    memset(p, 0, sizeof(*p));
+    p->task.process = p;
+    if (!kstack_alloc(p)) { kfree(p); return NULL; }
+    return p;
+}
+
+static void alarm_expired(struct ktimer *t);
+
+static tgroup_t *tg_new(void) {
+    tgroup_t *tg = kmalloc(sizeof(*tg));
+
+    if (!tg) return NULL;
+    memset(tg, 0, sizeof(*tg));
+    rlimit_init(tg);
+    tg->itimer_real.fn = alarm_expired;
+    return tg;
+}
+
+/** Gives p its id and links it in: as the first thread of the new group tg, or as one more thread of an existing group.
+ *  parent is the group that will wait for a new group (NULL: nobody). */
+static void pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group) {
+    uintptr_t flags = tasklist_lock();
+
+    p->pid = alloc_pid_locked();
+    p->tg = tg;
+    p->all_next = g_all;
+    g_all = p;
+    if (new_group) {
+        tg->tgid = p->pid;
+        tg->all_next = g_groups;
+        g_groups = tg;
+        if (parent) {
+            tg->parent = parent;
+            tg->pgid = parent->pgid;
+            tg->sid = parent->sid;
+            tg->sibling = parent->children;
+            parent->children = tg;
+        } else {
+            tg->pgid = tg->sid = tg->tgid;
+        }
+        tg->threads = p;
+    } else {
+        pcb_t **pp = &tg->threads;
+        while (*pp) pp = &(*pp)->thread_next;     /* the leader stays first */
+        *pp = p;
+    }
+    tg->nr_live++;
+    tasklist_unlock(flags);
+}
+
+/** Final release of a thread that has fully stopped running. */
+static void pcb_free(pcb_t *p) {
+    fpu_release(p);
+    kstack_free_pages(p);
+    kfree(p);
+}
+
+static void tg_unlink_all(tgroup_t *tg) {
+    for (tgroup_t **pp = &g_groups; *pp; pp = &(*pp)->all_next)
+        if (*pp == tg) { *pp = tg->all_next; break; }
+}
+
+void process_reap_orphans(void) {
+    for (;;) {
+        uintptr_t flags = tasklist_lock();
+        pcb_t *p = g_dead;
+        tgroup_t *g = g_dead_groups;
+        if (p) g_dead = p->dead_next;
+        else if (g) { g_dead_groups = g->dead_next; tg_unlink_all(g); }
+        tasklist_unlock(flags);
+        if (p) pcb_free(p);
+        else if (g) kfree(g);
+        else return;
+    }
+}
 
 pcb_t *create_user_process(const char *path) {
     const char *argv[2] = { path, NULL };
     const char *envp[1] = { NULL };
     exec_image_t img;
     pcb_t *p = pcb_new();
+    tgroup_t *tg = tg_new();
 
-    if (!p) return NULL;
-    if (exec_build_image(path, argv, envp, &img) != 0) { kstack_free_pages(p); kfree(p); return NULL; }
+    if (!p || !tg) goto fail;
+    p->sighand = sighand_dup(NULL);
+    p->files = files_alloc();
+    p->fs = fs_dup(NULL);
+    if (!p->sighand || !p->files || !p->fs || exec_build_image(path, argv, envp, &img) != 0) goto fail;
     p->mm = img.mm;
     p->page_directory_phys = img.mm->pgd_phys;
+    p->tg = tg;                                     /* exec_set_name() records argv there */
     exec_set_name(p, path, argv);
-    fds_init_std(p);
+    files_init_std(p->files);
     process_init_user_frame(user_regs_of(p), img.entry, img.sp);
     process_set_entry_frame(p);
-    pcb_publish(p, NULL);
+    pcb_publish(p, tg, NULL, true);
     return p;
+fail:
+    if (p) { sighand_put(p->sighand); files_put(p->files); fs_put(p->fs); kstack_free_pages(p); kfree(p); }
+    kfree(tg);
+    return NULL;
 }
 
 pcb_t *process_spawn_kernel(const char *name, void (*entry)(void)) {
     pcb_t *p = pcb_new();
+    tgroup_t *tg = tg_new();
 
-    if (!p) return NULL;
+    if (!p || !tg) { if (p) { kstack_free_pages(p); kfree(p); } kfree(tg); return NULL; }
+    p->sighand = sighand_dup(NULL);
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->task.context = scheduler_make_context(p->kernel_stack_vaddr_top, entry, 0x202);
-    pcb_publish(p, NULL);
+    pcb_publish(p, tg, NULL, true);
     scheduler_add_task(p);
     return p;
 }
 
-int process_fork(const isr_frame_t *regs) {
-    pcb_t *parent = get_current_process();
-    pcb_t *child;
-    mm_struct_t *mm;
-    isr_frame_t *f;
+/* CLONE_VFORK: the parent sleeps until the child has its own address space or is gone. */
+static void vfork_release(pcb_t *child) {
+    pcb_t *parent = child->vfork_parent;
 
+    if (!parent) return;
+    uintptr_t flags = local_irq_save();
+    child->vfork_parent = NULL;
+    parent->vfork_pending = false;
+    drv_wake_queue(&parent->vfork_wait);
+    local_irq_restore(flags);
+}
+
+void process_vfork_release(pcb_t *p) { vfork_release(p); }
+
+static long clone_check(const struct clone_args *a) {
+    uint64_t fl = a->flags;
+    const uint64_t known = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_PTRACE | CLONE_VFORK | CLONE_PARENT |
+                           CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID |
+                           CLONE_DETACHED | CLONE_UNTRACED | CLONE_CHILD_SETTID | CLONE_IO;
+
+    if (fl & ~known) return -EINVAL;
+    if ((fl & CLONE_THREAD) && !(fl & CLONE_SIGHAND)) return -EINVAL;
+    if ((fl & CLONE_SIGHAND) && !(fl & CLONE_VM)) return -EINVAL;
+    if ((fl & CLONE_THREAD) && (fl & CLONE_PARENT)) return -EINVAL;
+    if (a->exit_signal > NSIG) return -EINVAL;
+    if ((fl & CLONE_PARENT_SETTID) && !access_ok(VERIFY_WRITE, (void *)a->parent_tid, 4)) return -EFAULT;
+    if ((fl & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && !access_ok(VERIFY_WRITE, (void *)a->child_tid, 4)) return -EFAULT;
+    return 0;
+}
+
+long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
+    pcb_t *parent = get_current_process(), *child;
+    uint64_t fl = a->flags;
+    tgroup_t *tg = NULL;
+    long err = clone_check(a);
+
+    if (err) return err;
     if (!parent || !parent->mm) return -ESRCH;
     if (!rlimit_fork_allowed(parent)) return -EAGAIN;
     child = pcb_new();
     if (!child) return -EAGAIN;
-    mm = dup_mm(parent->mm);
-    if (!mm) { kstack_free_pages(child); kfree(child); return -ENOMEM; }
 
-    child->mm = mm;
-    child->page_directory_phys = mm->pgd_phys;
+    err = -ENOMEM;
+    if (fl & CLONE_VM) { mm_get(parent->mm); child->mm = parent->mm; }
+    else child->mm = dup_mm(parent->mm);
+    if (!child->mm) goto fail;
+    child->page_directory_phys = child->mm->pgd_phys;
+    if (fl & CLONE_FILES) { __atomic_fetch_add(&parent->files->refs, 1, __ATOMIC_ACQ_REL); child->files = parent->files; }
+    else child->files = files_dup(parent->files);
+    if (fl & CLONE_SIGHAND) { __atomic_fetch_add(&parent->sighand->refs, 1, __ATOMIC_ACQ_REL); child->sighand = parent->sighand; }
+    else child->sighand = sighand_dup(parent->sighand);
+    if (fl & CLONE_FS) { __atomic_fetch_add(&parent->fs->refs, 1, __ATOMIC_ACQ_REL); child->fs = parent->fs; }
+    else child->fs = fs_dup(parent->fs);
+    if (!child->files || !child->sighand || !child->fs) goto fail;
+    if (!(fl & CLONE_THREAD)) {
+        tg = tg_new();
+        if (!tg) goto fail;
+        rlimit_fork(tg, parent->tg);
+        tg->exit_signal = a->exit_signal;
+        memcpy(tg->cmdline, parent->tg->cmdline, sizeof(tg->cmdline));
+        tg->cmdline_len = parent->tg->cmdline_len;
+    }
+
     memcpy(child->name, parent->name, sizeof(child->name));
-    memcpy(child->cmdline, parent->cmdline, sizeof(child->cmdline));
-    child->cmdline_len = parent->cmdline_len;
-    strcpy(child->cwd, parent->cwd);
-    child->cloexec = parent->cloexec;
-    child->umask = parent->umask;
     memcpy(child->uid, parent->uid, sizeof(child->uid));
     memcpy(child->gid, parent->gid, sizeof(child->gid));
+    child->no_new_privs = parent->no_new_privs;
     child->task.nice = parent->task.nice;
-    rlimit_fork(child, parent);
-    child->fs_base = parent->fs_base;
+    child->fs_base = (fl & CLONE_SETTLS) ? a->tls : parent->fs_base;
     child->gs_base = parent->gs_base;
-    child->sigaltstack_sp = parent->sigaltstack_sp;
-    child->sigaltstack_size = parent->sigaltstack_size;
+    if (!(fl & CLONE_VM)) {                         /* a shared address space makes the parent's alternate stack meaningless */
+        child->sigaltstack_sp = parent->sigaltstack_sp;
+        child->sigaltstack_size = parent->sigaltstack_size;
+    }
     child->sig_blocked = parent->sig_blocked;
+    child->robust_list = 0;
+    if (fl & CLONE_CHILD_CLEARTID) child->clear_child_tid = a->child_tid;
     fpu_fork(child, parent);
-    memcpy(child->sigact, parent->sigact, sizeof(child->sigact));
-    sys_files_clone(child, parent);
-    f = user_regs_of(child);
-    *f = *regs;
-    f->rax = 0;
+    *user_regs_of(child) = *regs;
+    user_regs_of(child)->rax = 0;
+    if (a->stack) user_regs_of(child)->rsp = a->stack;
     process_set_entry_frame(child);
-    pcb_publish(child, parent);
+
+    uintptr_t irq = tasklist_lock();                /* a group that is dying takes no new threads */
+    bool dying = (fl & CLONE_THREAD) && parent->tg->group_exit;
+    tasklist_unlock(irq);
+    if (dying) { err = -EAGAIN; goto fail; }
+    if (fl & CLONE_VFORK) { child->vfork_parent = parent; parent->vfork_pending = true; }
+    pcb_publish(child, (fl & CLONE_THREAD) ? parent->tg : tg, (fl & CLONE_PARENT) ? parent->tg->parent : parent->tg,
+                !(fl & CLONE_THREAD));
+    {
+        int32_t tid = (int32_t)child->pid;
+        if (fl & CLONE_PARENT_SETTID) copy_to_user((void *)a->parent_tid, &tid, sizeof(tid));
+        if (fl & CLONE_CHILD_SETTID) mm_poke(child->mm, a->child_tid, &tid, sizeof(tid));
+    }
     scheduler_add_task(child);
-    return (int)child->pid;
+    if (fl & CLONE_VFORK) {                         /* the child may already be done: the flag says */
+        uintptr_t f = local_irq_save();
+        while (parent->vfork_pending) drv_wait_uninterruptible(&parent->vfork_wait);
+        local_irq_restore(f);
+    }
+    return child->pid;
+
+fail:
+    parent->vfork_pending = false;
+    kfree(tg);
+    if (child->files) files_put(child->files);
+    if (child->sighand) sighand_put(child->sighand);
+    if (child->fs) fs_put(child->fs);
+    if (child->mm) mm_put(child->mm);
+    child->mm = NULL;
+    fpu_release(child);
+    kstack_free_pages(child);
+    kfree(child);
+    return err;
 }
 
 /* ---- exit / wait ----------------------------------------------------------- */
 
-void process_exit(int status) {
-    pcb_t *me = get_current_process();
-    pcb_t *init, *c;
+/* Every other thread of the group will die at its next return to user mode. tasklist lock held. */
+static void kill_other_threads(tgroup_t *tg, pcb_t *except, bool quietly) {
+    for (pcb_t *t = tg->threads; t; t = t->thread_next) {
+        if (t == except) continue;
+        t->exec_kill |= quietly;
+        __atomic_fetch_or(&t->pending_signals, SIGBIT(SIGKILL), __ATOMIC_ACQ_REL);
+        scheduler_wake(&t->task);
+    }
+}
 
-    if (!me) KERNEL_PANIC_HALT("process_exit without a current process");
-    me->exiting = true;
-    uintptr_t irq = local_irq_save();
-    drv_wait_cancel(&me->task);           /* a signal can kill a task that still sits on a wait queue */
-    local_irq_restore(irq);
-    fds_close_all(me);
-    exec_release_mm(me);                  /* leaves the kernel page directory loaded */
+/* The last thread is gone: reparent the children, tell the parent. tasklist lock held. */
+static void tg_finish(tgroup_t *tg) {
+    tgroup_t *init = tg_find(1), *c;
 
-    asm volatile("cli");
-    me->exit_status = status;
-    init = process_find(1);
-    if (init == me) init = NULL;
-    for (c = me->children; c; ) {         /* orphans go to init, or to nobody */
-        pcb_t *next = c->sibling;
+    if (init == tg) init = NULL;
+    for (c = tg->children; c; ) {                   /* orphans go to init, or to nobody */
+        tgroup_t *next = c->sibling;
         c->parent = init;
-        c->ppid = init ? 1 : 0;
         c->sibling = init ? init->children : NULL;
         if (init) init->children = c;
-        if (c->task.state == TASK_ZOMBIE) {
-            if (!init) dead_push(c);
-            else if (init->wait_blocked) scheduler_unblock_task(&init->task);
+        if (c->pdeath_sig) signal_send_group_locked(c, c->pdeath_sig);
+        if (c->zombie) {
+            if (!init) { c->dead_next = g_dead_groups; g_dead_groups = c; }
+            else drv_wake_queue(&init->child_wait);
         }
         c = next;
     }
-    me->children = NULL;
-
-    if (me->parent) {
-        rlimit_exit(me);
-        signal_send(me->parent, SIGCHLD);     /* ignored unless the parent handles it: wakes a poll() */
-        if (me->parent->wait_blocked) scheduler_unblock_task(&me->parent->task);
+    tg->children = NULL;
+    timer_del(&tg->itimer_real);
+    tg->zombie = true;
+    if (tg->parent) {
+        rlimit_exit(tg);
+        if (tg->exit_signal) signal_send_group_locked(tg->parent, (int)tg->exit_signal);
+        drv_wake_queue(&tg->parent->child_wait);
     } else {
-        dead_push(me);
+        tg->dead_next = g_dead_groups;
+        g_dead_groups = tg;
     }
+}
+
+static void do_exit(int status, bool group) {
+    pcb_t *me = get_current_process();
+    tgroup_t *tg;
+
+    if (!me) KERNEL_PANIC_HALT("exit without a current process");
+    tg = me->tg;
+    me->exiting = true;
+    uintptr_t irq = tasklist_lock();
+    if (group || tg->nr_live == 1) {                // the last thread to leave decides the status of the group
+        if (!tg->group_exit) {
+            tg->group_exit = true;
+            tg->exit_status = status;
+            kill_other_threads(tg, me, false);
+        }
+    }
+    tasklist_unlock(irq);
+
+    irq = local_irq_save();
+    drv_wait_cancel(&me->task);           /* a signal can kill a task that still sits on a wait queue */
+    local_irq_restore(irq);
+    futex_exit(me);                       /* robust mutexes, CLONE_CHILD_CLEARTID: while the address space is still there */
+    files_put(me->files);
+    me->files = NULL;
+    fs_put(me->fs);
+    me->fs = NULL;
+    exec_release_mm(me);                  /* leaves the kernel page directory loaded */
+    vfork_release(me);
+
+    asm volatile("cli");
+    irq = tasklist_lock();
+    for (pcb_t **pp = &tg->threads; *pp; pp = &(*pp)->thread_next)
+        if (*pp == me) { *pp = me->thread_next; break; }
+    for (pcb_t **pp = &g_all; *pp; pp = &(*pp)->all_next)
+        if (*pp == me) { *pp = me->all_next; break; }
+    if (--tg->nr_live == 0) { memcpy(tg->name, me->name, sizeof(tg->name)); tg_finish(tg); }
+    else drv_wake_queue(&tg->child_wait); // an execve in another thread waits for the others to go
+    me->tg = NULL;
+    me->dead_next = g_dead;
+    g_dead = me;
+    tasklist_unlock(irq);
+    sighand_put(me->sighand);
     scheduler_exit_current();
 }
 
-static bool wait_matches(const pcb_t *me, const pcb_t *c, int pid) {
-    if (pid > 0) return c->pid == (uint32_t)pid;
+void process_exit(int status) { do_exit(status, true); __builtin_unreachable(); }
+void thread_exit(int status) { do_exit(status, false); __builtin_unreachable(); }
+
+static bool wait_matches(const tgroup_t *me, const tgroup_t *c, int pid) {
+    if (pid > 0) return c->tgid == (uint32_t)pid;
     if (pid == -1) return true;
     if (pid == 0) return c->pgid == me->pgid;
     return c->pgid == (uint32_t)-pid;
@@ -331,89 +552,165 @@ static bool wait_matches(const pcb_t *me, const pcb_t *c, int pid) {
 
 int process_waitpid(int pid, int *status, int options) {
     pcb_t *me = get_current_process();
+    tgroup_t *tg;
 
     if (!me) return -ESRCH;
+    tg = me->tg;
     if (options & ~WNOHANG) return -EINVAL;
     for (;;) {
-        uintptr_t flags = local_irq_save();
-        pcb_t *zombie = NULL;
+        uintptr_t flags = tasklist_lock();
+        tgroup_t *zombie = NULL;
         bool have_child = false;
 
-        for (pcb_t *c = me->children; c; c = c->sibling) {
-            if (!wait_matches(me, c, pid)) continue;
+        for (tgroup_t *c = tg->children; c; c = c->sibling) {
+            if (!wait_matches(tg, c, pid)) continue;
             have_child = true;
-            if (c->task.state == TASK_ZOMBIE) { zombie = c; break; }
+            if (c->zombie) { zombie = c; break; }
         }
         if (zombie) {
-            pcb_t **pp = &me->children;
+            tgroup_t **pp = &tg->children;
             while (*pp != zombie) pp = &(*pp)->sibling;
             *pp = zombie->sibling;
-            local_irq_restore(flags);
+            tg_unlink_all(zombie);
+            tasklist_unlock(flags);
             if (status) *status = zombie->exit_status;
-            pid = (int)zombie->pid;
-            pcb_free(zombie);
+            pid = (int)zombie->tgid;
+            kfree(zombie);
             return pid;
         }
         if (!have_child || (options & WNOHANG)) {
-            local_irq_restore(flags);
+            tasklist_unlock(flags);
             return have_child ? 0 : -ECHILD;
         }
         if (signal_pending()) {
-            local_irq_restore(flags);
+            tasklist_unlock(flags);
             return -EINTR;
         }
-        me->wait_blocked = true;
-        me->task.state = TASK_BLOCKED;
-        schedule();
-        me->wait_blocked = false;
+        tasklist_unlock_irqs_off(flags);
+        int rc = drv_wait(&tg->child_wait);         /* a child that finishes between the scan and here wakes us */
         local_irq_restore(flags);
+        if (rc) return rc;
     }
+}
+
+/* ---- execve in a thread group --------------------------------------------------------- */
+
+int process_de_thread(pcb_t *me) {
+    tgroup_t *tg = me->tg;
+    uintptr_t flags = tasklist_lock();
+
+    if (tg->group_exit) { tasklist_unlock(flags); return -EAGAIN; }
+    kill_other_threads(tg, me, true);
+    while (tg->nr_live > 1) {
+        tasklist_unlock_irqs_off(flags);
+        drv_wait_uninterruptible(&tg->child_wait);
+        (void)tasklist_lock();                      /* interrupts are still off, flags keeps the caller's state */
+    }
+    me->pid = tg->tgid;                             /* the thread that execs takes over the leader's id */
+    tasklist_unlock(flags);
+
+    /* What was shared with another process (not thread) by clone flags becomes private now. */
+    if (me->files->refs > 1) {
+        struct files *f = files_dup(me->files);
+        if (!f) return -ENOMEM;
+        files_put(me->files);
+        me->files = f;
+    }
+    if (me->sighand->refs > 1) {
+        struct sighand *h = sighand_dup(me->sighand);
+        if (!h) return -ENOMEM;
+        sighand_put(me->sighand);
+        me->sighand = h;
+    }
+    if (me->fs->refs > 1) {
+        struct fs_info *fs = fs_dup(me->fs);
+        if (!fs) return -ENOMEM;
+        fs_put(me->fs);
+        me->fs = fs;
+    }
+    return 0;
 }
 
 /* ---- sessions and groups --------------------------------------------------- */
 
 int process_setsid(pcb_t *p) {
-    if (p->pgid == p->pid && p->sid == p->pid) return -EPERM;   /* already a leader */
-    p->sid = p->pgid = p->pid;
-    return (int)p->sid;
+    tgroup_t *tg = p->tg;
+    int rc;
+
+    uintptr_t flags = tasklist_lock();
+    if (tg->pgid == tg->tgid && tg->sid == tg->tgid) rc = -EPERM;      /* already a leader */
+    else rc = (int)(tg->sid = tg->pgid = tg->tgid);
+    tasklist_unlock(flags);
+    return rc;
 }
 
-int process_setpgid(pcb_t *p, uint32_t pgid) {
-    if (!pgid) pgid = p->pid;
-    if (p->sid == p->pid && p->pid != pgid) return -EPERM;      /* session leaders keep their group */
-    p->pgid = pgid;
+int process_setpgid(tgroup_t *tg, uint32_t pgid) {
+    if (!pgid) pgid = tg->tgid;
+    if (tg->sid == tg->tgid && tg->tgid != pgid) return -EPERM;      /* session leaders keep their group */
+    tg->pgid = pgid;
     return 0;
+}
+
+/* ---- alarm and setitimer ------------------------------------------------------ */
+
+static void alarm_expired(struct ktimer *t) {
+    tgroup_t *tg = container_of(t, tgroup_t, itimer_real);
+
+    uintptr_t flags = tasklist_lock();
+    signal_send_group_locked(tg, SIGALRM);
+    tasklist_unlock(flags);
+    if (tg->itimer_interval_ns) timer_add(t, (uint32_t)((tg->itimer_interval_ns + 999999) / 1000000));
 }
 
 /* ---- /proc support ---------------------------------------------------------- */
 
 int proc_info_get(uint32_t pid, proc_info_t *out) {
-    uintptr_t flags = local_irq_save();
-    pcb_t *p = process_find(pid);
+    uintptr_t flags = tasklist_lock();
+    tgroup_t *tg = tg_find(pid);
+    pcb_t *t = tg ? tg->threads : process_find(pid);     /* /proc/<tid> works for threads too */
 
-    if (!p || !p->pid) { local_irq_restore(flags); return -ESRCH; }
-    out->pid = p->pid;
-    out->ppid = p->ppid;
-    out->pgid = p->pgid;
-    out->sid = p->sid;
-    memcpy(out->uid, p->uid, sizeof(out->uid));
-    memcpy(out->gid, p->gid, sizeof(out->gid));
-    out->state = p->task.state == TASK_ZOMBIE ? 'Z'
-               : p->task.state == TASK_RUNNING || p->task.state == TASK_READY ? 'R' : 'S';
-    memcpy(out->name, p->name, sizeof(out->name));
-    memcpy(out->cmdline, p->cmdline, sizeof(out->cmdline));
-    out->cmdline_len = p->cmdline_len;
-    out->rl_hits = p->rl_hits;
-    local_irq_restore(flags);
+    if (!tg && t) tg = t->tg;
+    if (!tg || !pid) { tasklist_unlock(flags); return -ESRCH; }
+    memset(out, 0, sizeof(*out));
+    out->pid = pid;
+    out->tgid = tg->tgid;
+    out->ppid = tg->parent ? tg->parent->tgid : 0;
+    out->pgid = tg->pgid;
+    out->sid = tg->sid;
+    out->nthreads = tg->nr_live;
+    out->state = tg->zombie ? 'Z' : !t ? 'S' : t->task.state == TASK_RUNNING || t->task.state == TASK_READY ? 'R' : 'S';
+    if (t) {
+        memcpy(out->uid, t->uid, sizeof(out->uid));
+        memcpy(out->gid, t->gid, sizeof(out->gid));
+        memcpy(out->name, t->name, sizeof(out->name));
+    } else {
+        memcpy(out->name, tg->name, sizeof(out->name));
+    }
+    memcpy(out->cmdline, tg->cmdline, sizeof(out->cmdline));
+    out->cmdline_len = tg->cmdline_len;
+    out->rl_hits = tg->rl_hits;
+    tasklist_unlock(flags);
     return 0;
 }
 
 int proc_info_list(uint32_t *pids, int max) {
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags = tasklist_lock();
     int n = 0;
 
-    for (pcb_t *p = g_all; p && n < max; p = p->all_next)
-        if (p->pid) pids[n++] = p->pid;
-    local_irq_restore(flags);
+    for (tgroup_t *g = g_groups; g && n < max; g = g->all_next)
+        pids[n++] = g->tgid;
+    tasklist_unlock(flags);
+    return n;
+}
+
+int proc_info_tasks(uint32_t pid, uint32_t *tids, int max) {
+    uintptr_t flags = tasklist_lock();
+    tgroup_t *tg = tg_find(pid);
+    int n = 0;
+
+    if (!tg) { tasklist_unlock(flags); return -ESRCH; }
+    for (pcb_t *t = tg->threads; t && n < max; t = t->thread_next)
+        tids[n++] = t->pid;
+    tasklist_unlock(flags);
     return n;
 }

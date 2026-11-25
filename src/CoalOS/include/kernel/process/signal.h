@@ -7,6 +7,12 @@
 
 #include <kernel/core/types.h>
 
+/** Who sent a pending signal, for siginfo: si_code (SI_USER, SI_TKILL, SI_KERNEL) and the sender's group id. */
+struct sigsrc { int32_t code; uint32_t pid; };
+#define SI_USER   0
+#define SI_KERNEL 0x80
+#define SI_TKILL  (-6)
+
 #define SIGHUP    1
 #define SIGINT    2
 #define SIGQUIT   3
@@ -65,11 +71,23 @@ long signal_mask_swap(uintptr_t uset, size_t size);
 /** Puts back the mask saved by signal_mask_swap() unless a handler frame took over that job. */
 void signal_mask_restore(void);
 
-/** True if a deliverable signal is pending for the current process (blocking calls give up). */
+/** True if a deliverable signal is pending for the current thread (blocking calls give up). */
 bool signal_pending(void);
 
-/** Queues sig for p unless it is ignored or the target is a zombie. Safe from interrupt context. */
-void signal_send(struct pcb *p, int sig);
+/** The signals the thread could take now: its own and the group's, minus the blocked ones. */
+uint64_t signal_ready(const struct pcb *p);
+
+/** Removes sig from the pending sets of p and its group; false if another thread took it first. */
+bool signal_claim(struct pcb *p, int sig);
+
+/** Queues sig for one thread (tkill, tgkill, SIGPIPE) unless it ignores it. p must be the caller or be protected by the tasklist lock. */
+void signal_send_thread(struct pcb *p, int sig);
+void signal_send_thread_from(struct pcb *p, int sig, struct sigsrc src);
+/** Queues sig for a thread group (kill): the first thread that does not block it takes it. Not for interrupt context unless it holds no lock. */
+struct tgroup;
+void signal_send_group(struct tgroup *tg, int sig);
+void signal_send_group_locked(struct tgroup *tg, int sig);
+void signal_send_group_locked_from(struct tgroup *tg, int sig, struct sigsrc src);       /* the tasklist lock is held */
 
 /** Raises a CPU-fault signal on the current process; a blocked or ignored one is reset to the default action. */
 void signal_force(int sig);

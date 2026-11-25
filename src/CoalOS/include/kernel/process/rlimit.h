@@ -2,7 +2,7 @@
  * @file rlimit.h
  * @brief Resource limits (setrlimit/prlimit64) for the resources Coal enforces.
  *
- * RLIMIT_CPU: SIGXCPU at the soft limit, SIGKILL at the hard limit, counted per process in
+ * RLIMIT_CPU: SIGXCPU at the soft limit, SIGKILL at the hard limit, counted per thread group (all its threads) in
  * timer ticks (children start at zero, as on Linux). RLIMIT_AS: mmap and brk fail with ENOMEM
  * above the limit (the stack is not counted). RLIMIT_NPROC: fork fails with EAGAIN; Coal has a
  * single user, so the limit applies to every process in the system. Raising a hard limit is
@@ -18,6 +18,7 @@
 #include <kernel/core/types.h>
 
 struct pcb;
+struct tgroup;
 
 #define RLIM_INFINITY (~0ull)
 
@@ -26,31 +27,31 @@ struct pcb;
 #define RLIMIT_AS     9
 #define RLIMIT_NLIMITS 16
 
-enum { RL_CPU, RL_NPROC, RL_AS, RL_COUNT };        /* index into pcb.rlim */
+enum { RL_CPU, RL_NPROC, RL_AS, RL_COUNT };        /* index into tgroup.rlim */
 #define RL_HIT(r) (1u << (r))
 
 struct rlim { uint64_t cur, max; };
 
 /** Resets p's limits to unlimited. */
-void rlimit_init(struct pcb *p);
+void rlimit_init(struct tgroup *p);
 /** Limits are inherited; the CPU clock of a new process starts at zero. */
-void rlimit_fork(struct pcb *child, const struct pcb *parent);
+void rlimit_fork(struct tgroup *child, const struct tgroup *parent);
 
 /** Linux setrlimit semantics for one resource; 0 or -errno. */
-int rlimit_set(struct pcb *p, uint32_t resource, uint64_t cur, uint64_t max);
+int rlimit_set(struct tgroup *p, uint32_t resource, uint64_t cur, uint64_t max);
 /** Current limits of one resource (RLIM_INFINITY when not enforced); -EINVAL for a bad resource number. */
-int rlimit_get(const struct pcb *p, uint32_t resource, uint64_t *cur, uint64_t *max);
+int rlimit_get(const struct tgroup *p, uint32_t resource, uint64_t *cur, uint64_t *max);
 
 /** Charges CPU time of the running process (from the scheduler) and signals at the limits. */
-void rlimit_charge(struct pcb *p, uint64_t delta_ns);
+void rlimit_charge(struct tgroup *p, uint64_t delta_ns);
 
 /** Nanoseconds of CPU time left before the next limit acts (call only if cpu_next != RLIMIT_CPU_NEVER). */
-uint64_t rlimit_cpu_left_ns(const struct pcb *p);
+uint64_t rlimit_cpu_left_ns(const struct tgroup *p);
 
 #define RLIMIT_CPU_NEVER 0xFFFFFFFFu
 
 /** Merges the limit hits of an exiting process into its parent. */
-void rlimit_exit(struct pcb *p);
+void rlimit_exit(struct tgroup *p);
 
 /** fork: false (and the hit is recorded) if the process count would exceed RLIMIT_NPROC. */
 bool rlimit_fork_allowed(struct pcb *parent);

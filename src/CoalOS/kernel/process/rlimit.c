@@ -28,24 +28,24 @@ static uint32_t limit_ms(uint64_t seconds) {
 }
 
 /* CPU milliseconds at which rlimit_charge() has to act next: the soft limit, then the hard limit. */
-static uint32_t cpu_deadline(const pcb_t *p, uint32_t used_ms) {
+static uint32_t cpu_deadline(const tgroup_t *p, uint32_t used_ms) {
     uint32_t soft = limit_ms(p->rlim[RL_CPU].cur), hard = limit_ms(p->rlim[RL_CPU].max);
     return used_ms < soft ? soft : hard;
 }
 
-void rlimit_init(pcb_t *p) {
+void rlimit_init(tgroup_t *p) {
     for (int i = 0; i < RL_COUNT; i++) p->rlim[i] = (struct rlim){ RLIM_INFINITY, RLIM_INFINITY };
     p->cpu_ms = p->cpu_ns_rem = 0;
     p->cpu_next = NEVER;
 }
 
-void rlimit_fork(pcb_t *child, const pcb_t *parent) {
+void rlimit_fork(tgroup_t *child, const tgroup_t *parent) {
     memcpy(child->rlim, parent->rlim, sizeof(child->rlim));
     child->cpu_ms = child->cpu_ns_rem = 0;
     child->cpu_next = cpu_deadline(child, 0);
 }
 
-int rlimit_set(pcb_t *p, uint32_t resource, uint64_t cur, uint64_t max) {
+int rlimit_set(tgroup_t *p, uint32_t resource, uint64_t cur, uint64_t max) {
     int i = slot(resource);
     if (resource >= RLIMIT_NLIMITS || i < 0) return -EINVAL;
     if (cur > max) return -EINVAL;
@@ -58,7 +58,7 @@ int rlimit_set(pcb_t *p, uint32_t resource, uint64_t cur, uint64_t max) {
     return 0;
 }
 
-int rlimit_get(const pcb_t *p, uint32_t resource, uint64_t *cur, uint64_t *max) {
+int rlimit_get(const tgroup_t *p, uint32_t resource, uint64_t *cur, uint64_t *max) {
     if (resource >= RLIMIT_NLIMITS) return -EINVAL;
     int i = slot(resource);
     *cur = i < 0 ? RLIM_INFINITY : p->rlim[i].cur;
@@ -67,7 +67,7 @@ int rlimit_get(const pcb_t *p, uint32_t resource, uint64_t *cur, uint64_t *max) 
 }
 
 /* Charges delta_ns of CPU time to p and acts when a limit is reached. */
-void rlimit_charge(pcb_t *p, uint64_t delta_ns) {
+void rlimit_charge(tgroup_t *p, uint64_t delta_ns) {
     uint64_t total = p->cpu_ns_rem + delta_ns;
 
     p->cpu_ms += (uint32_t)div64_32(total, 1000000);
@@ -76,44 +76,45 @@ void rlimit_charge(pcb_t *p, uint64_t delta_ns) {
     uint32_t hard = limit_ms(p->rlim[RL_CPU].max);
     p->rl_hits |= RL_HIT(RL_CPU);
     if (p->cpu_ms >= hard) {
-        signal_send(p, SIGKILL);
+        signal_send_group(p, SIGKILL);
         p->cpu_next = NEVER;
     } else {
-        signal_send(p, SIGXCPU);                     /* repeats every second until the hard limit */
+        signal_send_group(p, SIGXCPU);                     /* repeats every second until the hard limit */
         p->cpu_next = p->cpu_ms + 1000 < hard ? p->cpu_ms + 1000 : hard;
     }
 }
 
 /* Time the process can still run before rlimit_charge() has to act. */
-uint64_t rlimit_cpu_left_ns(const pcb_t *p) {
+uint64_t rlimit_cpu_left_ns(const tgroup_t *p) {
     uint64_t left = p->cpu_next > p->cpu_ms ? (uint64_t)(p->cpu_next - p->cpu_ms) * 1000000 : 0;
 
     return left > p->cpu_ns_rem ? left - p->cpu_ns_rem : 0;
 }
 
-void rlimit_exit(pcb_t *p) {
+void rlimit_exit(tgroup_t *p) {
     if (p->parent) p->parent->rl_hits |= p->rl_hits;
 }
 
 bool rlimit_fork_allowed(pcb_t *parent) {
-    uint64_t limit = parent->rlim[RL_NPROC].cur;
+    tgroup_t *tg = parent->tg;
+    uint64_t limit = tg->rlim[RL_NPROC].cur;
     if (limit == RLIM_INFINITY) return true;
     uint32_t n = 0;
-    uintptr_t flags = local_irq_save();      /* the list changes under preemption */
+    uintptr_t flags = tasklist_lock();
     for (pcb_t *p = process_all(); p; p = p->all_next)
         if (p->pid) n++;
-    local_irq_restore(flags);
+    tasklist_unlock(flags);
     if (n < limit) return true;
-    parent->rl_hits |= RL_HIT(RL_NPROC);
+    tg->rl_hits |= RL_HIT(RL_NPROC);
     return false;
 }
 
 bool rlimit_vm_allowed(pcb_t *p, size_t grow) {
-    uint64_t limit = p->rlim[RL_AS].cur;
+    uint64_t limit = p->tg->rlim[RL_AS].cur;
     if (limit == RLIM_INFINITY || !p->mm) return true;
     size_t total = mm_total_vm(p->mm);
     if (total <= limit && grow <= limit - total) return true;
-    p->rl_hits |= RL_HIT(RL_AS);
+    p->tg->rl_hits |= RL_HIT(RL_AS);
     return false;
 }
 

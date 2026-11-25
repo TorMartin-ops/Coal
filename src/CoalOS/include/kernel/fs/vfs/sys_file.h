@@ -55,7 +55,10 @@ sys_file_t *sys_file_get(int fd);
 sys_file_t *sys_file_ref(sys_file_t *sf);
 /** Drop a reference; the last one closes the file. Returns the close status. */
 int sys_file_put(sys_file_t *sf);
-/** Share every open file of `src` with `dst` (fork). */
-void sys_files_clone(struct pcb *dst, struct pcb *src);
+/** Install sf (the caller's reference moves to the table) in the lowest free slot at or above min of the current table; -EMFILE if full. */
+int  sys_fd_install(sys_file_t *sf, int min, bool cloexec);
+/** The close-on-exec flag of an open descriptor of the current table. */
+bool sys_fd_cloexec(int fd);
+void sys_fd_set_cloexec(int fd, bool on);
 
 #endif /* SYS_FILE_H */

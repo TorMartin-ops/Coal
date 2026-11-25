@@ -7,6 +7,7 @@
 #include <kernel/cpu/gdt.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/cpu/msr.h>
+#include <kernel/process/futex.h>
 
 extern void syscall_entry(void);
 #ifdef COAL_DEBUG_KERNEL
@@ -78,7 +79,7 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_GETSOCKOPT]        = SC(sc_getsockopt),
     [SYS_CLONE]             = SC(sc_clone),
     [SYS_FORK]              = SC(sc_fork),
-    [SYS_VFORK]             = SC(sc_fork),
+    [SYS_VFORK]             = SC(sc_vfork),
     [SYS_EXECVE]            = SC(sc_execve),
     [SYS_EXIT]              = SC(sc_exit),
     [SYS_WAIT4]             = SC(sc_wait4),
@@ -139,7 +140,7 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_MOUNT]             = SC(sc_mount),
     [SYS_UMOUNT2]           = SC(sc_umount2),
     [SYS_REBOOT]            = SC(sc_reboot),
-    [SYS_GETTID]            = SC(sc_getpid),
+    [SYS_GETTID]            = SC(sc_gettid),
     [SYS_TKILL]             = SC(sc_tkill),
     [SYS_TIME]              = SC(sc_time),
     [SYS_GETDENTS64]        = SC(sc_getdents64),
@@ -147,7 +148,7 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_CLOCK_GETTIME]     = SC(sc_clock_gettime),
     [SYS_CLOCK_GETRES]      = SC(sc_clock_getres),
     [SYS_CLOCK_NANOSLEEP]   = SC(sc_clock_nanosleep),
-    [SYS_EXIT_GROUP]        = SC(sc_exit),
+    [SYS_EXIT_GROUP]        = SC(sc_exit_group),
     [SYS_TGKILL]            = SC(sc_tgkill),
     [SYS_OPENAT]            = SC(sc_openat),
     [SYS_NEWFSTATAT]        = SC(sc_newfstatat),
@@ -155,7 +156,49 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_ACCEPT4]           = SC(sc_accept4),
     [SYS_PIPE2]             = SC(sc_pipe2),
     [SYS_PRLIMIT64]         = SC(sc_prlimit64),
+    [SYS_FUTEX]             = SC(do_futex),
+    [SYS_SET_ROBUST_LIST]   = SC(sc_set_robust_list),
+    [SYS_GET_ROBUST_LIST]   = SC(sc_get_robust_list),
+    [SYS_CLONE3]            = SC(sc_clone3),
     [SYS_GETRANDOM]         = SC(sc_getrandom),
+    [SYS_GETITIMER] = SC(sc_getitimer),
+    [SYS_ALARM] = SC(sc_alarm),
+    [SYS_SETITIMER] = SC(sc_setitimer),
+    [SYS_GETRUSAGE] = SC(sc_getrusage),
+    [SYS_SCHED_SETPARAM] = SC(sc_sched_setparam),
+    [SYS_SCHED_GETPARAM] = SC(sc_sched_getparam),
+    [SYS_SCHED_SETSCHEDULER] = SC(sc_sched_setscheduler),
+    [SYS_SCHED_GETSCHEDULER] = SC(sc_sched_getscheduler),
+    [SYS_SCHED_GET_PRIORITY_MAX] = SC(sc_sched_get_priority_max),
+    [SYS_SCHED_GET_PRIORITY_MIN] = SC(sc_sched_get_priority_min),
+    [SYS_SCHED_RR_GET_INTERVAL] = SC(sc_sched_rr_get_interval),
+    [SYS_MLOCK] = SC(sc_mlock),
+    [SYS_MUNLOCK] = SC(sc_munlock),
+    [SYS_MLOCKALL] = SC(sc_mlockall),
+    [SYS_MUNLOCKALL] = SC(sc_munlockall),
+    [SYS_PRCTL] = SC(sc_prctl),
+    [SYS_SCHED_SETAFFINITY] = SC(sc_sched_setaffinity),
+    [SYS_SCHED_GETAFFINITY] = SC(sc_sched_getaffinity),
+    [SYS_MREMAP] = SC(sc_mremap),
+    [SYS_MSYNC] = SC(sc_msync),
+    [SYS_PAUSE] = SC(sc_pause),
+    [SYS_RT_SIGPENDING] = SC(sc_rt_sigpending),
+    [SYS_RT_SIGTIMEDWAIT] = SC(sc_rt_sigtimedwait),
+    [SYS_RT_SIGSUSPEND] = SC(sc_rt_sigsuspend),
+    [SYS_EPOLL_CREATE] = SC(sc_epoll_create),
+    [SYS_EPOLL_WAIT] = SC(sc_epoll_wait),
+    [SYS_EPOLL_CTL] = SC(sc_epoll_ctl),
+    [SYS_PPOLL] = SC(sc_ppoll),
+    [SYS_EPOLL_PWAIT] = SC(sc_epoll_pwait),
+    [SYS_SIGNALFD] = SC(sc_signalfd),
+    [SYS_TIMERFD_CREATE] = SC(sc_timerfd_create),
+    [SYS_EVENTFD] = SC(sc_eventfd),
+    [SYS_TIMERFD_SETTIME] = SC(sc_timerfd_settime),
+    [SYS_TIMERFD_GETTIME] = SC(sc_timerfd_gettime),
+    [SYS_SIGNALFD4] = SC(sc_signalfd4),
+    [SYS_EVENTFD2] = SC(sc_eventfd2),
+    [SYS_EPOLL_CREATE1] = SC(sc_epoll_create1),
+    [SYS_EPOLL_PWAIT2] = SC(sc_epoll_pwait2),
 };
 
 /* Calls that restart after a SA_RESTART handler (signal(7)). poll, nanosleep and select never do. */
@@ -181,8 +224,8 @@ void syscall_dispatch(isr_frame_t *r) {
     r->rax = rc;
     lockdep_no_locks("system call exit");
 
-    pcb_t *p = get_current_process();       /* the common case, no signal and no temporary mask, takes two loads */
-    if (p->pending_signals) signal_return_to_user(r, rc == -EINTR && restartable(nr) ? (int)nr : SIGNAL_NO_RESTART);
+    pcb_t *p = get_current_process();       /* the common case, no signal and no temporary mask, takes three loads */
+    if (p->pending_signals | p->tg->shared_pending) signal_return_to_user(r, rc == -EINTR && restartable(nr) ? (int)nr : SIGNAL_NO_RESTART);
     if (p->sig_restore) signal_mask_restore();
 }
 

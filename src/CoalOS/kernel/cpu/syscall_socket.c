@@ -111,7 +111,7 @@ static long recv_user(struct sock *s, uintptr_t ubuf, size_t len, int flags, str
 
 long sc_socket(uint32_t domain, uint32_t type, uint32_t protocol) {
     long fd = sock_create((int)domain, (int)type, (int)protocol);
-    if (fd >= 0 && (type & SOCK_CLOEXEC)) get_current_process()->cloexec |= 1u << fd;
+    if (fd >= 0 && (type & SOCK_CLOEXEC)) sys_fd_set_cloexec(fd, true);
     return fd;
 }
 
@@ -129,7 +129,7 @@ long sc_socketpair(uint32_t domain, uint32_t type, uint32_t protocol, uintptr_t 
         sys_close(fds[1]);
         return -EFAULT;
     }
-    if (type & SOCK_CLOEXEC) get_current_process()->cloexec |= 1u << fds[0] | 1u << fds[1];
+    if (type & SOCK_CLOEXEC) { sys_fd_set_cloexec(fds[0], true); sys_fd_set_cloexec(fds[1], true); }
     return 0;
 }
 
@@ -200,7 +200,7 @@ long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
     else r = sock_accept(s, &addr, &port, (int)flags);
     sys_file_put(sf);
     if (r < 0) return r;
-    if (flags & SOCK_CLOEXEC) get_current_process()->cloexec |= 1u << r;
+    if (flags & SOCK_CLOEXEC) sys_fd_set_cloexec(r, true);
     if (rlen) {
         put_raw_addr(uaddr, ulen, raw, rlen);
     } else {

@@ -8,6 +8,7 @@
 #include <kernel/process/elf_loader.h>
 #include <kernel/process/fpu.h>
 #include <kernel/process/vdso.h>
+#include <kernel/process/futex.h>
 #include <kernel/cpu/vdso_abi.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/fs/vfs/read_file.h>
@@ -71,6 +72,14 @@ void exec_free_mm(mm_struct_t *mm) {
     oom_teardown_end();
 }
 
+void mm_get(mm_struct_t *mm) {
+    __atomic_fetch_add(&mm->users, 1, __ATOMIC_ACQ_REL);
+}
+
+void mm_put(mm_struct_t *mm) {
+    if (__atomic_fetch_sub(&mm->users, 1, __ATOMIC_ACQ_REL) == 1) exec_free_mm(mm);
+}
+
 void exec_release_mm(pcb_t *p) {
     mm_struct_t *mm = p->mm;
 
@@ -81,7 +90,7 @@ void exec_release_mm(pcb_t *p) {
     p->page_directory_phys = NULL;
     write_cr3(g_kernel_page_directory_phys);
     local_irq_restore(flags);
-    free_mm(mm);
+    mm_put(mm);                          /* the last user frees it, others keep running on it */
     oom_teardown_end();
 }
 
@@ -255,11 +264,11 @@ void exec_set_name(pcb_t *p, const char *path, const char *const *argv) {
     p->name[sizeof(p->name) - 1] = 0;
     for (size_t i = 0; argv && argv[i]; i++) {
         size_t l = strlen(argv[i]) + 1;
-        if (n + l > sizeof(p->cmdline)) break;
-        memcpy(p->cmdline + n, argv[i], l);
+        if (n + l > sizeof(p->tg->cmdline)) break;
+        memcpy(p->tg->cmdline + n, argv[i], l);
         n += l;
     }
-    p->cmdline_len = n;
+    p->tg->cmdline_len = n;
 }
 
 int process_execve(const char *path, const char *const *argv, const char *const *envp,
@@ -273,6 +282,8 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     if (!p) return -ESRCH;
     ret = exec_build_image(path, argv, envp, &img);
     if (ret) return ret;
+    ret = process_de_thread(p);             /* from here on the old image is gone for good */
+    if (ret) { exec_free_mm(img.mm); return ret; }
 
     flags = local_irq_save();
     old = p->mm;
@@ -281,7 +292,9 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     write_cr3((uint64_t)img.mm->pgd_phys);
     local_irq_restore(flags);
 
-    if (old) exec_free_mm(old);
+    futex_exit_mm(p, old);
+    if (old) mm_put(old);                   /* a vfork parent keeps it */
+    process_vfork_release(p);
     fpu_exec_reset(p);
     exec_set_name(p, path, argv);
     p->fs_base = p->gs_base = 0;

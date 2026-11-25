@@ -27,25 +27,42 @@ int sys_file_put(sys_file_t *sf) {
 sys_file_t *sys_file_get(int fd) {
     pcb_t *p = get_current_process();
     if (!p || fd < 0 || fd >= MAX_FD) return NULL;
-    uintptr_t fl = spinlock_acquire_irqsave(&p->fd_table_lock);
-    sys_file_t *sf = p->fd_table[fd];
+    struct files *files = p->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&files->lock);
+    sys_file_t *sf = files->fd[fd];
     if (sf) sys_file_ref(sf);
-    spinlock_release_irqrestore(&p->fd_table_lock, fl);
+    spinlock_release_irqrestore(&files->lock, fl);
     return sf;
 }
 
-/* Install sf in the lowest free slot; the caller's reference moves to the table. */
-static int fd_install(pcb_t *p, sys_file_t *sf) {
-    uintptr_t fl = spinlock_acquire_irqsave(&p->fd_table_lock);
-    for (int fd = 0; fd < MAX_FD; fd++) {
-        if (!p->fd_table[fd]) {
-            p->fd_table[fd] = sf;
-            spinlock_release_irqrestore(&p->fd_table_lock, fl);
+/* Install sf in the lowest free slot at or above min; the caller's reference moves to the table. */
+int sys_fd_install(sys_file_t *sf, int min, bool cloexec) {
+    struct files *files = get_current_process()->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&files->lock);
+    for (int fd = min; fd < MAX_FD; fd++) {
+        if (!files->fd[fd]) {
+            files->fd[fd] = sf;
+            files->cloexec[fd / 32] = (files->cloexec[fd / 32] & ~(1u << (fd % 32))) | ((uint32_t)cloexec << (fd % 32));
+            spinlock_release_irqrestore(&files->lock, fl);
             return fd;
         }
     }
-    spinlock_release_irqrestore(&p->fd_table_lock, fl);
+    spinlock_release_irqrestore(&files->lock, fl);
     return -EMFILE;
+}
+
+static int fd_install(pcb_t *p, sys_file_t *sf) { (void)p; return sys_fd_install(sf, 0, false); }
+
+void sys_fd_set_cloexec(int fd, bool on) {
+    struct files *files = get_current_process()->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&files->lock);
+    files->cloexec[fd / 32] = (files->cloexec[fd / 32] & ~(1u << (fd % 32))) | ((uint32_t)on << (fd % 32));
+    spinlock_release_irqrestore(&files->lock, fl);
+}
+
+bool sys_fd_cloexec(int fd) {
+    struct files *files = get_current_process()->files;
+    return (__atomic_load_n(&files->cloexec[fd / 32], __ATOMIC_ACQUIRE) >> (fd % 32)) & 1;
 }
 
 int sys_open(const char *path, int flags, int mode) {
@@ -65,10 +82,12 @@ int sys_open(const char *path, int flags, int mode) {
 int sys_close(int fd) {
     pcb_t *p = get_current_process();
     if (!p || fd < 0 || fd >= MAX_FD) return -EBADF;
-    uintptr_t fl = spinlock_acquire_irqsave(&p->fd_table_lock);
-    sys_file_t *sf = p->fd_table[fd];
-    p->fd_table[fd] = NULL;
-    spinlock_release_irqrestore(&p->fd_table_lock, fl);
+    struct files *files = p->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&files->lock);
+    sys_file_t *sf = files->fd[fd];
+    files->fd[fd] = NULL;
+    files->cloexec[fd / 32] &= ~(1u << (fd % 32));
+    spinlock_release_irqrestore(&files->lock, fl);
     return sf ? sys_file_put(sf) : -EBADF;
 }
 
@@ -106,21 +125,14 @@ int sys_dup2(int oldfd, int newfd) {
     sys_file_t *sf = sys_file_get(oldfd);
     if (!p || !sf) return -EBADF;
     if (oldfd == newfd) { sys_file_put(sf); return newfd; }
-    uintptr_t fl = spinlock_acquire_irqsave(&p->fd_table_lock);
-    sys_file_t *old = p->fd_table[newfd];
-    p->fd_table[newfd] = sf;
-    spinlock_release_irqrestore(&p->fd_table_lock, fl);
+    struct files *files = p->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&files->lock);
+    sys_file_t *old = files->fd[newfd];
+    files->fd[newfd] = sf;
+    files->cloexec[newfd / 32] &= ~(1u << (newfd % 32));
+    spinlock_release_irqrestore(&files->lock, fl);
     if (old) sys_file_put(old);
     return newfd;
-}
-
-void sys_files_clone(pcb_t *dst, pcb_t *src) {
-    uintptr_t fl = spinlock_acquire_irqsave(&src->fd_table_lock);
-    for (int fd = 0; fd < MAX_FD; fd++) {
-        sys_file_t *sf = src->fd_table[fd];
-        dst->fd_table[fd] = sf ? sys_file_ref(sf) : NULL;
-    }
-    spinlock_release_irqrestore(&src->fd_table_lock, fl);
 }
 
 int sys_install_vnode(vfs_driver_t *drv, void *data, uint32_t type, int oflags) {

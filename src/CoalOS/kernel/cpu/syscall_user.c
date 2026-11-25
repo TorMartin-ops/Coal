@@ -30,7 +30,7 @@ int copy_path_from_user(const char *user, char *kbuf, size_t size) {
 }
 
 int user_path(uintptr_t user, char *out, size_t size) {
-    const char *cwd = get_current_process()->cwd;
+    const char *cwd = get_current_process()->fs->cwd;
     char *full = kmalloc(PATH_MAX_SYS);       /* too big for the kernel stack */
     char first;
     size_t off = 0;
