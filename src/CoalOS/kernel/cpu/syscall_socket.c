@@ -9,6 +9,7 @@
 #include "syscall_internal.h"
 #include <kernel/net/socket.h>
 #include <kernel/net/net.h>
+#include <kernel/net/unix.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 
@@ -16,15 +17,6 @@
 #define OPT_MAX     64
 #define IOV_MAX     16
 
-struct linux_msghdr {
-    uintptr_t name;
-    uint32_t namelen, pad0;
-    uintptr_t iov;
-    size_t iovlen;
-    uintptr_t control;
-    size_t controllen;
-    uint32_t flags, pad1;
-};
 
 /* The socket behind fd, with a reference held in *sf (release with sys_file_put). */
 static struct sock *grab(uint32_t fd, sys_file_t **sf, long *err) {
@@ -33,14 +25,6 @@ static struct sock *grab(uint32_t fd, sys_file_t **sf, long *err) {
     struct sock *s = sock_of(*sf);
     if (!s) { sys_file_put(*sf); *err = -ENOTSOCK; }
     return s;
-}
-
-static bool is_socketpair(uint32_t fd) {
-    sys_file_t *sf = sys_file_get((int)fd);
-    bool pair = sf && sys_is_socketpair(sf);
-
-    if (sf) sys_file_put(sf);
-    return pair;
 }
 
 static long get_addr(uintptr_t uaddr, uint32_t len, struct sockaddr_in *sa) {
@@ -110,30 +94,31 @@ static long recv_user(struct sock *s, uintptr_t ubuf, size_t len, int flags, str
 }
 
 long sc_socket(uint32_t domain, uint32_t type, uint32_t protocol) {
-    long fd = sock_create((int)domain, (int)type, (int)protocol);
-    if (fd >= 0 && (type & SOCK_CLOEXEC)) get_current_process()->cloexec |= 1u << fd;
+    long fd;
+
+    if (domain == AF_UNIX) return unix_create((int)type, (int)protocol);
+    fd = sock_create((int)domain, (int)type, (int)protocol);
+    if (fd >= 0 && (type & SOCK_CLOEXEC)) sys_set_cloexec((int)fd, true);
     return fd;
 }
 
-/* socketpair(AF_UNIX, SOCK_STREAM): two connected descriptors backed by a pair of pipes. */
 long sc_socketpair(uint32_t domain, uint32_t type, uint32_t protocol, uintptr_t usv) {
     int fds[2];
+    long r;
 
     if (domain != AF_UNIX) return -EAFNOSUPPORT;
-    if ((type & 0xF) != SOCK_STREAM) return -ESOCKTNOSUPPORT;
-    if (protocol) return -EPROTONOSUPPORT;
-    long r = sys_socketpair(fds, type & SOCK_NONBLOCK);
+    r = unix_socketpair((int)type, (int)protocol, fds);
     if (r < 0) return r;
     if (copy_to_user((void *)usv, fds, sizeof(fds)) != 0) {
         sys_close(fds[0]);
         sys_close(fds[1]);
         return -EFAULT;
     }
-    if (type & SOCK_CLOEXEC) get_current_process()->cloexec |= 1u << fds[0] | 1u << fds[1];
     return 0;
 }
 
 long sc_bind(uint32_t fd, uintptr_t uaddr, uint32_t len) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_bind(us, uaddr, len); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     sys_file_t *sf;
     long r = 0;
@@ -154,6 +139,7 @@ long sc_bind(uint32_t fd, uintptr_t uaddr, uint32_t len) {
 }
 
 long sc_connect(uint32_t fd, uintptr_t uaddr, uint32_t len) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_connect(us, uaddr, len); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     sys_file_t *sf;
     long r = 0;
@@ -174,6 +160,7 @@ long sc_connect(uint32_t fd, uintptr_t uaddr, uint32_t len) {
 }
 
 long sc_listen(uint32_t fd, uint32_t backlog) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = unix_listen(us, (int)backlog); sys_file_put(us); return ur; } }
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -185,6 +172,7 @@ long sc_listen(uint32_t fd, uint32_t backlog) {
 }
 
 long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_accept(us, uaddr, ulen, flags); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     uint32_t addr;
     uint16_t port;
@@ -200,7 +188,7 @@ long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
     else r = sock_accept(s, &addr, &port, (int)flags);
     sys_file_put(sf);
     if (r < 0) return r;
-    if (flags & SOCK_CLOEXEC) get_current_process()->cloexec |= 1u << r;
+    if (flags & SOCK_CLOEXEC) sys_set_cloexec((int)r, true);
     if (rlen) {
         put_raw_addr(uaddr, ulen, raw, rlen);
     } else {
@@ -211,6 +199,7 @@ long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
 }
 
 static long name_of(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, bool peer) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_name(us, uaddr, ulen, peer); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     sys_file_t *sf;
     long r = 0;
@@ -232,12 +221,13 @@ long sc_getsockname(uint32_t fd, uintptr_t uaddr, uintptr_t ulen) { return name_
 long sc_getpeername(uint32_t fd, uintptr_t uaddr, uintptr_t ulen) { return name_of(fd, uaddr, ulen, true); }
 
 long sc_sendto(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uint32_t alen) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_sendto(us, buf, len, flags, uaddr, alen); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) return r == -ENOTSOCK && is_socketpair(fd) ? sc_write(fd, buf, len) : r;
+    if (!s) return r;
     if (uaddr && !s->ops && (r = get_addr(uaddr, alen, &sa)) != 0) { sys_file_put(sf); return r; }
     r = send_user(s, buf, len, (int)flags, uaddr && !s->ops ? &sa : NULL);
     sys_file_put(sf);
@@ -245,12 +235,13 @@ long sc_sendto(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t
 }
 
 long sc_recvfrom(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uintptr_t ulen) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_recvfrom(us, buf, len, flags, uaddr, ulen); sys_file_put(us); return ur; } }
     struct sockaddr_in sa;
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) return r == -ENOTSOCK && is_socketpair(fd) ? sc_read(fd, buf, len) : r;
+    if (!s) return r;
     r = recv_user(s, buf, len, (int)flags, uaddr && !s->ops ? &sa : NULL);
     sys_file_put(sf);
     if (r >= 0 && uaddr && !s->ops) put_addr(uaddr, ulen, &sa);
@@ -264,6 +255,7 @@ static long load_msg(uintptr_t umsg, struct linux_msghdr *m, struct linux_iovec 
 }
 
 long sc_sendmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_sendmsg(us, umsg, flags); sys_file_put(us); return ur; } }
     struct linux_msghdr m;
     struct linux_iovec iov[IOV_MAX];
     struct sockaddr_in sa;
@@ -284,6 +276,7 @@ long sc_sendmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
 }
 
 long sc_recvmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_recvmsg(us, umsg, flags); sys_file_put(us); return ur; } }
     struct linux_msghdr m;
     struct linux_iovec iov[IOV_MAX];
     struct sockaddr_in sa;
@@ -307,22 +300,19 @@ long sc_recvmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
 }
 
 long sc_shutdown(uint32_t fd, uint32_t how) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = unix_shutdown(us, (int)how); sys_file_put(us); return ur; } }
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) {
-        if (r != -ENOTSOCK || !(sf = sys_file_get((int)fd))) return r;
-        r = sys_is_socketpair(sf) ? sys_socketpair_shutdown(sf, (int)how) : -ENOTSOCK;
-        sys_file_put(sf);
-        return r;
-    }
+    if (!s) return r;
     r = sock_shutdown(s, (int)how);
     sys_file_put(sf);
     return r;
 }
 
 long sc_setsockopt(uint32_t fd, int level, int name, uintptr_t uval, uint32_t len) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_setsockopt(us, level, name, uval, len); sys_file_put(us); return ur; } }
     uint8_t val[OPT_MAX];
     sys_file_t *sf;
     long r = 0;
@@ -337,6 +327,7 @@ long sc_setsockopt(uint32_t fd, int level, int name, uintptr_t uval, uint32_t le
 }
 
 long sc_getsockopt(uint32_t fd, int level, int name, uintptr_t uval, uintptr_t ulen) {
+    { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_getsockopt(us, level, name, uval, ulen); sys_file_put(us); return ur; } }
     uint8_t val[OPT_MAX];
     uint32_t len;
     size_t n;

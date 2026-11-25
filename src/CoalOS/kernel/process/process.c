@@ -127,12 +127,12 @@ static pcb_t *pcb_new(void) {
 
     if (!p) return NULL;
     memset(p, 0, sizeof(*p));
-    spinlock_init(&p->fd_table_lock);
     p->task.process = p;
-    strcpy(p->cwd, "/");
     p->umask = 022;
     rlimit_init(p);
-    if (!kstack_alloc(p)) { kfree(p); return NULL; }
+    p->files = files_new();
+    if (!p->files || !kstack_alloc(p)) { if (p->files) files_put(p->files); kfree(p); return NULL; }
+    if (vfs_root.mnt) { p->cwd = vfs_root; path_get(&p->cwd); }
     return p;
 }
 
@@ -194,17 +194,16 @@ static void fds_init_std(pcb_t *p) {
     sf->vfs_file = create_console_file(O_RDWR);
     if (!sf->vfs_file) { kfree(sf); return; }
     sf->dups = 2;
-    p->fd_table[0] = p->fd_table[1] = p->fd_table[2] = sf;
+    p->files->fd[0] = p->files->fd[1] = p->files->fd[2] = sf;
+    p->files->next = 3;
 }
 
 static void fds_close_all(pcb_t *p) {
-    for (int i = 0; i < MAX_FD; i++) {
-        uintptr_t flags = spinlock_acquire_irqsave(&p->fd_table_lock);
-        sys_file_t *sf = p->fd_table[i];
-        p->fd_table[i] = NULL;
-        spinlock_release_irqrestore(&p->fd_table_lock, flags);
-        if (sf) sys_file_put(sf);
-    }
+    struct files_struct *f = p->files;
+
+    p->files = NULL;
+    if (f) files_put(f);
+    path_put(&p->cwd);
 }
 
 /* ---- creation ------------------------------------------------------------ */
@@ -216,7 +215,7 @@ pcb_t *create_user_process(const char *path) {
     pcb_t *p = pcb_new();
 
     if (!p) return NULL;
-    if (exec_build_image(path, argv, envp, &img) != 0) { kstack_free_pages(p); kfree(p); return NULL; }
+    if (exec_build_image(path, argv, envp, &img) != 0) { files_put(p->files); path_put(&p->cwd); kstack_free_pages(p); kfree(p); return NULL; }
     p->mm = img.mm;
     p->page_directory_phys = img.mm->pgd_phys;
     exec_set_name(p, path, argv);
@@ -248,16 +247,25 @@ int process_fork(const isr_frame_t *regs) {
     if (!rlimit_fork_allowed(parent)) return -EAGAIN;
     child = pcb_new();
     if (!child) return -EAGAIN;
-    mm = dup_mm(parent->mm);
-    if (!mm) { kstack_free_pages(child); kfree(child); return -ENOMEM; }
+    files_put(child->files);
+    child->files = files_copy(parent->files);
+    mm = child->files ? dup_mm(parent->mm) : NULL;
+    if (!mm) {
+        if (child->files) files_put(child->files);
+        path_put(&child->cwd);
+        kstack_free_pages(child);
+        kfree(child);
+        return -ENOMEM;
+    }
 
     child->mm = mm;
     child->page_directory_phys = mm->pgd_phys;
     memcpy(child->name, parent->name, sizeof(child->name));
     memcpy(child->cmdline, parent->cmdline, sizeof(child->cmdline));
     child->cmdline_len = parent->cmdline_len;
-    strcpy(child->cwd, parent->cwd);
-    child->cloexec = parent->cloexec;
+    path_put(&child->cwd);
+    child->cwd = parent->cwd;
+    path_get(&child->cwd);
     child->umask = parent->umask;
     memcpy(child->uid, parent->uid, sizeof(child->uid));
     memcpy(child->gid, parent->gid, sizeof(child->gid));
@@ -270,7 +278,6 @@ int process_fork(const isr_frame_t *regs) {
     child->sig_blocked = parent->sig_blocked;
     fpu_fork(child, parent);
     memcpy(child->sigact, parent->sigact, sizeof(child->sigact));
-    sys_files_clone(child, parent);
     f = user_regs_of(child);
     *f = *regs;
     f->rax = 0;

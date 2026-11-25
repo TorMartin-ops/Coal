@@ -2,6 +2,7 @@
 
 #include "cb.h"
 #include <libc/time.h>
+#include <libc/stdbool.h>
 #include <libc/sys/statfs.h>
 
 /* Prints why an operation is missing on this kernel/filesystem. */
@@ -25,18 +26,66 @@ int ln_main(int argc, char **argv) {
     return 0;
 }
 
+/* Applies a symbolic mode ("u+x,go-w", "a=rx", "+x") to cur. Returns 0, or -1 for a malformed mode. */
+static int symbolic_mode(const char *spec, mode_t cur, mode_t um, mode_t *out) {
+    mode_t mode = cur;
+    const char *p = spec;
+
+    for (;;) {
+        mode_t who = 0, bits = 0;
+        char op;
+
+        for (; *p == 'u' || *p == 'g' || *p == 'o' || *p == 'a'; p++)
+            who |= *p == 'u' ? 04700 : *p == 'g' ? 02070 : *p == 'o' ? 01007 : 07777;
+        if (*p != '+' && *p != '-' && *p != '=') return -1;
+        for (op = *p++; *p && *p != ','; p++) {
+            switch (*p) {
+            case 'r': bits |= 0444; break;
+            case 'w': bits |= 0222; break;
+            case 'x': bits |= 0111; break;
+            case 'X': bits |= (S_ISDIR(cur) || (cur & 0111)) ? 0111 : 0; break;
+            case 's': bits |= 06000; break;
+            case 't': bits |= 01000; break;
+            case 'u': bits |= (cur >> 6 & 7) * 0111; break;
+            case 'g': bits |= (cur >> 3 & 7) * 0111; break;
+            case 'o': bits |= (cur & 7) * 0111; break;
+            default: return -1;
+            }
+        }
+        mode_t m = bits & (who ? who : (mode_t)~um & 07777);
+        if (op == '+') mode |= m;
+        else if (op == '-') mode &= ~m;
+        else mode = (mode & ~(who ? who : 07777)) | m;
+        if (!*p) break;
+        p++;
+    }
+    *out = mode & 07777;
+    return 0;
+}
+
 /* FAT has no permission bits: a refused chmod is reported but is not an error. */
 int chmod_main(int argc, char **argv) {
-    if (argc < 3) return cb_usage("OCTAL-MODE FILE...");
+    if (argc < 3) return cb_usage("MODE FILE...");
     char *end;
     long mode = strtol(argv[1], &end, 8);
-    if (*end || end == argv[1] || mode < 0 || mode > 07777) {
-        fprintf(stderr, "chmod: invalid mode '%s' (only octal modes are supported)\n", argv[1]);
-        return 1;
-    }
+    bool octal = !*end && end != argv[1] && mode >= 0 && mode <= 07777;
+    mode_t um = umask(0);
+
+    umask(um);
     int rc = 0, noted = 0;
     for (int i = 2; i < argc; i++) {
-        if (chmod(argv[i], (mode_t)mode) == 0) continue;
+        mode_t m = (mode_t)mode;
+
+        if (!octal) {
+            struct stat st;
+
+            if (stat(argv[i], &st) < 0) { rc = cb_err("cannot access", argv[i]); continue; }
+            if (symbolic_mode(argv[1], st.st_mode, um, &m) < 0) {
+                fprintf(stderr, "chmod: invalid mode '%s'\n", argv[1]);
+                return 1;
+            }
+        }
+        if (chmod(argv[i], m) == 0) continue;
         if (errno == ENOSYS || errno == EPERM || errno == EOPNOTSUPP) {
             if (!noted++) fprintf(stderr, "chmod: note: permissions are not stored on this filesystem, nothing changed\n");
         } else rc = cb_err("cannot change mode of", argv[i]);

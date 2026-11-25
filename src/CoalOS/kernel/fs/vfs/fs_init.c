@@ -14,6 +14,7 @@
 #include <kernel/fs/fat/fat.h>
 #include <kernel/fs/devfs.h>
 #include <kernel/fs/procfs.h>
+#include <kernel/fs/tmpfs.h>
 #include <kernel/drivers/storage/disk.h>
 #include <kernel/drivers/storage/buffer_cache.h>
 
@@ -61,16 +62,22 @@ int fs_init(void) {
     int rc = fat_register_driver();
     if (rc == 0) rc = devfs_init();
     if (rc == 0) rc = procfs_init();
+    if (rc == 0) rc = tmpfs_init();
     if (rc < 0) { LOG_ERROR("driver registration failed: %d", rc); return rc; }
 
     char root[NAME_LEN + 5] = DEFAULT_ROOT;                 /* root=/dev/vda or root=vda */
     if (cmdline_get("root", 0, root, sizeof(root)) && strncmp(root, "/dev/", 5) == 0) memmove(root, root + 5, strlen(root) - 4);
     if (!attach(root)) rc = -ENODEV;
-    if (rc == 0) rc = vfs_mount("/", "fat", root);
+    if (rc == 0) rc = vfs_mount("/", "fat", root, NULL);
     if (rc < 0) { LOG_ERROR("cannot mount root from %s: %d", root, rc); return rc; }
 
-    if (vfs_mount("/dev", "devfs", NULL) < 0) LOG_WARN("/dev not mounted");
-    if (vfs_mount("/proc", "procfs", NULL) < 0) LOG_WARN("/proc not mounted");
+    if (vfs_mount("/dev", "devfs", NULL, NULL) < 0) LOG_WARN("/dev not mounted");
+    if (vfs_mount("/proc", "procfs", NULL, NULL) < 0) LOG_WARN("/proc not mounted");
+    vfs_mkdir_at(&vfs_root, "run", 0755);                   /* the root disk may predate /run */
+    vfs_mkdir_at(&vfs_root, "tmp", 01777);
+    if (vfs_mount("/tmp", "tmpfs", NULL, "mode=1777") < 0) LOG_WARN("/tmp stays on the root disk");
+    if (vfs_mount("/run", "tmpfs", NULL, "mode=0755") < 0) LOG_WARN("/run not mounted");
+    if (vfs_mount("/dev/shm", "tmpfs", NULL, "mode=1777") < 0) LOG_WARN("/dev/shm not mounted");
     return 0;
 }
 

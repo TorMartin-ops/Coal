@@ -30,6 +30,7 @@
 #define SIGTTOU  22
 #define SIGURG   23
 #define SIGXCPU  24
+#define SIGXFSZ  25
 #define SIGWINCH 28
 
 /* Signal sets have Linux's layout: bit n-1 is signal n (1..64). */

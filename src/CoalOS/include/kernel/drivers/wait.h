@@ -12,6 +12,7 @@
 #define KERNEL_DRIVERS_WAIT_H
 
 #include <kernel/process/scheduler.h>
+#include <kernel/sync/spinlock.h>
 
 typedef struct drv_waitq {
     tcb_t *head;
@@ -21,6 +22,10 @@ typedef struct drv_waitq {
  *  Returns -EINTR at once, or when woken, if a signal is pending: the caller gives up
  *  and returns -EINTR itself. Before the scheduler runs it halts until the next interrupt. */
 int drv_wait(drv_waitq_t *q);
+
+/** Sleeps on q with `lock` held (taken with spinlock_acquire_irqsave, so interrupts are off). The lock is dropped while
+ *  asleep and held again on return; interrupts stay off. Returns like drv_wait(). */
+int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock);
 
 /** Like drv_wait(), but returns after ms milliseconds at the latest. IRQs disabled. */
 int drv_wait_timeout(drv_waitq_t *q, uint32_t ms);

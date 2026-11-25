@@ -29,26 +29,6 @@ int copy_path_from_user(const char *user, char *kbuf, size_t size) {
     return -ENAMETOOLONG;
 }
 
-int user_path(uintptr_t user, char *out, size_t size) {
-    const char *cwd = get_current_process()->cwd;
-    char *full = kmalloc(PATH_MAX_SYS);       /* too big for the kernel stack */
-    char first;
-    size_t off = 0;
-    int err;
-
-    if (!full) return -ENOMEM;
-    err = copy_from_user(&first, (const char *)user, 1) ? -EFAULT : 0;
-    if (!err && first != '/') {
-        off = strlen(cwd);
-        memcpy(full, cwd, off);
-        full[off++] = '/';
-    }
-    if (!err) err = copy_path_from_user((const char *)user, full + off, PATH_MAX_SYS - off);
-    if (!err) err = vfs_normalize(full, out, size);
-    kfree(full);
-    return err;
-}
-
 /*
  * Copy a NULL-terminated user pointer array and its strings into one block:
  * [ pointer vector | strings ]. Returns the number of strings or -errno.

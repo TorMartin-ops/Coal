@@ -199,7 +199,8 @@ uint32_t fat_dos_to_unix(uint16_t date, uint16_t time) {
 
 /* ---- Mount / unmount ------------------------------------------------------ */
 
-void *fat_mount(const char *dev) {
+void *fat_mount(const char *dev, const char *opts) {
+    (void)opts;
     fat_fs_t *fs = NULL;
     buffer_t *b = dev ? buffer_get(dev, 0) : NULL;
     if (!b || !b->disk) { LOG_ERROR("cannot read boot sector of %s", dev ? dev : "(null)"); goto fail; }

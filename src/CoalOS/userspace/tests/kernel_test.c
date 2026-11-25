@@ -371,7 +371,7 @@ static void test_socketpair(void) {
     signal(SIGPIPE, SIG_DFL);
 
     /* what is not supported says so */
-    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_DGRAM, 0, (long)sv, 0) == -ESOCKTNOSUPPORT);
+    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, 9, 0, (long)sv, 0) == -ESOCKTNOSUPPORT);
     CHECK(__sc(SYS_SOCKETPAIR_NR, 2, SOCK_STREAM, 0, (long)sv, 0) == -EAFNOSUPPORT);
 
     /* a socketpair crosses fork: the child answers through its end */
@@ -623,14 +623,19 @@ static void test_statfs_links(void) {
           strstr(mounts, "proc /proc proc "));
 
     write_file("/tmp/k6f", "data");
-    CHECK(__sc(SYS_LINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EPERM);
-    CHECK(__sc(SYS_SYMLINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EPERM);
+    CHECK(__sc(SYS_LINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == 0);                /* tmpfs has links */
+    CHECK(__sc(SYS_SYMLINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EEXIST);
     CHECK(__sc(SYS_SYMLINK, (long)"x", (long)"/tmp/k6f", 0, 0, 0) == -EEXIST);
     CHECK(__sc(SYS_LINK, (long)"/tmp/none", (long)"/tmp/k6g", 0, 0, 0) == -ENOENT);
     CHECK(__sc(SYS_READLINK, (long)"/tmp/k6f", (long)path, sizeof path, 0, 0) == -EINVAL);   /* exists, not a link */
     CHECK(__sc(SYS_READLINK, (long)"/tmp/none", (long)path, sizeof path, 0, 0) == -ENOENT);
-    CHECK(access("/tmp/k6g", F_OK) < 0);
+    CHECK(access("/tmp/k6g", F_OK) == 0);
+    unlink("/tmp/k6g");
     unlink("/tmp/k6f");
+    write_file("/k6f", "data");                                                              /* the FAT root disk has neither */
+    CHECK(__sc(SYS_LINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
+    CHECK(__sc(SYS_SYMLINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
+    unlink("/k6f");
 }
 
 //============================================================================

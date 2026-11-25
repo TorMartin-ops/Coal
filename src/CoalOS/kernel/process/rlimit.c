@@ -19,6 +19,8 @@ static int slot(uint32_t resource) {
     case RLIMIT_CPU:   return RL_CPU;
     case RLIMIT_NPROC: return RL_NPROC;
     case RLIMIT_AS:    return RL_AS;
+    case RLIMIT_FSIZE: return RL_FSIZE;
+    case RLIMIT_NOFILE: return RL_NOFILE;
     default:           return -1;
     }
 }
@@ -35,6 +37,7 @@ static uint32_t cpu_deadline(const pcb_t *p, uint32_t used_ms) {
 
 void rlimit_init(pcb_t *p) {
     for (int i = 0; i < RL_COUNT; i++) p->rlim[i] = (struct rlim){ RLIM_INFINITY, RLIM_INFINITY };
+    p->rlim[RL_NOFILE] = (struct rlim){ 1024, 4096 };
     p->cpu_ms = p->cpu_ns_rem = 0;
     p->cpu_next = NEVER;
 }
@@ -118,7 +121,7 @@ bool rlimit_vm_allowed(pcb_t *p, size_t grow) {
 }
 
 size_t rlimit_hits_text(uint32_t mask, char *out, size_t size) {
-    static const char *const names[RL_COUNT] = { "cpu", "nproc", "as" };
+    static const char *const names[RL_COUNT] = { "cpu", "nproc", "as", "fsize", "nofile" };
     size_t n = 0;
     for (int i = 0; i < RL_COUNT; i++) {
         if (!(mask & RL_HIT(i))) continue;

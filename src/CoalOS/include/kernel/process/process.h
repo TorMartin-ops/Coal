@@ -13,13 +13,13 @@
 #include <kernel/process/rlimit.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/fs/vfs/vfs.h>
+#include <kernel/fs/vfs/sys_file.h>
 
 struct mm_struct;
-struct sys_file;
 
 #define NSIG 64
 
-#define MAX_FD              32
 #define KSTACK_PAGES        4
 #define PROCESS_KSTACK_SIZE (KSTACK_PAGES * PAGE_SIZE)
 
@@ -30,8 +30,6 @@ struct sys_file;
 
 /* waitpid options */
 #define WNOHANG 1
-
-#define CWD_MAX 256
 
 struct sigact { uintptr_t handler; uint64_t flags; uintptr_t restorer; uint64_t mask; };    /* = struct linux_sigaction */
 
@@ -63,16 +61,14 @@ typedef struct pcb {
     uint64_t fs_base, gs_base;        /* user FS and GS bases (arch_prctl), loaded on every switch */
     uintptr_t sigaltstack_sp;         /* sigaltstack: 0 when none */
     size_t   sigaltstack_size;
-    char     cwd[CWD_MAX];
-    uint32_t cloexec;                 /* bit n: descriptor n is closed by execve */
+    struct path cwd;                  /* working directory (holds references) */
     uint32_t umask;
     uint32_t uid[3], gid[3];          /* real, effective, saved */
 
     struct mm_struct *mm;
     void    *page_directory_phys;     /* PML4, physical; NULL for kernel tasks: they run on any directory */
 
-    struct sys_file *fd_table[MAX_FD];
-    spinlock_t       fd_table_lock;
+    struct files_struct *files;       /* descriptor table, shared by tasks created with CLONE_FILES */
 
     char     name[16];
     char     cmdline[128];            /* argv, NUL separated (for /proc) */

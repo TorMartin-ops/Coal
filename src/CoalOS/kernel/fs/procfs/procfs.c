@@ -80,13 +80,13 @@ static size_t render(const struct node *n, char *out) {
     case K_VERSION:
         return (size_t)pf(out, SNAPSHOT_MAX, "Coal OS version %s (x86_64)\n", COAL_VERSION);
     case K_MOUNTS: {                                /* Linux format: device mountpoint type options dump pass */
-        const char *path, *dev, *fs;
+        const char *path, *dev, *fs, *opts;
         size_t len = 0;
-        for (unsigned cur = 0; len < SNAPSHOT_MAX && vfs_mount_next(&cur, &path, &dev, &fs);) {
+        for (unsigned cur = 0; len < SNAPSHOT_MAX && vfs_mount_next(&cur, &path, &dev, &fs, &opts);) {
             const char *type = !strcmp(fs, "fat") ? "vfat" : !strcmp(fs, "procfs") ? "proc" : fs;
             char devname[16];
             pf(devname, sizeof(devname), dev[0] ? "/dev/%s" : "%s", dev[0] ? dev : type);
-            len += (size_t)pf(out + len, SNAPSHOT_MAX - len, "%s %s %s rw 0 0\n", devname, path, type);
+            len += (size_t)pf(out + len, SNAPSHOT_MAX - len, "%s %s %s rw%s%s 0 0\n", devname, path, type, opts && opts[0] ? "," : "", opts ? opts : "");
         }
         return len < SNAPSHOT_MAX ? len : SNAPSHOT_MAX - 1;
     }
@@ -140,7 +140,7 @@ static size_t render(const struct node *n, char *out) {
 
 /* ---- Driver --------------------------------------------------------------- */
 
-static void *procfs_mount(const char *device) { return (void *)procfs_mount; }
+static void *procfs_mount(const char *device, const char *opts) { return (void *)procfs_mount; }
 static int procfs_unmount(void *fs) { return 0; }
 
 static bool parse_pid(const char *s, size_t len, uint32_t *pid) {
@@ -281,6 +281,7 @@ static int procfs_getattr(vnode_t *v, struct kstat *st) {
 static vfs_driver_t procfs_driver = {
     .fs_name = "procfs",
     .magic = 0x9fa0,                                /* PROC_SUPER_MAGIC */
+    .sb_flags = SB_PERMISSIVE | SB_NOCACHE,
     .mount = procfs_mount,
     .unmount = procfs_unmount,
     .open = procfs_open,

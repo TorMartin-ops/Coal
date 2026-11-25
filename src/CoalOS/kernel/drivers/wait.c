@@ -39,6 +39,16 @@ int drv_wait(drv_waitq_t *q) {
     return signal_pending() ? -EINTR : 0;
 }
 
+int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock) {
+    int rc;
+
+    if (signal_pending()) return -EINTR;
+    spinlock_release(lock);
+    rc = drv_wait(q);
+    spinlock_acquire(lock);
+    return rc;
+}
+
 int drv_wait_timeout(drv_waitq_t *q, uint32_t ms) {
     tcb_t *self = get_current_task();
 

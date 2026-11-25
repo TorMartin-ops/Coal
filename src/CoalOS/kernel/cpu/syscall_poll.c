@@ -103,7 +103,7 @@ static long select_scan(void *arg) {
         int w = fd / 32;
         if (!((c->in[SEL_READ][w] | c->in[SEL_WRITE][w] | c->in[SEL_EXCEPT][w]) & bit)) continue;
 
-        sys_file_t *sf = fd < MAX_FD ? sys_file_get(fd) : NULL;
+        sys_file_t *sf = sys_file_get(fd);
         if (!sf) return -EBADF;
         uint32_t ev = vfs_poll(sf->vfs_file);
         sys_file_put(sf);

@@ -20,6 +20,7 @@
 #define SIGSTOP  19
 #define SIGTSTP  20
 #define SIGXCPU  24
+#define SIGXFSZ  25
 
 typedef void (*sighandler_t)(int);
 #define SIG_DFL ((sighandler_t)0)

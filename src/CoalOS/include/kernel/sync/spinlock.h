@@ -30,6 +30,10 @@ uintptr_t spinlock_acquire_irqsave(spinlock_t *lock);
 /** Drops the lock and restores the RFLAGS returned by acquire. */
 void spinlock_release_irqrestore(spinlock_t *lock, uintptr_t flags);
 
+/** Takes and drops the lock without touching the interrupt flag (the caller has interrupts off already). */
+void spinlock_acquire(spinlock_t *lock);
+void spinlock_release(spinlock_t *lock);
+
 static inline uintptr_t local_irq_save(void) {
     uintptr_t flags;
     asm volatile("pushfq\n\tpopq %0\n\tcli" : "=r"(flags) : : "memory");

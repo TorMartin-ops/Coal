@@ -50,6 +50,7 @@ int link(const char *a, const char *b)         { RET(__SC3(SYS_LINK, a, b, 0)); 
 int symlink(const char *a, const char *b)      { RET(__SC3(SYS_SYMLINK, a, b, 0)); }
 ssize_t readlink(const char *p, char *b, size_t n) { RET(__SC3(SYS_READLINK, p, b, n)); }
 int chmod(const char *p, mode_t m)             { RET(__SC3(SYS_CHMOD, p, m, 0)); }
+mode_t umask(mode_t m)                        { return (mode_t)__SC3(SYS_UMASK, m, 0, 0); }
 int statfs(const char *p, struct statfs *s)    { RET(__SC3(SYS_STATFS, p, s, 0)); }
 int socketpair(int d, int t, int p, int fds[2]) { RET(__sc(SYS_SOCKETPAIR, d, t, p, (long)fds, 0)); }
 
