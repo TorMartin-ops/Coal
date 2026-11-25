@@ -18,7 +18,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 3 | close | `sc_close` |  |
 | 4 | stat | `sc_stat` |  |
 | 5 | fstat | `sc_fstat` |  |
-| 6 | lstat | `sc_stat` | same as stat (no symbolic links) |
+| 6 | lstat | `sc_stat` | does not follow a final symbolic link |
 | 7 | poll | `sc_poll` |  |
 | 8 | lseek | `sc_lseek` |  |
 | 9 | mmap | `sc_mmap` | anonymous private mappings only |
@@ -29,6 +29,8 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 14 | rt_sigprocmask | `sc_rt_sigprocmask` |  |
 | 15 | rt_sigreturn | `sc_rt_sigreturn` |  |
 | 16 | ioctl | `sc_ioctl` |  |
+| 17 | pread64 | `sc_pread64` |  |
+| 18 | pwrite64 | `sc_pwrite64` |  |
 | 19 | readv | `sc_readv` |  |
 | 20 | writev | `sc_writev` |  |
 | 21 | access | `sc_access` |  |
@@ -40,6 +42,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 33 | dup2 | `sc_dup2` |  |
 | 35 | nanosleep | `sc_nanosleep` |  |
 | 39 | getpid | `sc_getpid` |  |
+| 40 | sendfile | `sc_sendfile` | file or socket to file or socket, in-kernel copy |
 | 41 | socket | `sc_socket` |  |
 | 42 | connect | `sc_connect` |  |
 | 43 | accept | `sc_accept` |  |
@@ -52,7 +55,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 50 | listen | `sc_listen` |  |
 | 51 | getsockname | `sc_getsockname` |  |
 | 52 | getpeername | `sc_getpeername` |  |
-| 53 | socketpair | `sc_socketpair` | AF_UNIX, SOCK_STREAM only |
+| 53 | socketpair | `sc_socketpair` | AF_UNIX stream, dgram and seqpacket |
 | 54 | setsockopt | `sc_setsockopt` |  |
 | 55 | getsockopt | `sc_getsockopt` |  |
 | 57 | fork | `sc_fork` |  |
@@ -63,17 +66,28 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 62 | kill | `sc_kill` |  |
 | 63 | uname | `sc_uname` |  |
 | 72 | fcntl | `sc_fcntl` |  |
+| 73 | flock | `sc_flock` | whole-file locks, deadlock free, released with the open file description |
 | 74 | fsync | `sc_fsync` | writes the file's data and metadata to disk |
 | 75 | fdatasync | `sc_fsync` | same as fsync |
+| 76 | truncate | `sc_truncate` |  |
+| 77 | ftruncate | `sc_ftruncate` | EINVAL on a non-regular descriptor or one open read-only |
 | 79 | getcwd | `sc_getcwd` |  |
 | 80 | chdir | `sc_chdir` |  |
+| 81 | fchdir | `sc_fchdir` |  |
 | 82 | rename | `sc_rename` |  |
 | 83 | mkdir | `sc_mkdir` |  |
 | 84 | rmdir | `sc_rmdir` |  |
-| 86 | link | `sc_link` | EPERM on FAT |
+| 85 | creat | `sc_creat` |  |
+| 86 | link | `sc_link` | tmpfs; EPERM on FAT |
 | 87 | unlink | `sc_unlink` |  |
-| 88 | symlink | `sc_symlink` | EPERM on FAT |
-| 89 | readlink | `sc_readlink` | EINVAL: no symbolic links |
+| 88 | symlink | `sc_symlink` | tmpfs; EPERM on FAT |
+| 89 | readlink | `sc_readlink` | EINVAL for anything but a symbolic link |
+| 90 | chmod | `sc_chmod` | permission bits on tmpfs; FAT keeps 0644/0755 by the read-only attribute |
+| 91 | fchmod | `sc_fchmod` |  |
+| 92 | chown | `sc_chown` | tmpfs only (EPERM on FAT) |
+| 93 | fchown | `sc_fchown` |  |
+| 94 | lchown | `sc_lchown` |  |
+| 95 | umask | `sc_umask` | applied at create time by every creating call |
 | 96 | gettimeofday | `sc_gettimeofday` | served by the vDSO without a system call |
 | 97 | getrlimit | `sc_getrlimit` |  |
 | 99 | sysinfo | `sc_sysinfo` | uptime, memory, process count |
@@ -90,12 +104,13 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 124 | getsid | `sc_getsid` |  |
 | 131 | sigaltstack | `sc_sigaltstack` | SA_ONSTACK handlers run on it |
 | 132 | utime | `sc_utime` |  |
+| 133 | mknod | `sc_mknod` | FIFOs, sockets, regular files; character and block nodes need root |
 | 137 | statfs | `sc_statfs` |  |
 | 138 | fstatfs | `sc_fstatfs` |  |
 | 140 | getpriority | `sc_getpriority` | `PRIO_PROCESS` only; returns 20 - nice like Linux |
 | 141 | setpriority | `sc_setpriority` | `PRIO_PROCESS` only |
 | 158 | arch_prctl | `sc_arch_prctl` | ARCH_SET_FS/GET_FS/SET_GS/GET_GS |
-| 160 | setrlimit | `sc_setrlimit` | CPU, AS, NPROC only (see below) |
+| 160 | setrlimit | `sc_setrlimit` | CPU, AS, NPROC, NOFILE and FSIZE enforced (see below) |
 | 162 | sync | `sc_sync` |  |
 | 165 | mount | `sc_mount` | types `fat` (device `hdb`..`hdd` or `/dev/hdX`) and `procfs` |
 | 166 | umount2 | `sc_umount2` |  |
@@ -109,13 +124,37 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 229 | clock_getres | `sc_clock_getres` | 1 ns |
 | 231 | exit_group | `sc_exit` |  |
 | 234 | tgkill | `sc_tgkill` | single-threaded: same as kill |
+| 235 | utimes | `sc_utimes` |  |
 | 257 | openat | `sc_openat` |  |
+| 258 | mkdirat | `sc_mkdirat` |  |
+| 259 | mknodat | `sc_mknodat` |  |
+| 260 | fchownat | `sc_fchownat` |  |
+| 261 | futimesat | `sc_futimesat` |  |
 | 262 | newfstatat | `sc_newfstatat` | AT_FDCWD and absolute paths |
+| 263 | unlinkat | `sc_unlinkat` | AT_REMOVEDIR |
+| 264 | renameat | `sc_renameat` |  |
+| 265 | linkat | `sc_linkat` | tmpfs only; an empty old path (AT_EMPTY_PATH) gives ENOENT |
+| 266 | symlinkat | `sc_symlinkat` | tmpfs only |
+| 267 | readlinkat | `sc_readlinkat` | an empty path reads an O_PATH symlink descriptor |
+| 268 | fchmodat | `sc_fchmodat` |  |
+| 269 | faccessat | `sc_faccessat` |  |
 | 270 | pselect6 | `sc_pselect6` | temporary signal mask, timespec timeout |
+| 280 | utimensat | `sc_utimensat` | UTIME_NOW and UTIME_OMIT |
+| 285 | fallocate | `sc_fallocate` | mode 0, KEEP_SIZE, PUNCH_HOLE (with KEEP_SIZE) and ZERO_RANGE on tmpfs; EOPNOTSUPP otherwise |
 | 288 | accept4 | `sc_accept4` |  |
 | 293 | pipe2 | `sc_pipe2` |  |
+| 295 | preadv | `sc_preadv` |  |
+| 296 | pwritev | `sc_pwritev` |  |
 | 302 | prlimit64 | `sc_prlimit64` | any process; 64-bit values |
+| 306 | syncfs | `sc_syncfs` |  |
+| 316 | renameat2 | `sc_renameat2` | RENAME_NOREPLACE and RENAME_EXCHANGE on tmpfs |
 | 318 | getrandom | `sc_getrandom` | RDRAND, else a TSC-seeded generator |
+| 326 | copy_file_range | `sc_copy_file_range` | in-kernel copy, same or different file systems |
+| 327 | preadv2 | `sc_preadv2` | flags accepted, RWF_NOWAIT ignored |
+| 328 | pwritev2 | `sc_pwritev2` | flags accepted |
+| 332 | statx | `sc_statx` | basic stats mask |
+| 439 | faccessat2 | `sc_faccessat2` | AT_EACCESS, AT_SYMLINK_NOFOLLOW |
+| 452 | fchmodat2 | `sc_fchmodat2` | AT_SYMLINK_NOFOLLOW |
 
 Behaviour worth knowing:
 
@@ -128,7 +167,8 @@ Behaviour worth knowing:
   parent when the process exits, so the parent can read them from the zombie before it reaps it.
 - A process whose parent exits sends it `SIGCHLD` (ignored by default). A parent with a handler
   therefore wakes from `poll` with `EINTR` when a child dies.
-- Single-threaded processes, no users: `getuid` and friends return 0.
+- Credentials: processes start as root; `setuid`, `setgid`, `setresuid` and friends change them and the file
+  system checks permission bits against them (root bypasses). There is no `/etc/passwd` lookup in the kernel.
 - Signals: handlers, `sa_mask`, `SA_RESETHAND`, `SA_NODEFER`, `SA_RESTORER` and
   `SA_RESTART` work; delivery happens on return from system calls and interrupts.
   `SIGSTOP`/`SIGTSTP` have no effect (no job control stop).
@@ -140,15 +180,30 @@ Behaviour worth knowing:
   `sigcontext.fpstate`.
 - `execve` runs `#!interpreter [arg]` scripts (the rest of the line is one argument, at most four
   levels, `ELOOP` beyond); other formats give `ENOEXEC`.
-- Pipes hold 64 KiB; writes of up to `PIPE_BUF` (4096) bytes are atomic. `socketpair`
-  (`AF_UNIX`, `SOCK_STREAM`) is a pair of such pipes; the descriptors are sockets for `fstat`,
-  `send`/`recv` and `shutdown`.
+- Pipes hold 64 KiB; writes of up to `PIPE_BUF` (4096) bytes are atomic.
+- `AF_UNIX` (`kernel/net/unix.c`): `SOCK_STREAM`, `SOCK_DGRAM` and `SOCK_SEQPACKET`, pathname and abstract
+  names (and autobind), `listen`/`accept`, `socketpair`, `SCM_RIGHTS`, `SCM_CREDENTIALS`, `SO_PASSCRED`,
+  `SO_PEERCRED`, `SO_RCVBUF`/`SO_SNDBUF`, `MSG_PEEK`, `MSG_DONTWAIT`, `MSG_TRUNC`, `MSG_CTRUNC`, `MSG_NOSIGNAL`,
+  `shutdown`. A datagram larger than the send buffer gives `EMSGSIZE`. A pathname socket is an `S_IFSOCK` inode on a tmpfs (or
+  an unlinkable name), so `bind` on an existing name gives `EADDRINUSE` and `connect` to a non-socket `ECONNREFUSED`.
+  Descriptors in flight count as references, so a socket that is only in flight stays alive; a cycle of
+  sockets carried by each other is not collected.
 - `rmdir` and `rename` over an open directory follow Linux: the open descriptor then sees an
   empty directory with `st_nlink` 0.
 - `select` and `pselect6` accept descriptors below 32 (`EBADF` above) and report only read,
   write and error readiness like `poll`.
-- `statfs`/`fstatfs` report cluster counts for FAT and a type for devfs/procfs. `link` and
-  `symlink` return `EPERM` (FAT), `readlink` returns `EINVAL` for existing paths.
+- `statfs`/`fstatfs` report cluster counts for FAT, block counts for tmpfs and a type for devfs/procfs.
+  FAT cannot hold links, symbolic links, owners or arbitrary modes: `link` and `symlink` return `EPERM` there.
+- The file system is a dentry/inode VFS (`kernel/fs/vfs`). `/tmp`, `/run` and `/dev/shm` are tmpfs (limit
+  `size=`, default half of physical memory; `ENOSPC` beyond), `/` stays FAT. Path resolution is iterative with at most
+  40 symbolic links (`ELOOP`), honours trailing slashes (`ENOTDIR`) and `O_NOFOLLOW`, `O_DIRECTORY`, `O_PATH`,
+  `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH` and `AT_FDCWD`. Permission checks use the owner, group and mode of the inode, the
+  sticky bit and `S_ISGID` directories; root bypasses them. `getdents64` returns `d_type`.
+- `RLIMIT_NOFILE` bounds the descriptor table (it grows on demand, `EMFILE`); `RLIMIT_FSIZE` limits the size a
+  write, `truncate` or `fallocate` can produce (`SIGXFSZ`, then `EFBIG`).
+- `fcntl` locks: `flock`, POSIX record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`; released when the process closes
+  any descriptor of the file) and open-file-description locks (`F_OFD_*`). Blocking requests detect deadlock
+  (`EDEADLK`).
 - Networking: `127.0.0.0/8` and the own address are looped back without a NIC (interface `lo`,
   16-packet queue, UDP overflow is dropped); a connected UDP socket sees `ECONNREFUSED` once
   after an ICMP port unreachable.
@@ -159,7 +214,6 @@ Behaviour worth knowing:
 - Only `SA_RESTORER` handlers are accepted: the kernel has no restorer of its own (the vDSO has none either), so
   `rt_sigaction` with a handler and no restorer returns `EINVAL`. libc supplies one. A signal frame skips the 128-byte
   red zone and honours `sigaltstack`.
-- `lstat` is `stat` (no symbolic links). `utime` stores the modification
-  time on FAT.
+- `utime` stores the modification time on FAT.
 - `syslog` reads the 16 KiB kernel log ring (`dmesg`).
 - `arch_prctl` keeps the FS and GS bases per process; they are saved on switch and reset by `execve`.

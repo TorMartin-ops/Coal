@@ -22,7 +22,7 @@
 #define SNAPSHOT_MAX 640
 
 
-enum kind { K_ROOT, K_PIDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX };
+enum kind { K_ROOT, K_PIDDIR, K_SYSDIR, K_KERNDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX };
 
 struct node {
     enum kind kind;
@@ -177,7 +177,12 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
     const char *c[2] = { NULL, NULL };
     size_t cl[2] = { 0, 0 };
     int nc = 0;
-    if (!strcmp(path, "/sys/kernel/pid_max") || !strcmp(path, "sys/kernel/pid_max")) return open_node(K_PIDMAX, 0, flags, v);
+    const char *q = path;
+
+    while (*q == '/') q++;
+    if (!strcmp(q, "sys")) return open_node(K_SYSDIR, 0, flags, v);
+    if (!strcmp(q, "sys/kernel")) return open_node(K_KERNDIR, 0, flags, v);
+    if (!strcmp(q, "sys/kernel/pid_max")) return open_node(K_PIDMAX, 0, flags, v);
     for (const char *p = path; *p;) {
         while (*p == '/') p++;
         if (!*p) break;
@@ -236,7 +241,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
-    static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "self" };
+    static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
     static const char *const pid_names[] = { "status", "cmdline", "stat" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
@@ -245,18 +250,23 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
 
     if (i < 2) {
         strcpy(out->name, i == 0 ? "." : "..");
+    } else if (n->kind == K_SYSDIR || n->kind == K_KERNDIR) {
+        if (i - 2 >= 1) return 0;
+        strcpy(out->name, n->kind == K_SYSDIR ? "kernel" : "pid_max");
+        out->type = n->kind == K_SYSDIR ? DT_DIR : DT_REG;
+        out->ino = 200 + n->kind;
     } else if (n->kind == K_PIDDIR) {
         if (i - 2 >= 3) return 0;
         strcpy(out->name, pid_names[i - 2]);
         out->type = DT_REG;
         out->ino = 100 + i;
-    } else if (i - 2 < 7) {
+    } else if (i - 2 < 9) {
         strcpy(out->name, root_names[i - 2]);
-        out->type = i - 2 == 6 ? DT_DIR : DT_REG;
+        out->type = i - 2 >= 7 ? DT_DIR : DT_REG;
         out->ino = 10 + i;
     } else {
         uint32_t pids[MAX_PIDS];
-        uint32_t k = i - 9;
+        uint32_t k = i - 11;
         int cnt = proc_info_list(pids, MAX_PIDS);
         if ((int)k >= cnt) return 0;
         pf(out->name, sizeof(out->name), "%u", pids[k]);

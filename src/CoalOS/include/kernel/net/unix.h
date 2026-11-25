@@ -43,6 +43,8 @@ ssize_t unix_send(sys_file_t *sf, const void *buf, size_t len, int flags, const 
 ssize_t unix_recv(sys_file_t *sf, void *buf, size_t len, int flags, void *addr, size_t *alen, struct unix_ctl *ctl, int *msg_flags);
 int  unix_setopt(sys_file_t *sf, int level, int name, const void *val, size_t len);
 int  unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len);
+/** The largest single message: unlimited (-1) for streams. */
+int  unix_msg_limit(sys_file_t *sf, size_t *limit);
 void unix_ctl_release(struct unix_ctl *ctl);
 
 #endif

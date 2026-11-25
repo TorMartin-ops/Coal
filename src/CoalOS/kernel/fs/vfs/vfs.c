@@ -555,8 +555,7 @@ int vfs_ftruncate(file_t *f, off_t len) {
 
     if (f->flags & O_PATH) return -EBADF;
     if (len < 0) return -EINVAL;
-    if (!S_ISREG(v->type)) return S_ISDIR(v->type) ? -EISDIR : -EINVAL;
-    if ((f->flags & O_ACCMODE) == O_RDONLY) return -EINVAL;
+    if (!S_ISREG(v->type) || (f->flags & O_ACCMODE) == O_RDONLY) return -EINVAL;
     if ((uint64_t)len > lim) { signal_send(get_current_process(), SIGXFSZ); return -EFBIG; }
     if (v->inode && (uint64_t)len > v->inode->sb->maxbytes) return -EFBIG;
     return v->fs_driver->truncate ? v->fs_driver->truncate(v, len) : -EINVAL;
@@ -950,7 +949,7 @@ int vfs_readlink_at(const struct path *start, const char *name, char *buf, size_
     int rc;
 
     if (!size) return -EINVAL;
-    rc = vfs_walk(start, name, 0, &nd);
+    rc = vfs_walk(start, name, LOOKUP_EMPTY, &nd);
     if (rc < 0) return rc;
     i = nd.path.dentry->inode;
     rc = !S_ISLNK(i->mode) || !i->ops->readlink ? -EINVAL : i->ops->readlink(nd.path.dentry, buf, size);

@@ -22,10 +22,10 @@ CATEGORIES = ("files", "pipes", "processes", "signals", "text")
 KLOG = re.compile(r"^\[\s*\d+\.\d{3}\] \[\w+\s*\] .*\n", re.M)
 DRIVER = """cd /
 n=0
-while [ -f /tmp/conf/$n.sh ]; do
+while [ -f /conf/$n.sh ]; do
     echo "@@CASE $n"
     rm -rf /tmp/work; mkdir /tmp/work; cd /tmp/work
-    /bin/sh /tmp/conf/$n.sh < /dev/null 2> /dev/null
+    /bin/sh /conf/$n.sh < /dev/null 2> /dev/null
     printf '\\n@@EXIT %d\\n' $?
     cd /
     n=$((n + 1))
@@ -68,8 +68,8 @@ def tests():
     out = []
     for cat in CATEGORIES:
         cases = mod.load_cases(mod.CASES, cat)
-        files = {"/tmp/conf/%d.sh" % i: c.script.encode() for i, c in enumerate(cases)}
-        files["/tmp/conf/run.sh"] = DRIVER.encode()
+        files = {"/conf/%d.sh" % i: c.script.encode() for i, c in enumerate(cases)}
+        files["/conf/run.sh"] = DRIVER.encode()
 
         def check(text, cases=cases):
             failed, ran = judge(cases, text)
@@ -84,7 +84,7 @@ def tests():
                 return "baseline is stale, these now pass: %s" % ", ".join(fixed)
             return None
 
-        out.append(Test("conformance", cat, guest=GuestSpec(argv=["/bin/sh", "/tmp/conf/run.sh"], files=files, budget_s=600),
+        out.append(Test("conformance", cat, guest=GuestSpec(argv=["/bin/sh", "/conf/run.sh"], files=files, budget_s=600),
                         deterministic=True, cost_s=3 + len(cases) * 0.1, tags=("guest", "conformance"), needs=("qemu", "mtools"),
                         count=re.compile(r"(@@CASE) \d+"), check=check))
     return out

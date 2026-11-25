@@ -172,9 +172,9 @@ static void unhash_locked(struct usock *u) {
     if (u->bpath.dentry && u->bpath.dentry->inode->sock == u) u->bpath.dentry->inode->sock = NULL;
 }
 
-static struct usock *find_abstract_locked(const uint8_t *a, size_t alen) {
+static struct usock *find_abstract_locked(const uint8_t *a, size_t alen, int type) {
     for (struct usock *u = abstract_names; u; u = u->all_next)
-        if (u->addr_len == alen && memcmp(u->addr, a, alen) == 0) return u;
+        if (u->type == type && u->addr_len == alen && memcmp(u->addr, a, alen) == 0) return u;
     return NULL;
 }
 
@@ -275,7 +275,7 @@ static int autobind(struct usock *u) {
         unsigned n = autobind_next++ & 0xfffff;
 
         for (int k = 0; k < 5; k++) a[3 + k] = (uint8_t)"0123456789abcdef"[(n >> (4 * (4 - k))) & 15];
-        if (find_abstract_locked(a, 8)) continue;
+        if (find_abstract_locked(a, 8, u->type)) continue;
         memcpy(u->addr, a, 8);
         u->addr_len = 8;
         u->abstract = true;
@@ -311,7 +311,7 @@ int unix_bind(sys_file_t *sf, const void *addr, size_t len) {
     if (abs) {
         fl = lock();
         if (u->addr_len) rc = -EINVAL;
-        else if (find_abstract_locked(norm, nlen)) rc = -EADDRINUSE;
+        else if (find_abstract_locked(norm, nlen, u->type)) rc = -EADDRINUSE;
         else {
             memcpy(u->addr, norm, nlen);
             u->addr_len = (uint8_t)nlen;
@@ -362,7 +362,7 @@ static int resolve(struct usock *me, const void *addr, size_t len, struct usock 
     if (rc) goto out;
     if (abs) {
         fl = lock();
-        t = find_abstract_locked(norm, nlen);
+        t = find_abstract_locked(norm, nlen, me->type);
         if (t) t->refs++;
         unlock(fl);
         if (!t) rc = -ECONNREFUSED;
@@ -579,8 +579,7 @@ int unix_shutdown(sys_file_t *sf, int how) {
     if (!u) return -ENOTSOCK;
     if (how < SHUT_RD_F || how > SHUT_RDWR_F) return -EINVAL;
     fl = lock();
-    if (u->type != SOCK_DGRAM && !u->connected) rc = -ENOTCONN;
-    else {
+    {
         if (how != SHUT_WR_F) { u->shut_rd = true; if (u->peer && u->type != SOCK_DGRAM) u->peer->shut_wr = true; }
         if (how != SHUT_RD_F) { u->shut_wr = true; if (u->peer && u->type != SOCK_DGRAM) u->peer->shut_rd = true; }
     }
@@ -806,6 +805,14 @@ ssize_t unix_recv(sys_file_t *sf, void *buf, size_t len, int flags, void *addr, 
     return u ? urecv(u, buf, len, flags, addr, alen, ctl, msg_flags) : -ENOTSOCK;
 }
 
+int unix_msg_limit(sys_file_t *sf, size_t *limit) {
+    struct usock *u = sock_from(sf);
+
+    if (!u) return -ENOTSOCK;
+    *limit = u->type == SOCK_STREAM ? (size_t)-1 : u->sndbuf - 32;
+    return 0;
+}
+
 void unix_ctl_release(struct unix_ctl *ctl) {
     for (int i = 0; i < ctl->nfiles; i++) sys_file_put(ctl->files[i]);
     ctl->nfiles = 0;
@@ -827,7 +834,7 @@ int unix_setopt(sys_file_t *sf, int level, int name, const void *val, size_t len
     int32_t v = 0;
 
     if (!u) return -ENOTSOCK;
-    if (level != SOL_SOCKET) return -ENOPROTOOPT;
+    if (level != SOL_SOCKET) return -EOPNOTSUPP;
     if (name == SO_RCVTIMEO || name == SO_SNDTIMEO) {
         int64_t tv[2];
         int64_t ms;
@@ -869,7 +876,7 @@ int unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len) {
     int32_t v = 0;
 
     if (!u) return -ENOTSOCK;
-    if (level != SOL_SOCKET) return -ENOPROTOOPT;
+    if (level != SOL_SOCKET) return -EOPNOTSUPP;
     fl = lock();
     switch (name) {
     case SO_TYPE: v = u->type; break;

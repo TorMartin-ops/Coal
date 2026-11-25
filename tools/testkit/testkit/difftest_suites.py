@@ -28,19 +28,19 @@ KLOG = re.compile(r"^\[\s*\d+\.\d{3}\] \[\w+\s*\] .*\n", re.M)
 FUZZ_SEEDS, FUZZ_LENGTH = 40, 20
 
 CORPUS_DRIVER = """cd /
-for p in $(ls /tmp/dt); do
+for p in $(ls /dt); do
     echo "@@PROG $p"
     rm -rf /tmp/work; mkdir /tmp/work; cd /tmp/work
-    /tmp/dt/$p < /dev/null 2> /dev/null
+    /dt/$p < /dev/null 2> /dev/null
     printf '\\n@@EXIT %d\\n' $?
     cd /
 done
 """
 FUZZ_DRIVER = """cd /
 n=1
-while [ -f /tmp/fz/$n.txt ]; do
+while [ -f /fz/$n.txt ]; do
     echo "@@PROG $n"
-    /tmp/fz/fsops /tmp/fz/$n.txt /tmp/dt_fz$n < /dev/null 2> /dev/null
+    /fz/fsops /fz/$n.txt /tmp/dt_fz$n < /dev/null 2> /dev/null
     printf '\\n@@EXIT %d\\n' $?
     n=$((n + 1))
 done
@@ -117,8 +117,8 @@ def _corpus_files():
     d = _difftest()
     names = d.programs()
     d.build(names, BIN)
-    files = {"/tmp/dt/" + n: _read(os.path.join(BIN, n)) for n in names}
-    files["/tmp/dtrun.sh"] = CORPUS_DRIVER.encode()
+    files = {"/dt/" + n: _read(os.path.join(BIN, n)) for n in names}
+    files["/dtrun.sh"] = CORPUS_DRIVER.encode()
     return files
 
 
@@ -147,9 +147,9 @@ def _fuzz_files():
     exe = os.path.join(BIN, "fsops")
     os.makedirs(BIN, exist_ok=True)
     subprocess.run(d.CC + ["-I" + d.CORPUS, "-o", exe, os.path.join(d.CORPUS, "fsops.c")], check=True)
-    files = {"/tmp/fz/fsops": _read(exe), "/tmp/fzrun.sh": FUZZ_DRIVER.encode()}
+    files = {"/fz/fsops": _read(exe), "/fzrun.sh": FUZZ_DRIVER.encode()}
     for seed in range(1, FUZZ_SEEDS + 1):
-        files["/tmp/fz/%d.txt" % seed] = ("\n".join(fuzz.gen(seed, FUZZ_LENGTH)) + "\n").encode()
+        files["/fz/%d.txt" % seed] = ("\n".join(fuzz.gen(seed, FUZZ_LENGTH)) + "\n").encode()
     return files
 
 
@@ -206,5 +206,5 @@ def tests():
                                     "--build-dir", "{build}", "--batch", "1"], 6000, tags=("long", "host-io", "ltp"), qemu=True,
                count=re.compile(r"^(\S+/\S+)\s+coal=", re.M), check=check_ltp, needs=("musl-gcc",))
     ltp.cmd = [a.replace("{ltp}", os.path.dirname(LTP_DIR)) for a in ltp.cmd]
-    return [_guest_test("corpus", "/tmp/dtrun.sh", _corpus_files, check_corpus, 20),
-            _guest_test("fuzz", "/tmp/fzrun.sh", _fuzz_files, check_fuzz, 10), ltp]
+    return [_guest_test("corpus", "/dtrun.sh", _corpus_files, check_corpus, 20),
+            _guest_test("fuzz", "/fzrun.sh", _fuzz_files, check_fuzz, 10), ltp]

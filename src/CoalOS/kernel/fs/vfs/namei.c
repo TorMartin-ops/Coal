@@ -124,6 +124,15 @@ static bool rest_empty(const struct frame *st, int depth, const char *p) {
     }
 }
 
+/* Whether a slash follows the current component, here or in the paths that held the links being followed. */
+static bool rest_has_slash(const struct frame *st, int depth, const char *p) {
+    for (;;) {
+        if (*p == '/') return true;
+        if (*p || depth == 0) return false;
+        p = st[--depth].p;
+    }
+}
+
 static void drop_frames(struct frame *st, int depth) {
     while (depth > 0) kfree(st[depth--].buf);
 }
@@ -176,10 +185,8 @@ int vfs_walk(const struct path *start, const char *name, unsigned flags, struct 
         while (*p && *p != '/') p++;
         size_t len = (size_t)(p - comp);
         if (len > VFS_NAME_MAX) { err = -ENAMETOOLONG; goto fail; }
-        const char *q = p;
-        while (*q == '/') q++;
         bool last = rest_empty(st, depth, p);
-        bool tslash = last && q != p;
+        bool tslash = last && rest_has_slash(st, depth, p);
         enum last_type type = len == 1 && comp[0] == '.' ? LAST_DOT : len == 2 && comp[0] == '.' && comp[1] == '.' ? LAST_DOTDOT : LAST_NORM;
 
         if (last && (flags & LOOKUP_PARENT)) {

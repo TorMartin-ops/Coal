@@ -29,6 +29,7 @@
 #define FIOCLEX         0x5451
 #define FIONCLEX        0x5450
 #define FIONBIO         0x5421
+#define FIONREAD        0x541B
 #define UTIME_NOW       ((1l << 30) - 1)
 #define UTIME_OMIT      ((1l << 30) - 2)
 
@@ -98,6 +99,7 @@ static long do_openat(int dirfd, uintptr_t upath, uint32_t flags, uint32_t mode)
 
     if (rc) return rc;
     if ((flags & O_TMPFILE) == O_TMPFILE) rc = -EOPNOTSUPP;
+    else if ((flags & O_CREAT) && (flags & O_DIRECTORY)) rc = -EINVAL;
     if (!rc) rc = base_get(dirfd, name, &b);
     if (!rc) {
         rc = vfs_open_at(b.start, name, (int)(flags & ~(uint32_t)O_CLOEXEC), mode & 07777, &f);
@@ -210,6 +212,21 @@ long sc_ioctl(uint32_t fd, uint32_t cmd, uintptr_t arg) {
         sys_file_put(sf);
         sys_set_cloexec((int)fd, cmd == FIOCLEX);
         return 0;
+    }
+    if (cmd == FIONREAD) {                          /* bytes left in a regular file */
+        struct kstat st;
+        int32_t left = 0;
+
+        if (!(sf = sys_file_get((int)fd))) return -EBADF;
+        if (S_ISREG(sf->vfs_file->vnode->type) && !(sf->vfs_file->flags & O_PATH)) {
+            long r = vfs_fstat(sf->vfs_file, &st);
+
+            left = st.st_size > sf->vfs_file->offset ? (int32_t)(st.st_size - sf->vfs_file->offset) : 0;
+            sys_file_put(sf);
+            if (r) return r;
+            return copy_to_user((void *)arg, &left, sizeof(left)) ? -EFAULT : 0;
+        }
+        sys_file_put(sf);
     }
     return sys_ioctl((int)fd, cmd, (void *)arg);
 }
@@ -520,13 +537,21 @@ long sc_readlinkat(int dirfd, uintptr_t path, uintptr_t ubuf, long size) {
     int rc;
 
     if (size <= 0) return -EINVAL;
-    rc = getname(path, false, &name);
+    rc = getname(path, true, &name);
     if (rc) return rc;
     if (size > PATH_MAX_SYS) size = PATH_MAX_SYS;
     kbuf = kmalloc(size);
     if (!kbuf) { kfree(name); return -ENOMEM; }
-    rc = base_get(dirfd, name, &b);
-    if (!rc) { rc = vfs_readlink_at(b.start, name, kbuf, size); base_put(&b); }
+    if (!name[0]) {                                 /* an empty name is the descriptor itself (an O_PATH link) */
+        sys_file_t *sf = dirfd == AT_FDCWD ? NULL : sys_file_get(dirfd);
+
+        rc = dirfd == AT_FDCWD ? -ENOENT : sf ? (sf->vfs_file->path.dentry ? 0 : -EINVAL) : -EBADF;
+        if (!rc) rc = vfs_readlink_at(&sf->vfs_file->path, "", kbuf, size);
+        if (sf) sys_file_put(sf);
+    } else {
+        rc = base_get(dirfd, name, &b);
+        if (!rc) { rc = vfs_readlink_at(b.start, name, kbuf, size); base_put(&b); }
+    }
     if (rc > 0 && copy_to_user((void *)ubuf, kbuf, rc) != 0) rc = -EFAULT;
     kfree(kbuf);
     kfree(name);
@@ -853,7 +878,8 @@ long sc_umount2(uintptr_t target, uint32_t flags) {
     if (!abs) { kfree(tname); return -ENOMEM; }
     err = vfs_walk(NULL, tname, LOOKUP_FOLLOW, &nd);
     if (!err) {
-        err = d_path(&nd.path, abs, PATH_MAX_SYS);
+        if (nd.path.dentry != nd.path.mnt->root) err = -EINVAL;                 /* not the root of a mount */
+        else err = d_path(&nd.path, abs, PATH_MAX_SYS);
         path_put(&nd.path);
         if (err > 0) err = vfs_umount(abs);
     }

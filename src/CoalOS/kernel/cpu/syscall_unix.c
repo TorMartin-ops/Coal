@@ -82,9 +82,12 @@ long ux_name(sys_file_t *sf, uintptr_t uaddr, uintptr_t ulen, bool peer) {
 long ux_sendto(sys_file_t *sf, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uint32_t alen) {
     uint8_t ka[UNIX_ADDR_MAX];
     uint8_t *kbuf;
+    size_t limit;
     long r;
 
+
     if (uaddr) { r = copy_addr_in(uaddr, alen, ka); if (r) return r; }
+    if (unix_msg_limit(sf, &limit) == 0 && len > limit) return -EMSGSIZE;
     if (len > UX_MAX_PAYLOAD) len = UX_MAX_PAYLOAD;
     kbuf = kmalloc(len ? len : 1);
     if (!kbuf) return -ENOMEM;
@@ -181,7 +184,7 @@ long ux_sendmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags) {
     struct unix_ctl *ctl;
     uint8_t ka[UNIX_ADDR_MAX];
     uint8_t *kbuf;
-    size_t total = 0, pos = 0;
+    size_t total = 0, pos = 0, limit;
     long r;
 
     if (copy_from_user(&m, (const void *)umsg, sizeof(m)) != 0) return -EFAULT;
@@ -197,6 +200,12 @@ long ux_sendmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags) {
         if ((int64_t)iov[i].iov_len < 0) r = -EINVAL;
         total += iov[i].iov_len;
         if (total > UX_MAX_PAYLOAD) total = UX_MAX_PAYLOAD;
+    }
+    if (!r && unix_msg_limit(sf, &limit) == 0) {
+        size_t raw = 0;
+
+        for (size_t i = 0; i < m.iovlen; i++) raw += iov[i].iov_len;
+        if (raw > limit) r = -EMSGSIZE;
     }
     if (!r) r = parse_control(m.control, m.controllen, ctl);
     if (r) { kfree(iov); kfree(ctl); return r; }

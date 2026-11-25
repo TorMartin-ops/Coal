@@ -600,6 +600,7 @@ static void test_statfs_links(void) {
     CHECK(sf.type == 0x4d44 && sf.bsize >= 512 && sf.blocks > 0 && sf.bfree <= sf.blocks && sf.namelen >= 255);
     CHECK(__sc(SYS_STATFS, (long)"/", 0, 0, 0, 0) == -EFAULT);
     CHECK(__sc(SYS_STATFS, (long)"/nonexistent", (long)&sf, 0, 0, 0) == -ENOENT);
+    CHECK(__sc(SYS_STATFS, (long)"/tmp", (long)&sf, 0, 0, 0) == 0 && sf.type == 0x01021994 && sf.bsize == 4096);   /* tmpfs */
     unsigned long free_before = sf.bfree;
     write_file("/tmp/k6big", "x");
     int fd = open("/tmp/k6big", O_WRONLY | O_APPEND);

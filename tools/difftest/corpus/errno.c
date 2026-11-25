@@ -83,7 +83,7 @@ int main(void) {
     R("sysinfo(bad ptr)", K(SYS_sysinfo, bad));
     R("getrandom(bad ptr)", K(SYS_getrandom, bad, 8, 0));
     R("mount(garbage)", K(SYS_mount, "nodev", "/nonexistent", "nofs", 0, 0));
-    R("umount2(not mounted)", K(SYS_umount2, "/tmp", 0));
+    R("umount2(not mounted)", K(SYS_umount2, ".", 0));
     R("kill(init, 0)", K(SYS_kill, 1, 0));
     R("chroot(missing)", K(SYS_chroot, "/nonexistent"));
     R("setuid(self)", K(SYS_setuid, 0));

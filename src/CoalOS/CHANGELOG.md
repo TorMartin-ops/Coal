@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- VFS rewrite: dentry/inode/mount/super_block model with an iterative path walk (40 symbolic links, trailing
+  slashes, `..` across mounts), permission checks (owner, group, other, sticky, setgid directories, root
+  bypass) and a legacy adapter that keeps FAT, devfs and procfs on their path-based drivers. New tmpfs on
+  `/tmp`, `/run` (0755) and `/dev/shm` with hard links, symbolic links, FIFOs, sockets, device nodes, owners,
+  times, holes, `size=` and `ENOSPC`; FAT stays the boot disk. The full `*at` family (`openat` flags `O_PATH`,
+  `O_NOFOLLOW`, `O_DIRECTORY`; `mkdirat`, `mknodat`, `unlinkat`, `renameat`/`renameat2`, `linkat`, `symlinkat`,
+  `readlinkat`, `fchmodat`/`fchmodat2`, `fchownat`, `faccessat`/`faccessat2`, `utimensat`, `statx`), plus
+  `chmod`, `chown`, `umask`, `truncate`, `fchdir`, `mknod`, `utimes`, `fallocate`, `sendfile`, `copy_file_range`,
+  `preadv`/`pwritev` (and the `2` variants), `syncfs`. `getdents64` reports `d_type`.
+- File descriptors: the table is reference counted and grows on demand, bounded by `RLIMIT_NOFILE` (`EMFILE`);
+  `RLIMIT_FSIZE` raises `SIGXFSZ` then `EFBIG`. `flock`, POSIX record locks and open-file-description locks
+  with deadlock detection.
+- AF_UNIX: stream, dgram and seqpacket sockets with pathname and abstract names, `socketpair`, `SCM_RIGHTS`,
+  `SCM_CREDENTIALS`, `SO_PASSCRED`, `SO_PEERCRED`, `MSG_PEEK`/`MSG_TRUNC`/`MSG_CTRUNC`, `EMSGSIZE`, and
+  `poll` support. `socketpair` is no longer a pair of pipes. Known gap: sockets that only carry each other in
+  flight are never freed.
+- Test kit: `/tmp` is tmpfs, so the conformance, difftest and fuzz suites stage their files under `/conf`,
+  `/dt` and `/fz`. New corpus programs `vfsat`, `locks`, `perm` and `usock2`; the conformance cases
+  `files/symlink`, `files/hard_link` and `files/chmod_exec_bit` pass.
 - Port to x86_64, replacing the i386 kernel. Boot: Multiboot2 (GRUB) and Xen PVH (`qemu-system-x86_64 -kernel`)
   share one 32 to 64 bit trampoline. Kernel at -2 GiB, 4-level paging with a direct map of physical memory
   (no highmem), NX on data, SMEP/SMAP with `stac`/`clac` in the user copy routines, per-CPU data in GS,

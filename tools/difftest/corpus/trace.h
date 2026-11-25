@@ -117,7 +117,7 @@ struct dent_ { uint64_t ino, off; unsigned short len; unsigned char type; char n
 static void rmtree_(const char *path) {
     long fd = sc_(SYS_open, (long)path, O_RDONLY | O_DIRECTORY, 0, 0, 0, 0);
     if (fd < 0) { sc_(SYS_unlink, (long)path, 0, 0, 0, 0, 0); return; }
-    static char buf[1024];
+    char buf[1024];
     for (;;) {
         long n = sc_(SYS_getdents64, fd, (long)buf, sizeof buf, 0, 0, 0);
         if (n <= 0) break;
