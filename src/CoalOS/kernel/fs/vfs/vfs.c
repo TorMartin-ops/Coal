@@ -403,6 +403,11 @@ ssize_t vfs_pwrite(file_t *f, const void *buf, size_t len, off_t pos) {
     if (!v->fs_driver->write) return -EINVAL;
     if (len > IO_MAX) len = IO_MAX;
     if (S_ISREG(v->type)) {
+        if ((f->flags & O_APPEND) && v->inode) {        /* as on Linux, pwrite on an O_APPEND descriptor appends */
+            struct kstat st;
+
+            if (vfs_fstat(f, &st) == 0) pos = st.st_size;
+        }
         if ((uint64_t)pos >= lim) { signal_send(get_current_process(), SIGXFSZ); return -EFBIG; }
         if ((uint64_t)pos + len > lim) len = (size_t)(lim - (uint64_t)pos);
         if (v->inode && (uint64_t)pos + len > v->inode->sb->maxbytes) {
