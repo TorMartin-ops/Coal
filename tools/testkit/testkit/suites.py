@@ -7,7 +7,7 @@ import glob
 import os
 import re
 
-from . import difftest_suites
+from . import difftest_suites, threads_suites
 from .model import Suite, Test
 from .qemu import GuestSpec
 
@@ -175,6 +175,8 @@ def all_suites():
          Suite("difftest", "syscall differential corpus and file-operation fuzzer against Linux; LTP (long)", ("difftest",),
                ("tools/difftest", SRC + "/kernel", SRC + "/include", SRC + "/userspace/libc", "tools/testkit/baselines"),
                difftest_suites.tests()),
+         Suite("threads", "pthreads, futex, epoll and friends: static musl and glibc programs in a guest", ("threads", "deterministic"),
+               ("tools/testkit/guest", SRC + "/kernel", SRC + "/include"), threads_suites.tests()),
          Suite("debug", "debug kernel (UBSan, heap hardening, lock checker; panic mode): every guest program and the sanitizer selftest",
                ("debug", "host-io"), (SRC + "/kernel", SRC + "/include", SRC + "/CMakeLists.txt", "tools/sanitizers"),
                debug_tests()),

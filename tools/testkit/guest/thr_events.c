@@ -1,0 +1,337 @@
+/* epoll, eventfd, timerfd, signalfd, futex, ppoll, and the small system calls added with threads. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/signalfd.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+#include "check.h"
+
+#define FUTEX_WAIT_PRIVATE          (0 | 128)
+#define FUTEX_WAKE_PRIVATE          (1 | 128)
+#define FUTEX_CMP_REQUEUE_PRIVATE   (4 | 128)
+#define FUTEX_WAKE_OP_PRIVATE       (5 | 128)
+#define FUTEX_WAIT_BITSET_PRIVATE   (9 | 128)
+#define FUTEX_BITSET_MATCH_ANY      0xffffffffu
+#define FUTEX_OP_ADD                1
+#define FUTEX_OP_CMP_EQ             0
+#define FUTEX_OP(op, oparg, cmp, cmparg) ((((op) & 0xf) << 28) | (((cmp) & 0xf) << 24) | (((oparg) & 0xfff) << 12) | ((cmparg) & 0xfff))
+
+static void test_eventfd(void) {
+    int fd = eventfd(0, EFD_NONBLOCK);
+    uint64_t v = 5;
+    CHECK(fd >= 0);
+    CHECK(read(fd, &v, 8) < 0 && errno == EAGAIN);
+    v = 3; CHECK(write(fd, &v, 8) == 8);
+    v = 4; CHECK(write(fd, &v, 8) == 8);
+    CHECK(read(fd, &v, 8) == 8 && v == 7);
+    CHECK(read(fd, &v, 4) < 0 && errno == EINVAL);
+    v = UINT64_MAX; CHECK(write(fd, &v, 8) < 0 && errno == EINVAL);
+    struct pollfd p = { fd, POLLIN | POLLOUT, 0 };
+    CHECK(poll(&p, 1, 0) == 1 && p.revents == POLLOUT);
+    close(fd);
+    fd = eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK);
+    CHECK(read(fd, &v, 8) == 8 && v == 1 && read(fd, &v, 8) == 8 && v == 1 && read(fd, &v, 8) < 0);
+    close(fd);
+}
+
+static void test_epoll(void) {
+    int ep = epoll_create1(EPOLL_CLOEXEC), pp[2], pp2[2];
+    struct epoll_event ev = { .events = EPOLLIN }, out[4];
+    CHECK(ep >= 0 && pipe(pp) == 0 && pipe(pp2) == 0);
+    ev.data.fd = pp[0];
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, pp[0], &ev) == 0);
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, pp[0], &ev) < 0 && errno == EEXIST);
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, ep, &ev) < 0 && errno == EINVAL);
+    CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, pp2[0], 0) < 0 && errno == ENOENT);
+    CHECK(epoll_wait(ep, out, 4, 0) == 0);
+    CHECK(write(pp[1], "ab", 2) == 2);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1 && out[0].data.fd == pp[0] && out[0].events == EPOLLIN);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);              /* level triggered: still ready */
+    char c[4];
+    CHECK(read(pp[0], c, 2) == 2);
+    CHECK(epoll_wait(ep, out, 4, 0) == 0);
+
+    ev.events = EPOLLIN | EPOLLET;                      /* edge triggered: one report per write */
+    CHECK(epoll_ctl(ep, EPOLL_CTL_MOD, pp[0], &ev) == 0);
+    CHECK(write(pp[1], "x", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 0);
+    CHECK(write(pp[1], "y", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(read(pp[0], c, 4) == 2);
+
+    ev.events = EPOLLIN | EPOLLONESHOT;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_MOD, pp[0], &ev) == 0);
+    CHECK(write(pp[1], "z", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 0);              /* disabled until re-armed */
+    CHECK(epoll_ctl(ep, EPOLL_CTL_MOD, pp[0], &ev) == 0);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(read(pp[0], c, 4) == 1);
+
+    ev.events = EPOLLOUT;                               /* writable end, then the reader goes away */
+    ev.data.u64 = 0x1122334455667788ull;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, pp2[1], &ev) == 0);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1 && out[0].events == EPOLLOUT && out[0].data.u64 == 0x1122334455667788ull);
+    close(pp2[0]);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1 && (out[0].events & EPOLLERR));
+    CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, pp2[1], 0) == 0);
+
+    ev.events = EPOLLIN;                                /* hangup of the writer */
+    ev.data.fd = pp[0];
+    CHECK(epoll_ctl(ep, EPOLL_CTL_MOD, pp[0], &ev) == 0);
+    close(pp[1]);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1 && (out[0].events & EPOLLHUP));
+
+    struct timespec t0, t1;                             /* a timeout with nothing ready */
+    epoll_ctl(ep, EPOLL_CTL_DEL, pp[0], 0);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    CHECK(epoll_wait(ep, out, 4, 40) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    CHECK((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 >= 39);
+    CHECK(epoll_wait(ep, out, 0, 0) < 0 && errno == EINVAL);
+    close(ep);
+}
+
+static void *delayed_event(void *arg) {
+    uint64_t v = 1;
+    usleep(20000);
+    CHECK(write((int)(long)arg, &v, 8) == 8);
+    return 0;
+}
+
+static void test_epoll_block(void) {
+    int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    struct epoll_event ev = { .events = EPOLLIN }, out[4];
+    pthread_t t;
+    ev.data.fd = ev_fd;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, ev_fd, &ev) == 0);
+    pthread_create(&t, 0, delayed_event, (void *)(long)ev_fd);
+    CHECK(epoll_wait(ep, out, 4, 2000) == 1 && out[0].data.fd == ev_fd);   /* a blocked waiter is woken from another thread */
+    pthread_join(t, 0);
+    uint64_t drain;
+    CHECK(read(ev_fd, &drain, 8) == 8);
+
+    ev.data.fd = tfd;                                   /* timerfd: one-shot then periodic */
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, tfd, &ev) == 0);
+    struct itimerspec its = { { 0, 0 }, { 0, 30000000 } }, cur;
+    CHECK(timerfd_settime(tfd, 0, &its, 0) == 0);
+    uint64_t n = 0;
+    CHECK(read(tfd, &n, 8) < 0 && errno == EAGAIN);
+    CHECK(epoll_wait(ep, out, 4, 2000) >= 1);
+    CHECK(read(tfd, &n, 8) == 8 && n == 1);
+    its.it_value.tv_nsec = 10000000; its.it_interval.tv_nsec = 10000000;
+    CHECK(timerfd_settime(tfd, 0, &its, 0) == 0);
+    usleep(55000);
+    CHECK(read(tfd, &n, 8) == 8 && n >= 3 && n <= 6);
+    CHECK(timerfd_gettime(tfd, &cur) == 0 && cur.it_interval.tv_nsec == 10000000 && cur.it_value.tv_nsec > 0);
+    memset(&its, 0, sizeof(its));
+    CHECK(timerfd_settime(tfd, 0, &its, 0) == 0);
+    CHECK(timerfd_gettime(tfd, &cur) == 0 && cur.it_value.tv_sec == 0 && cur.it_value.tv_nsec == 0);
+    CHECK(timerfd_create(99, 0) < 0 && errno == EINVAL);
+    close(tfd); close(ev_fd); close(ep);
+}
+
+static void test_signalfd(void) {
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigaddset(&m, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &m, 0);
+    int fd = signalfd(-1, &m, SFD_NONBLOCK);
+    struct signalfd_siginfo si;
+    CHECK(fd >= 0);
+    CHECK(read(fd, &si, sizeof(si)) < 0 && errno == EAGAIN);
+    kill(getpid(), SIGUSR1);
+    struct pollfd p = { fd, POLLIN, 0 };
+    CHECK(poll(&p, 1, 0) == 1);
+    CHECK(read(fd, &si, sizeof(si)) == sizeof(si) && si.ssi_signo == SIGUSR1);
+    CHECK(read(fd, &si, sizeof(si)) < 0 && errno == EAGAIN);
+    int ep = epoll_create1(0);                          /* woken while blocked in epoll_wait */
+    struct epoll_event ev = { .events = EPOLLIN, .data.fd = fd }, out[2];
+    epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
+    CHECK(epoll_wait(ep, out, 2, 0) == 0);
+    syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), SIGUSR2);
+    CHECK(epoll_wait(ep, out, 2, 1000) == 1);
+    CHECK(read(fd, &si, sizeof(si)) == sizeof(si) && si.ssi_signo == SIGUSR2);
+    close(ep); close(fd);
+    sigprocmask(SIG_UNBLOCK, &m, 0);
+}
+
+static void test_ppoll_select(void) {
+    int pp[2];
+    struct pollfd p;
+    struct timespec ts = { 0, 20000000 };
+    pipe(pp);
+    p = (struct pollfd){ pp[0], POLLIN, 0 };
+    CHECK(ppoll(&p, 1, &ts, 0) == 0);
+    write(pp[1], "a", 1);
+    CHECK(ppoll(&p, 1, &ts, 0) == 1 && p.revents == POLLIN);
+    p.fd = -1;
+    CHECK(ppoll(&p, 1, &ts, 0) == 0);
+    fd_set rs;
+    FD_ZERO(&rs); FD_SET(pp[0], &rs);
+    CHECK(pselect(pp[0] + 1, &rs, 0, 0, &ts, 0) == 1 && FD_ISSET(pp[0], &rs));
+    char c; read(pp[0], &c, 1);
+    FD_ZERO(&rs); FD_SET(pp[0], &rs);
+    CHECK(pselect(pp[0] + 1, &rs, 0, 0, &ts, 0) == 0);
+    close(pp[0]); close(pp[1]);
+}
+
+static uint32_t fx;
+
+static void *futex_waiter(void *arg) {
+    (void)arg;
+    long r = syscall(SYS_futex, &fx, FUTEX_WAIT_PRIVATE, 0, 0, 0, 0);
+    return (void *)(r == 0 ? 0 : (long)errno + 1);
+}
+
+static void test_futex(void) {
+    struct timespec rel = { 0, 20000000 };
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAIT_PRIVATE, 1, 0, 0, 0) < 0 && errno == EAGAIN);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAIT_PRIVATE, 0, &rel, 0, 0) < 0 && errno == ETIMEDOUT);
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    now.tv_nsec += 20000000;
+    if (now.tv_nsec >= 1000000000) { now.tv_sec++; now.tv_nsec -= 1000000000; }
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAIT_BITSET_PRIVATE, 0, &now, 0, FUTEX_BITSET_MATCH_ANY) < 0 && errno == ETIMEDOUT);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) == 0);
+    pthread_t t[3];
+    for (int i = 0; i < 3; i++) pthread_create(&t[i], 0, futex_waiter, 0);
+    usleep(30000);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) == 1);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAKE_PRIVATE, 5, 0, 0, 0) == 2);
+    for (int i = 0; i < 3; i++) pthread_join(t[i], 0);
+
+    static uint32_t other;                               /* requeue and wake-op */
+    for (int i = 0; i < 3; i++) pthread_create(&t[i], 0, futex_waiter, 0);
+    usleep(30000);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_CMP_REQUEUE_PRIVATE, 1, 2, &other, 1) < 0 && errno == EAGAIN);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_CMP_REQUEUE_PRIVATE, 1, 2, &other, 0) == 3);
+    CHECK(syscall(SYS_futex, &other, FUTEX_WAKE_PRIVATE, 10, 0, 0, 0) == 2);
+    for (int i = 0; i < 3; i++) pthread_join(t[i], 0);
+    CHECK(syscall(SYS_futex, &fx, FUTEX_WAKE_OP_PRIVATE, 1, 1, &other, FUTEX_OP(FUTEX_OP_ADD, 5, FUTEX_OP_CMP_EQ, 0)) == 0 && other == 5);
+    CHECK(syscall(SYS_futex, &fx, 0x7f, 0, 0, 0, 0) < 0 && errno == ENOSYS);
+    CHECK(syscall(SYS_futex, 0, FUTEX_WAIT_PRIVATE, 0, 0, 0, 0) < 0 && errno == EFAULT);
+}
+
+static void on_alarm(int sig) { (void)sig; }
+
+static void test_small(void) {
+    char name[16];
+    CHECK(prctl(PR_SET_NAME, "thr-test-name-too-long") == 0 && prctl(PR_GET_NAME, name) == 0 && strcmp(name, "thr-test-name-t") == 0);
+    int sig = -1;
+    CHECK(prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && prctl(PR_GET_PDEATHSIG, &sig) == 0 && sig == SIGTERM);
+    CHECK(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1);
+    CHECK(prctl(0x7777) < 0 && errno == EINVAL);
+
+    struct timespec ts;
+    int ids[] = { CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_BOOTTIME, CLOCK_REALTIME_COARSE, CLOCK_MONOTONIC_COARSE,
+                  CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID };
+    for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) CHECK(clock_gettime(ids[i], &ts) == 0 && clock_getres(ids[i], &ts) == 0);
+    CHECK(clock_gettime(77, &ts) < 0 && errno == EINVAL);
+
+    volatile unsigned long x = 0;
+    for (unsigned long i = 0; i < 3000000; i++) x += i;
+    struct rusage ru;
+    CHECK(getrusage(RUSAGE_SELF, &ru) == 0 && getrusage(RUSAGE_THREAD, &ru) == 0 && getrusage(RUSAGE_CHILDREN, &ru) == 0);
+    CHECK(getrusage(55, &ru) < 0 && errno == EINVAL);
+    CHECK(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0 && (ts.tv_sec || ts.tv_nsec));
+
+    struct sigaction sa = { .sa_handler = on_alarm };
+    sigaction(SIGALRM, &sa, 0);
+    CHECK(alarm(100) == 0 && alarm(0) >= 99);
+    struct itimerval it = { { 0, 0 }, { 0, 30000 } }, old;
+    CHECK(setitimer(ITIMER_REAL, &it, 0) == 0);
+    CHECK(getitimer(ITIMER_REAL, &old) == 0 && old.it_value.tv_usec > 0);
+    CHECK(pause() < 0 && errno == EINTR);
+    it.it_value.tv_usec = 0;
+    CHECK(setitimer(ITIMER_REAL, &it, &old) == 0);
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    CHECK(sched_setaffinity(0, sizeof(set), &set) == 0);
+    CPU_ZERO(&set);
+    CHECK(sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
+    CHECK(sched_getaffinity(1 << 20, sizeof(set), &set) < 0 && errno == ESRCH);
+    CHECK(syscall(SYS_sched_getscheduler, 0) == SCHED_OTHER && syscall(SYS_sched_get_priority_max, SCHED_FIFO) == 99 &&
+          syscall(SYS_sched_get_priority_min, SCHED_OTHER) == 0);        /* musl stubs the libc wrappers */
+    struct sched_param sp;
+    sp.sched_priority = 5;
+    CHECK(syscall(SYS_sched_getparam, 0, &sp) == 0 && sp.sched_priority == 0);
+}
+
+static void on_usr1(int sig) { (void)sig; }
+
+static void test_sigwait(void) {
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &m, 0);
+    struct timespec ts = { 0, 10000000 };
+    CHECK(sigtimedwait(&m, 0, &ts) < 0 && errno == EAGAIN);
+    kill(getpid(), SIGUSR1);
+    siginfo_t si;
+    CHECK(sigtimedwait(&m, &si, &ts) == SIGUSR1 && si.si_signo == SIGUSR1);
+    signal(SIGUSR1, on_usr1);
+    sigset_t none;
+    sigemptyset(&none);
+    kill(getpid(), SIGUSR1);
+    CHECK(sigsuspend(&none) < 0 && errno == EINTR);
+    sigprocmask(SIG_UNBLOCK, &m, 0);
+}
+
+static void test_mm(void) {
+    size_t pg = 4096;
+    char *a = mmap(0, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(a != MAP_FAILED);
+    memset(a, 0x5a, 2 * pg);
+    CHECK(madvise(a, 2 * pg, MADV_DONTNEED) == 0 && a[0] == 0 && a[pg + 5] == 0);       /* zero again after DONTNEED */
+    a[3] = 9;
+    CHECK(madvise(a, pg, MADV_WILLNEED) == 0 && madvise(a, pg, MADV_NORMAL) == 0 && a[3] == 9);
+    CHECK(madvise(a + 1, pg, MADV_NORMAL) < 0 && errno == EINVAL);
+    CHECK(madvise(a, pg, 9999) < 0 && errno == EINVAL);
+    CHECK(mlock(a, pg) == 0 && munlock(a, pg) == 0 && mlockall(MCL_CURRENT) == 0 && munlockall() == 0);
+    CHECK(msync(a, pg, MS_SYNC) == 0 && msync(a + 1, pg, MS_SYNC) < 0);
+
+    char *b = mremap(a, 2 * pg, 8 * pg, MREMAP_MAYMOVE);                                // grow (maybe move): contents stay
+    CHECK(b != MAP_FAILED && b[3] == 9);
+    b[7 * pg] = 4;
+    CHECK(b[7 * pg] == 4);
+    char *c = mremap(b, 8 * pg, pg, 0);                                                 // shrink in place
+    CHECK(c == b && c[3] == 9);
+    CHECK(mremap(c, pg, 4 * pg, 0) != MAP_FAILED || errno == ENOMEM);
+    CHECK(mremap(c, 0, pg, 0) == MAP_FAILED && errno == EINVAL);
+    munmap(c, pg);
+}
+
+int main(void) {
+    RUN(test_eventfd);
+    RUN(test_epoll);
+    RUN(test_epoll_block);
+    RUN(test_signalfd);
+    RUN(test_ppoll_select);
+    RUN(test_futex);
+    RUN(test_small);
+    RUN(test_sigwait);
+    RUN(test_mm);
+    REPORT("thr_events");
+}

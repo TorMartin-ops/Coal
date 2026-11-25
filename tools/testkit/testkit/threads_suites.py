@@ -1,0 +1,35 @@
+"""Thread, futex and event-API tests: static musl and glibc programs built on the host (tools/testkit/guest) and run in a guest."""
+import os
+import re
+import subprocess
+
+from .difftest_suites import Files
+from .model import Test
+from .qemu import GuestSpec
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(os.path.dirname(HERE), "guest")
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
+PROGRAMS = ["thr_pthread", "thr_events", "thr_kernel"]
+LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
+FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]
+
+
+def _build(prog, libc):
+    os.makedirs(BIN, exist_ok=True)
+    out = os.path.join(BIN, "%s_%s" % (prog, libc))
+    subprocess.run(LIBCS[libc] + FLAGS + ["-o", out, os.path.join(SRC, prog + ".c")], check=True)
+    with open(out, "rb") as f:
+        return f.read()
+
+
+def tests():
+    out = []
+    for prog in PROGRAMS:
+        for libc in LIBCS:
+            path = "/tmp/thr/%s_%s" % (prog, libc)
+            files = Files(lambda p=prog, l=libc, g=path: {g: _build(p, l)})
+            out.append(Test("threads", "%s_%s" % (prog, libc), guest=GuestSpec(argv=[path], files=files, budget_s=300),
+                            deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
+                            expect=r"%s: \d+ checks, 0 failed" % prog, count=re.compile(r"(\d+) checks, \d+ failed")))
+    return out

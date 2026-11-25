@@ -16,3 +16,8 @@ nanosleep clock_gettime clock_getres clock_nanosleep gettimeofday time times ala
 # Waiting and sockets
 select pselect poll ppoll socket socketpair bind listen connect accept accept4 send sendto recv recvfrom
 recvmsg sendmsg shutdown getsockname getpeername getsockopt setsockopt getrandom
+# Threads, futexes and event descriptors
+futex clone clone3 set_tid_address set_robust_list get_robust_list sched_get_priority_max sched_get_priority_min
+sched_getaffinity sched_setaffinity sched_getparam sched_setparam sched_getscheduler sched_setscheduler sched_rr_get_interval
+epoll_create epoll_create1 epoll_ctl epoll_wait epoll_pwait eventfd eventfd2 timerfd signalfd signalfd4
+rt_sigtimedwait rt_sigsuspend mlockall munlockall
