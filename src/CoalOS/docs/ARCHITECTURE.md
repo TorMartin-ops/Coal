@@ -88,7 +88,7 @@ stack, so a handler finds it with `user_regs()`.
   follow Linux. Signals use the Linux layout (mask bit n-1, 64 signals): default actions in
   `signal.c`, user handlers on an x86_64 `rt_sigframe` (ucontext, siginfo, FXSAVE image, 128-byte
   red zone skipped, `sigaltstack` honoured) built on return from system calls and interrupts
-  (`syscall_signal.c`). `rt_sigaction` requires `SA_RESTORER`, as the kernel has no restorer of its own.
+  (`syscall_signal.c`). A handler without `SA_RESTORER` is accepted but delivery raises `SIGSEGV` (no kernel restorer), as on Linux.
 
 Threads (`process_clone` in `process.c`): `clone` and `clone3` take the `CLONE_*` flags Linux needs for
 pthreads (`VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`, `SYSVSEM`, `SETTLS`, `PARENT_SETTID`, `CHILD_SETTID`,

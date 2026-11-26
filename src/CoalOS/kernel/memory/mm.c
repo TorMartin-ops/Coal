@@ -413,7 +413,8 @@ static int resolve_or_kill(mm_struct_t *mm, uint64_t prot, uintptr_t page, bool 
     return r;
 }
 
-static bool vma_allows(const vma_struct_t *v, bool write) {
+static bool vma_allows(const vma_struct_t *v, bool write, bool fetch) {
+    if (fetch) return (v->vm_flags & VM_EXEC) && !(v->vm_flags & VM_FILEBACKED);   /* a fetch from a no-exec page would fault forever */
     return !(v->vm_flags & VM_FILEBACKED) &&
            (write ? (v->vm_flags & VM_WRITE) : (v->vm_flags & (VM_READ | VM_EXEC | VM_WRITE)));
 }
@@ -421,13 +422,13 @@ static bool vma_allows(const vma_struct_t *v, bool write) {
 int mm_fault(mm_struct_t *mm, uintptr_t addr, uint32_t error_code) {
     if (addr >= USER_SPACE_MAX)
         return VM_FAULT_SEGV;
-    bool write = error_code & PAGE_FAULT_WRITE;
+    bool write = error_code & PAGE_FAULT_WRITE, fetch = error_code & PAGE_FAULT_INSTR;
 
     uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
     vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
     if (!v)
         v = grow_stack(mm, addr);
-    bool ok = v && vma_allows(v, write);
+    bool ok = v && vma_allows(v, write, fetch);
     uint64_t prot = ok ? v->page_prot : 0;
     uintptr_t around = ok && !(v->vm_flags & VM_GROWS_DOWN) ? v->vm_end : 0;
     spinlock_release_irqrestore(&mm->lock, flags);
@@ -445,7 +446,7 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
     for (uintptr_t a = addr; a < end;) {
         uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, a);
-        bool ok = v && vma_allows(v, write);
+        bool ok = v && vma_allows(v, write, false);
         uintptr_t seg_end = ok ? (v->vm_end < end ? v->vm_end : end) : 0;
         uint64_t prot = ok ? v->page_prot : 0;
         spinlock_release_irqrestore(&mm->lock, flags);

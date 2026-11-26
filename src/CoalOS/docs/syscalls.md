@@ -25,7 +25,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 10 | mprotect | `sc_mprotect` | splits VMAs; PROT_NONE pages fault |
 | 11 | munmap | `sc_munmap` |  |
 | 12 | brk | `sc_brk` |  |
-| 13 | rt_sigaction | `sc_rt_sigaction` | SA_RESTORER is required with a handler (EINVAL otherwise) |
+| 13 | rt_sigaction | `sc_rt_sigaction` | a handler without SA_RESTORER is accepted; delivering it kills the process with SIGSEGV, as on Linux |
 | 14 | rt_sigprocmask | `sc_rt_sigprocmask` |  |
 | 15 | rt_sigreturn | `sc_rt_sigreturn` |  |
 | 16 | ioctl | `sc_ioctl` |  |
@@ -211,8 +211,10 @@ Behaviour worth knowing:
   event or the timeout. Regular files are always ready.
 - `mmap` supports anonymous private mappings only (`MAP_FIXED` included); `brk` grows the heap. `mprotect`
   changes protections page-exactly, `PROT_NONE` pages fault, copy-on-write pages stay read-only until written.
-- Only `SA_RESTORER` handlers are accepted: the kernel has no restorer of its own (the vDSO has none either), so
-  `rt_sigaction` with a handler and no restorer returns `EINVAL`. libc supplies one. A signal frame skips the 128-byte
+- The kernel has no restorer of its own (the vDSO has none either): `rt_sigaction` accepts a handler without
+  `SA_RESTORER` like Linux, but delivering that signal ends the process with `SIGSEGV`. libc supplies one.
+  A signal that is blocked or being waited for in `rt_sigtimedwait` is queued even when ignored.
+  An instruction fetch from a non-executable mapping raises `SIGSEGV`. A signal frame skips the 128-byte
   red zone and honours `sigaltstack`.
 - `lstat` is `stat` (no symbolic links). `utime` stores the modification
   time on FAT.

@@ -97,6 +97,7 @@ typedef struct pcb {
     struct sigsrc sig_src[NSIG + 1];  /* sender of each signal in pending_signals */
     struct sigsrc sig_claimed;        /* sender of the signal signal_claim() returned last */
     uint64_t sig_blocked;             /* blocked signal mask (bit n-1 = signal n) */
+    uint64_t sig_waiting;             /* signals being waited for in rt_sigtimedwait (not dropped when ignored) */
     uint64_t sig_saved;               /* mask to restore when sig_restore is set (pselect6) */
     bool     sig_restore;
     struct sighand *sighand;

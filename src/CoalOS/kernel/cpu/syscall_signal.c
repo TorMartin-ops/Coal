@@ -64,7 +64,6 @@ long sc_rt_sigaction(uint32_t sig, uintptr_t uact, uintptr_t uoact, size_t size)
     if (uact) {
         if (sig == SIGKILL || sig == SIGSTOP) return -EINVAL;
         if (copy_from_user(&act, (const void *)uact, sizeof(act)) != 0) return -EFAULT;
-        if (act.handler > SIG_IGN && !(act.flags & SA_RESTORER)) return -EINVAL;   /* there is no default trampoline */
     }
     if (uoact && copy_to_user((void *)uoact, &ps->sighand->act[sig], sizeof(act)) != 0) return -EFAULT;
     if (uact) {
@@ -159,6 +158,8 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
 
     struct sigact act = p->sighand->act[sig];
     struct rt_sigframe f;
+
+    if (!(act.flags & SA_RESTORER)) process_exit(SIGSEGV);     /* there is no default trampoline: Linux forces SIGSEGV here */
 
     if (restart_nr != SIGNAL_NO_RESTART && (act.flags & SA_RESTART)) {   /* the saved context re-executes "syscall" with the same arguments */
         regs->rax = restart_nr;
@@ -277,6 +278,7 @@ long sc_rt_sigtimedwait(uintptr_t uset, uintptr_t uinfo, uintptr_t uts, size_t s
         timeout_ms = ms > 0x7fffffff ? -1 : (int32_t)ms;
     }
     uintptr_t f = local_irq_save();
+    p->sig_waiting = set;
     p->sig_blocked &= ~set;                 /* the waited-for signals must wake this thread, so they count as unblocked meanwhile */
     uint64_t deadline = timeout_ms > 0 ? timer_uptime_ms() + (uint32_t)timeout_ms : 0;
     for (;;) {
@@ -294,6 +296,7 @@ long sc_rt_sigtimedwait(uintptr_t uset, uintptr_t uinfo, uintptr_t uts, size_t s
         if (rc && rc != -EINTR) { sig = rc; break; }       /* -EINTR: a signal arrived, look at it above */
     }
     p->sig_blocked = saved;
+    p->sig_waiting = 0;
     local_irq_restore(f);
     if (sig > 0 && uinfo) {
         uint8_t info[128] = { 0 };

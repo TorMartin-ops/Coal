@@ -65,10 +65,11 @@ void signal_force(int sig) {
     __atomic_fetch_or(&p->pending_signals, SIGBIT(sig), __ATOMIC_ACQ_REL);
 }
 
-/* True if sig sent to t has no effect at all. */
+/* True if sig sent to t has no effect at all. A blocked signal is never dropped: it may be waited for. */
 static bool discarded(pcb_t *t, int sig) {
     int disp = signal_disposition(t, sig);
 
+    if (t->task.state != TASK_ZOMBIE && ((t->sig_blocked | t->sig_waiting) & SIGBIT(sig))) return false;
     return t->task.state == TASK_ZOMBIE || disp == SIGDISP_IGNORE ||
            (disp == SIGDISP_DEFAULT && (SIGBIT(sig) & IGNORED_BY_DEFAULT));
 }
