@@ -5,6 +5,7 @@
 #include <kernel/fs/vfs/sys_file.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/fs/vfs/flock.h>
+#include <kernel/net/unix.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/process/process.h>
 #include <kernel/process/rlimit.h>
@@ -57,6 +58,7 @@ void files_put(struct files_struct *f) {
     for (unsigned i = 0; i < f->size; i++) {
         if (f->fd[i]) { locks_release_posix(f, f->fd[i]->vfs_file); sys_file_put(f->fd[i]); }
     }
+    unix_gc();                                          /* closing may have orphaned sockets that only carry each other */
     kfree(f->fd);
     kfree(f->cloexec);
     kfree(f);
@@ -236,7 +238,12 @@ int sys_close(int fd) {
     spinlock_release_irqrestore(&ft->lock, fl);
     if (!sf) return -EBADF;
     locks_release_posix(ft, sf->vfs_file);              /* closing any descriptor of a file drops the process's record locks on it */
-    return sys_file_put(sf);
+    {
+        int rc = sys_file_put(sf);
+
+        unix_gc();
+        return rc;
+    }
 }
 
 /* Run `call` on the file behind fd, holding a reference across it. */
@@ -293,7 +300,7 @@ int sys_dup2(int oldfd, int newfd, bool cloexec) {
     ft->fd[newfd] = sf;
     if (cloexec) ft->cloexec[newfd / 64] |= 1ull << (newfd % 64); else ft->cloexec[newfd / 64] &= ~(1ull << (newfd % 64));
     spinlock_release_irqrestore(&ft->lock, fl);
-    if (old) { locks_release_posix(ft, old->vfs_file); sys_file_put(old); }
+    if (old) { locks_release_posix(ft, old->vfs_file); sys_file_put(old); unix_gc(); }
     return newfd;
 }
 

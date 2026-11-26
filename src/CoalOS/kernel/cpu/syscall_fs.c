@@ -566,10 +566,24 @@ long sc_linkat(int olddirfd, uintptr_t oldpath, int newdirfd, uintptr_t newpath,
     int rc;
 
     if (flags & ~(uint32_t)(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH)) return -EINVAL;
-    rc = getname(oldpath, false, &on);
+    rc = getname(oldpath, (flags & AT_EMPTY_PATH) != 0, &on);
     if (rc) return rc;
     rc = getname(newpath, false, &nn);
     if (rc) { kfree(on); return rc; }
+    if (!on[0]) {                                   /* AT_EMPTY_PATH: the file behind the descriptor (Linux asks for a capability) */
+        sys_file_t *sf = olddirfd == AT_FDCWD ? NULL : sys_file_get(olddirfd);
+
+        rc = !fs_is_root() ? -ENOENT : olddirfd == AT_FDCWD ? -ENOENT : !sf ? -EBADF : sf->vfs_file->path.dentry ? 0 : -ENOENT;
+        if (!rc) rc = base_get(newdirfd, nn, &nb);
+        if (!rc) {
+            rc = vfs_link_at(&sf->vfs_file->path, "", nb.start, nn, false);
+            base_put(&nb);
+        }
+        if (sf) sys_file_put(sf);
+        kfree(on);
+        kfree(nn);
+        return rc;
+    }
     rc = base_get(olddirfd, on, &ob);
     if (!rc) {
         rc = base_get(newdirfd, nn, &nb);

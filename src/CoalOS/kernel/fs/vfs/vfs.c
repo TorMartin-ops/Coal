@@ -782,7 +782,7 @@ int vfs_link_at(const struct path *ostart, const char *oname, const struct path 
     struct nameidata on, nn;
     struct dentry *d, *nde;
     struct inode *di, *oi;
-    int rc = vfs_walk(ostart, oname, follow ? LOOKUP_FOLLOW : 0, &on);
+    int rc = vfs_walk(ostart, oname, (follow ? LOOKUP_FOLLOW : 0) | (oname[0] ? 0 : LOOKUP_EMPTY), &on);
 
     if (rc < 0) return rc;
     rc = vfs_walk(nstart, nname, LOOKUP_PARENT, &nn);

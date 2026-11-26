@@ -48,6 +48,12 @@ int main(void) {
     FSTATAT("newfstatat(bad flags)", dfd, "f", 0x40000);
     FSTATAT("newfstatat(missing)", dfd, "missing", 0);
 
+    R("linkat(fd,empty,AT_EMPTY_PATH)", K(SYS_linkat, fd, "", dfd, "elink", 0x1000));
+    FSTATAT("newfstatat(elink)", dfd, "elink", 0);
+    R("linkat(fd,empty,AT_EMPTY_PATH exists)", K(SYS_linkat, fd, "", dfd, "elink", 0x1000));
+    R("linkat(fd,empty,no flag)", K(SYS_linkat, fd, "", dfd, "elink2", 0));
+    R("linkat(bad fd,empty)", K(SYS_linkat, 999, "", dfd, "elink2", 0x1000));
+    R("linkat(dir fd,empty)", K(SYS_linkat, dfd, "", dfd, "elink2", 0x1000));
     R("mkdirat(sub)", K(SYS_mkdirat, dfd, "sub", 0755));
     R("mkdirat(sub again)", K(SYS_mkdirat, dfd, "sub", 0755));
     R("mknodat(fifo)", K(SYS_mknodat, dfd, "fifo", 010644, 0));

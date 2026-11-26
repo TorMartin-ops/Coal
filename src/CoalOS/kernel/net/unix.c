@@ -80,6 +80,11 @@ struct usock {
     struct usock *all_next;             /* abstract-name list link, only while hashed */
     struct usock *free_next;            /* link while waiting to be freed */
     unsigned acc_cap;
+    struct usock *list_next, *list_prev;    /* every socket, for the collector */
+    struct usock *gc_stack;
+    sys_file_t *gc_sf;
+    unsigned gc_in;                         /* descriptors of this socket queued in messages (collector scratch) */
+    bool gc_live, gc_acc;
 };
 
 static spinlock_t unix_lock;
@@ -88,6 +93,8 @@ static bool unix_ready;
 static struct usock *abstract_names;
 static unsigned autobind_next;
 static vfs_driver_t unixfs;
+static struct usock *all_socks;
+static unsigned queued_fd_msgs;         /* messages that carried descriptors since the last collection: a hint */
 
 static void init_once(void) {
     if (!unix_ready) { spinlock_init(&unix_lock); unix_ready = true; }
@@ -134,10 +141,23 @@ static struct usock *usock_new(int type) {
     u->type = (uint8_t)type;
     u->rcvbuf = u->sndbuf = DEFAULT_BUF;
     u->owncred = my_cred();
+    {
+        uintptr_t fl = lock();
+
+        u->list_next = all_socks;
+        if (all_socks) all_socks->list_prev = u;
+        all_socks = u;
+        unlock(fl);
+    }
     return u;
 }
 
 static void usock_free(struct usock *u) {
+    uintptr_t fl = lock();
+
+    if (u->list_prev) u->list_prev->list_next = u->list_next; else all_socks = u->list_next;
+    if (u->list_next) u->list_next->list_prev = u->list_prev;
+    unlock(fl);
     free_list(u->rxq);
     kfree(u->accq);
     if (u->bpath.dentry) path_put(&u->bpath);
@@ -658,6 +678,7 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
             t->rxq_tail = m;
             t->rx_bytes += n;
             t->rx_count++;
+            if (m->nfiles) __atomic_fetch_add(&queued_fd_msgs, 1, __ATOMIC_RELAXED);
             m = NULL;
         }
         unlock(fl);
@@ -915,6 +936,97 @@ int unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len) {
     memcpy(val, tmp, want);
     *len = want;
     return 0;
+}
+
+//============================================================================
+// Collection of descriptor cycles
+//============================================================================
+
+/* A socket that is only reachable through a message queued on a socket that is itself only reachable that way
+ * (an SCM_RIGHTS cycle, or a socket sent over itself) keeps its descriptor alive forever. The collector finds such
+ * sockets in the way Linux does: a socket whose open file is held only by queued messages is a candidate; sockets
+ * reachable from anything else (a descriptor, a listener's accept queue) are live, and so is every socket whose
+ * descriptor sits in the queue of a live socket. The messages queued on the rest are dropped, which releases the
+ * descriptors and lets the sockets close. */
+
+static struct usock *sock_of_file(sys_file_t *f) {
+    vnode_t *v = f->vfs_file->vnode;
+
+    return v->fs_driver == &unixfs ? v->data : NULL;
+}
+
+static void gc_mark(struct usock *t, struct usock **stack) {
+    if (!t->gc_live) { t->gc_live = true; t->gc_stack = *stack; *stack = t; }
+}
+
+static void gc_scan_queue(struct usock *s, struct usock **stack) {
+    for (struct umsg *m = s->rxq; m; m = m->next)
+        for (int i = 0; i < m->nfiles; i++) {
+            struct usock *t = sock_of_file(m->files[i]);
+
+            if (t) gc_mark(t, stack);
+        }
+}
+
+static void gc_drain(struct usock *g, struct umsg **out) {
+    struct umsg *m = g->rxq;
+
+    if (!m) return;
+    g->rxq = g->rxq_tail = NULL;
+    g->rx_bytes = 0;
+    g->rx_count = 0;
+    g->rxq_tail = NULL;
+    for (struct umsg *x = m;; x = x->next)
+        if (!x->next) { x->next = *out; break; }
+    *out = m;
+}
+
+static int gc_running;
+
+bool unix_gc_pending(void) { return __atomic_load_n(&queued_fd_msgs, __ATOMIC_RELAXED) != 0; }
+
+void unix_gc(void) {
+    struct usock *stack = NULL;
+    struct umsg *garbage = NULL;
+    unsigned with_files = 0;
+    uintptr_t fl;
+
+    if (!unix_gc_pending() || __atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) return;
+    fl = lock();
+    for (struct usock *u = all_socks; u; u = u->list_next) { u->gc_in = 0; u->gc_sf = NULL; u->gc_live = u->gc_acc = false; }
+    for (struct usock *u = all_socks; u; u = u->list_next) {
+        for (unsigned i = 0; i < u->acc_n; i++) u->accq[i]->gc_acc = true;
+        for (struct umsg *m = u->rxq; m; m = m->next) {
+            if (m->nfiles) with_files++;
+            for (int i = 0; i < m->nfiles; i++) {
+                struct usock *t = sock_of_file(m->files[i]);
+
+                if (t) { t->gc_in++; t->gc_sf = m->files[i]; }
+            }
+        }
+    }
+    for (struct usock *u = all_socks; u; u = u->list_next) {
+        bool candidate = u->gc_in && u->gc_sf && (unsigned)(__atomic_load_n(&u->gc_sf->dups, __ATOMIC_ACQUIRE) + 1) == u->gc_in;
+
+        if (!candidate && !u->gc_acc && !u->closed) gc_mark(u, &stack);
+    }
+    while (stack) {
+        struct usock *s = stack;
+
+        stack = s->gc_stack;
+        gc_scan_queue(s, &stack);
+        for (unsigned i = 0; i < s->acc_n; i++) gc_mark(s->accq[i], &stack);
+    }
+    for (struct usock *u = all_socks; u; u = u->list_next) {
+        if (u->gc_live || u->closed) continue;
+        gc_drain(u, &garbage);
+        for (unsigned i = 0; i < u->acc_n; i++) gc_drain(u->accq[i], &garbage);
+    }
+    __atomic_store_n(&queued_fd_msgs, with_files, __ATOMIC_RELAXED);
+    unlock(fl);
+    free_list(garbage);
+    __atomic_store_n(&gc_running, 0, __ATOMIC_RELEASE);
+    wake();
 }
 
 //============================================================================

@@ -640,6 +640,87 @@ static void test_statfs_links(void) {
 }
 
 //============================================================================
+// Descriptors in flight: cycles are collected; linkat(AT_EMPTY_PATH)
+//============================================================================
+
+struct k_msghdr { void *name; unsigned namelen; struct k_iov { void *base; unsigned long len; } *iov; unsigned long iovlen;
+                  void *control; unsigned long controllen; int flags; };
+
+/* Sends descriptor `fd` over `via`. */
+static long send_fd(int via, int fd) {
+    struct { unsigned long len; int level, type; int fd; int pad; } cm = { 20, 1, 1, fd, 0 };
+    char byte = 'x';
+    struct k_iov iov = { &byte, 1 };
+    struct k_msghdr m = { 0, 0, &iov, 1, &cm, sizeof cm, 0 };
+
+    return __sc(SYS_SENDMSG, via, (long)&m, 0, 0, 0);
+}
+
+static void test_unix_gc(void) {
+    struct { unsigned short fam; char path[14]; } name = { 1, "\0kgc-cycle" };
+    int a[2], c;
+
+    for (int round = 0; round < 3; round++) {
+        CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_STREAM, 0, (long)a, 0) == 0);
+        c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(c >= 0);
+        CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);          /* the abstract name is released only when c dies */
+        CHECK(send_fd(a[0], c) == 1);                                      /* c rides in a[1]'s queue ... */
+        CHECK(send_fd(a[1], a[0]) == 1);                                   /* ... a[0] in a[0]'s queue ... */
+        CHECK(send_fd(a[1], a[1]) == 1);                                   /* ... a[1] in a[0]'s queue */
+        close(c);
+        close(a[0]);
+        close(a[1]);                                                       /* nothing but the queues keeps them now */
+        c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);          /* the name is free again: the cycle was freed */
+        close(c);
+    }
+
+    /* a socket that is still reachable is not collected */
+    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_STREAM, 0, (long)a, 0) == 0);
+    c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+    CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);
+    CHECK(send_fd(a[0], c) == 1);
+    close(c);                                                              /* only a[1]'s queue holds it */
+    int c2 = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+    CHECK(__sc(SYS_BIND, c2, (long)&name, 2 + 11, 0, 0) == -EADDRINUSE);
+    close(c2);
+    {
+        struct { unsigned long len; int level, type; int fd; int pad; } cm;
+        char byte;
+        struct k_iov iov = { &byte, 1 };
+        struct k_msghdr m = { 0, 0, &iov, 1, &cm, sizeof cm, 0 };
+
+        CHECK(__sc(SYS_RECVMSG, a[1], (long)&m, 0, 0, 0) == 1 && cm.type == 1);
+        c = cm.fd;
+        CHECK(c > 2);
+        c2 = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(__sc(SYS_BIND, c2, (long)&name, 2 + 11, 0, 0) == -EADDRINUSE);   /* still alive through the received descriptor */
+        close(c2);
+        close(c);
+    }
+    close(a[0]);
+    close(a[1]);
+}
+
+static void test_linkat_empty(void) {
+    int fd;
+    struct stat st;
+
+    write_file("/tmp/k7f", "hello");
+    fd = open("/tmp/k7f", O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7g", 0x1000) == 0);
+    CHECK(stat("/tmp/k7g", &st) == 0 && st.st_nlink == 2 && st.st_size == 5);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7g", 0x1000) == -EEXIST);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7h", 0) == -ENOENT);        /* an empty name needs the flag */
+    CHECK(__sc(SYS_LINKAT, 99, (long)"", -100, (long)"/tmp/k7h", 0x1000) == -EBADF);
+    close(fd);
+    unlink("/tmp/k7f");
+    unlink("/tmp/k7g");
+}
+
+//============================================================================
 // FPU state belongs to the process: preemption, signal handlers, fork and execve
 //============================================================================
 
@@ -1064,7 +1145,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); int by_name_only; } tests[] = {
         { "restart", test_sa_restart, 0 }, { "pipe", test_pipe_capacity, 0 }, { "dir", test_open_directory, 0 },
         { "select", test_select, 0 }, { "socketpair", test_socketpair, 0 },
-        { "script", test_exec_script, 0 }, { "statfs", test_statfs_links, 0 },
+        { "script", test_exec_script, 0 }, { "statfs", test_statfs_links, 0 }, { "unix_gc", test_unix_gc, 0 }, { "linkat_empty", test_linkat_empty, 0 },
         { "sigchld", test_sigchld, 0 }, { "rlimit", test_rlimit, 0 },
         { "fpu", test_fpu, 0 }, { "loopback", test_loopback, 0 }, { "stream", test_loopback_stream, 0 },
         { "smallwrites", test_tcp_small_writes, 0 },
