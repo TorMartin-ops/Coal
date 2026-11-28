@@ -6,7 +6,6 @@ access/access01
 access/access02
 access/access04
 alarm/alarm02
-alarm/alarm03
 arch_prctl/arch_prctl01
 bind/bind01
 bind/bind02
@@ -330,7 +329,6 @@ rename/rename13
 rename/rename15
 rmdir/rmdir02
 rmdir/rmdir03
-rt_sigtimedwait/rt_sigtimedwait01
 sched_get_priority_max/sched_get_priority_max01
 sched_get_priority_min/sched_get_priority_min01
 sched_getparam/sched_getparam03
