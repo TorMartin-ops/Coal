@@ -29,9 +29,9 @@ Not run. `git clone https://git.musl-libc.org/git/libc-test` fails from this hos
 
 | | Linux | Coal before | Coal after |
 |---|---:|---:|---:|
-| tests passing | 567 | 9 (1.6%) | 291 (45.1%) |
+| tests passing | 567 | 9 (1.6%) | 292 (45.3%) |
 
-Verdicts in Coal after: 291 pass, 97 fail, 180 brok, 59 conf, 6 timeout, 7 no result, 5 flaky.
+Verdicts in Coal after: 292 pass, 97 fail, 184 brok, 59 conf, 6 timeout, 7 no result.
 
 ### Per syscall (directories where Linux passes at least one test)
 
@@ -66,6 +66,8 @@ Verdicts in Coal after: 291 pass, 97 fail, 180 brok, 59 conf, 6 timeout, 7 no re
 | chmod | 7 | 7 | 0 | 3 |
 | fchmod | 6 | 6 | 0 | 3 |
 | mkdir | 5 | 5 | 0 | 3 |
+| nice | 5 | 5 | 0 | 3 |
+| unlink | 5 | 5 | 0 | 3 |
 | getcwd | 4 | 4 | 0 | 3 |
 | link | 4 | 4 | 0 | 3 |
 | lseek | 4 | 4 | 0 | 3 |
@@ -80,8 +82,6 @@ Verdicts in Coal after: 291 pass, 97 fail, 180 brok, 59 conf, 6 timeout, 7 no re
 | preadv | 6 | 6 | 0 | 2 |
 | pwritev | 6 | 6 | 0 | 2 |
 | bind | 6 | 5 | 0 | 2 |
-| nice | 5 | 5 | 0 | 3 |
-| unlink | 5 | 5 | 0 | 2 |
 | access | 4 | 4 | 0 | 2 |
 | fstatfs | 4 | 4 | 0 | 2 |
 | fsync | 4 | 4 | 0 | 2 |
@@ -179,7 +179,18 @@ Verdicts in Coal after: 291 pass, 97 fail, 180 brok, 59 conf, 6 timeout, 7 no re
 
 | tests | blocker | needs |
 |---:|---|---|
-| 1 | `upload failed` | see the first failing line of `nice/nice01` |
+| 40 | `TBROK: Failed to acquire device` | block-device and mount support; out of scope |
+| 18 | `TBROK: tst_checkpoint_wait(N, N) failed: ENOSYS (N)` | see `fcntl/fcntl15` |
+| 15 | `TBROK: Cannot parse kernel .config` | /proc/config.gz or /boot/config; tests are skipped on Linux when absent |
+| 11 | `TBROK: mount((null), mntpoint, tmpfs, N, N) failed: EBUSY (N)` | see `access/access04` |
+| 6 | `TBROK: mmap(N,N,PROT_READ | PROT_WRITE(N),N,N,N) failed: ENOSYS (N)` | see `madvise/madvise01` |
+| 3 | `TFAIL: alarm(N) retval N != N: ENOSYS (N)` | see `alarm/alarm02` |
+| 3 | `TBROK: pthread_create(NxNfffffffcN,N,NxN,NxNfffffffcN) failed: EAGAIN/EWOULDBLOCK` | see `bind/bind05` |
+| 3 | `TBROK: mmap(N,N,PROT_READ(N),N,N,N) failed: ENOSYS (N)` | see `madvise/madvise02` |
+| 3 | `TBROK: mlock() failed: ENOSYS (N)` | see `mlock/mlock05` |
+| 2 | `TBROK: setgroups(N, NxNfN) failed: ENOSYS (N)` | see `chmod/chmod05` |
+| 2 | `TBROK: getgrnam(daemon) failed: SUCCESS (N)` | see `chmod/chmod07` |
+| 2 | `TFAIL: fcntl(N, F_SETLK, flock) expected EINVAL: EBADF (N)` | see `fcntl/fcntl13` |
 
 ## Syscall corpus
 
