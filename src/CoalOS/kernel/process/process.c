@@ -145,36 +145,6 @@ tgroup_t *tg_all(void) { return g_groups; }
 
 /* ---- state shared through clone flags ------------------------------------------ */
 
-struct files *files_alloc(void) {
-    struct files *f = kmalloc(sizeof(*f));
-
-    if (!f) return NULL;
-    memset(f, 0, sizeof(*f));
-    f->refs = 1;
-    spinlock_init(&f->lock);
-    return f;
-}
-
-/* A copy of src's table: the descriptors share the open files. */
-static struct files *files_dup(struct files *src) {
-    struct files *f = files_alloc();
-
-    if (!f) return NULL;
-    uintptr_t fl = spinlock_acquire_irqsave(&src->lock);
-    memcpy(f->cloexec, src->cloexec, sizeof(f->cloexec));
-    for (int fd = 0; fd < MAX_FD; fd++)
-        f->fd[fd] = src->fd[fd] ? sys_file_ref(src->fd[fd]) : NULL;
-    spinlock_release_irqrestore(&src->lock, fl);
-    return f;
-}
-
-void files_put(struct files *f) {
-    if (!f || __atomic_fetch_sub(&f->refs, 1, __ATOMIC_ACQ_REL) != 1) return;
-    for (int fd = 0; fd < MAX_FD; fd++)
-        if (f->fd[fd]) sys_file_put(f->fd[fd]);
-    kfree(f);
-}
-
 static struct sighand *sighand_dup(const struct sighand *src) {
     struct sighand *h = kmalloc(sizeof(*h));
 
@@ -192,18 +162,23 @@ static struct fs_info *fs_dup(const struct fs_info *src) {
     struct fs_info *fs = kmalloc(sizeof(*fs));
 
     if (!fs) return NULL;
-    if (src) *fs = *src;
-    else { memset(fs, 0, sizeof(*fs)); strcpy(fs->cwd, "/"); fs->umask = 022; }
+    memset(fs, 0, sizeof(*fs));
+    if (src) { fs->cwd = src->cwd; fs->umask = src->umask; }
+    else { fs->umask = 022; if (vfs_root.mnt) fs->cwd = vfs_root; }
+    path_get(&fs->cwd);
     fs->refs = 1;
     return fs;
 }
 
 void fs_put(struct fs_info *fs) {
-    if (fs && __atomic_fetch_sub(&fs->refs, 1, __ATOMIC_ACQ_REL) == 1) kfree(fs);
+    if (fs && __atomic_fetch_sub(&fs->refs, 1, __ATOMIC_ACQ_REL) == 1) {
+        path_put(&fs->cwd);
+        kfree(fs);
+    }
 }
 
 /** stdin, stdout and stderr share one open file on /dev/console. */
-static void files_init_std(struct files *files) {
+static void files_init_std(struct files_struct *files) {
     sys_file_t *sf = kmalloc(sizeof(*sf));
 
     if (!sf) return;
@@ -213,6 +188,7 @@ static void files_init_std(struct files *files) {
     if (!sf->vfs_file) { kfree(sf); return; }
     sf->dups = 2;
     files->fd[0] = files->fd[1] = files->fd[2] = sf;
+    files->next = 3;
 }
 
 /* ---- creation ------------------------------------------------------------ */
@@ -306,7 +282,7 @@ pcb_t *create_user_process(const char *path) {
 
     if (!p || !tg) goto fail;
     p->sighand = sighand_dup(NULL);
-    p->files = files_alloc();
+    p->files = files_new();
     p->fs = fs_dup(NULL);
     if (!p->sighand || !p->files || !p->fs || exec_build_image(path, argv, envp, &img) != 0) goto fail;
     p->mm = img.mm;
@@ -330,6 +306,8 @@ pcb_t *process_spawn_kernel(const char *name, void (*entry)(void)) {
 
     if (!p || !tg) { if (p) { kstack_free_pages(p); kfree(p); } kfree(tg); return NULL; }
     p->sighand = sighand_dup(NULL);
+    p->files = files_new();
+    p->fs = fs_dup(NULL);
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->task.context = scheduler_make_context(p->kernel_stack_vaddr_top, entry, 0x202);
     pcb_publish(p, tg, NULL, true);
@@ -384,8 +362,7 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
     else child->mm = dup_mm(parent->mm);
     if (!child->mm) goto fail;
     child->page_directory_phys = child->mm->pgd_phys;
-    if (fl & CLONE_FILES) { __atomic_fetch_add(&parent->files->refs, 1, __ATOMIC_ACQ_REL); child->files = parent->files; }
-    else child->files = files_dup(parent->files);
+    child->files = (fl & CLONE_FILES) ? files_get(parent->files) : files_copy(parent->files);
     if (fl & CLONE_SIGHAND) { __atomic_fetch_add(&parent->sighand->refs, 1, __ATOMIC_ACQ_REL); child->sighand = parent->sighand; }
     else child->sighand = sighand_dup(parent->sighand);
     if (fl & CLONE_FS) { __atomic_fetch_add(&parent->fs->refs, 1, __ATOMIC_ACQ_REL); child->fs = parent->fs; }
@@ -611,7 +588,7 @@ int process_de_thread(pcb_t *me) {
 
     /* What was shared with another process (not thread) by clone flags becomes private now. */
     if (me->files->refs > 1) {
-        struct files *f = files_dup(me->files);
+        struct files_struct *f = files_copy(me->files);
         if (!f) return -ENOMEM;
         files_put(me->files);
         me->files = f;

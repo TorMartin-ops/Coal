@@ -121,7 +121,7 @@ static inline void fat_unlock(fat_fs_t *fs) { mutex_unlock(&fs->lock); }
 static inline uint32_t fat_root(const fat_fs_t *fs) { return fs->type == 32 ? fs->root_cluster : 0; }
 
 /* fat.c: volume, FAT table, cluster allocation */
-void    *fat_mount(const char *dev);
+void    *fat_mount(const char *dev, const char *opts);
 int      fat_unmount(void *ctx);
 int      fat_sync(void *ctx);
 buffer_t *fat_buf(fat_fs_t *fs, uint32_t lba);

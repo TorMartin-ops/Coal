@@ -1,16 +1,16 @@
 /**
  * @file pipe.c
- * @brief Anonymous pipes and socketpair(): descriptors on kernel ring buffers.
+ * @brief Anonymous pipes and named pipes (FIFOs): descriptors on kernel ring buffers.
  *
- * Each end is an ordinary vnode of an unmounted "pipefs" driver, so read,
- * write, dup, fork and close work through the usual descriptor layer. A pipe
- * end reads from one ring and writes to another (never both); the two ends of
- * a socketpair use two rings, one per direction. A ring holds 64 KiB (the
- * Linux default) in 4 KiB pages that are allocated when first written and
- * given back when the ring drains. Writes of up to PIPE_BUF bytes are atomic.
- * Readers and writers sleep on the ring's wait queue; the kernel runs with
- * interrupts off inside each operation, which is all the locking there is.
+ * Each end is a vnode of the unmounted "pipefs" driver, so read, write, dup, fork and close work through the
+ * usual descriptor layer. A ring holds 64 KiB (the Linux default) in 4 KiB pages that are allocated when first
+ * written and given back when the ring drains. Writes of up to PIPE_BUF bytes are atomic. A spinlock guards the
+ * ring; readers and writers sleep on its wait queue with the lock dropped.
+ *
+ * A FIFO inode keeps its ring while any end is open (inode->fifo, guarded by the inode lock); the last close
+ * frees it, so a later open starts with an empty pipe, as on Linux.
  */
+#include <kernel/fs/vfs/pipe.h>
 #include <kernel/fs/vfs/sys_file.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/memory/kmalloc.h>
@@ -20,21 +20,27 @@
 #include <kernel/process/signal.h>
 #include <kernel/lib/string.h>
 #include <kernel/drivers/wait.h>
+#include <kernel/memory/uaccess.h>
 
 #define PIPE_PAGES  16
 #define PIPE_SIZE   (PIPE_PAGES * PAGE_SIZE)
 #define PIPE_BUF    4096u                   /* POSIX: writes up to this size are never interleaved */
+#define FIONREAD    0x541B
 
 struct pipe {
-    uint8_t *page[PIPE_PAGES];              /* the ring, one page per slot; NULL while unused */
-    uint32_t head, count;                   /* read position, bytes stored */
-    int      readers, writers;              /* open ends */
+    spinlock_t  lock;
+    uint8_t    *page[PIPE_PAGES];           /* the ring, one page per slot; NULL while unused */
+    uint32_t    head, count;                /* read position, bytes stored */
+    int         readers, writers;           /* open ends */
+    uint32_t    ropens, wopens;             /* ends ever opened, for a FIFO open that waits for the other side */
+    struct inode *ino;                      /* the FIFO inode, NULL for an anonymous pipe */
     drv_waitq_t wait;
 };
 
-/* rd/wr are the rings this end reads from and writes to; NULL for the direction it lacks. */
+/* An open end: the ring it reads from and the one it writes to (the same one for a read-write FIFO). */
 struct pipe_end {
-    struct pipe *rd, *wr;
+    struct pipe *p;
+    bool rd, wr;
     bool nonblock;
 };
 
@@ -51,22 +57,24 @@ static void drained(struct pipe *p) {
 
 static ssize_t pipe_read(vnode_t *v, off_t pos, void *out, size_t len) {
     struct pipe_end *e = v->data;
-    struct pipe *p = e->rd;
+    struct pipe *p = e->p;
     size_t done = 0;
     int rc = 0;
-    (void)pos;
+    uintptr_t fl;
 
-    if (!p) return v->type == S_IFSOCK ? 0 : -EBADF;    /* a socket end shut down for reading sees end of file */
-    uintptr_t fl = local_irq_save();
+    (void)pos;
+    if (!e->rd) return -EBADF;
+    fl = spinlock_acquire_irqsave(&p->lock);
     while (!p->count && !rc) {
         if (!p->writers) break;
         if (e->nonblock) rc = -EAGAIN;
-        else rc = drv_wait(&p->wait);
+        else rc = drv_wait_locked(&p->wait, &p->lock);
     }
     if (rc && p->count) rc = 0;                         /* data arrived together with the signal: take it */
     while (done < len && p->count) {
         uint32_t off = p->head % PAGE_SIZE;
         size_t n = MIN(MIN(len - done, p->count), PAGE_SIZE - off);
+
         memcpy((uint8_t *)out + done, p->page[p->head / PAGE_SIZE] + off, n);
         p->head = (p->head + n) % PIPE_SIZE;
         p->count -= n;
@@ -76,65 +84,68 @@ static ssize_t pipe_read(vnode_t *v, off_t pos, void *out, size_t len) {
         if (!p->count) drained(p);
         drv_wake_all(&p->wait);
     }
-    local_irq_restore(fl);
+    spinlock_release_irqrestore(&p->lock, fl);
     return done ? (ssize_t)done : rc;
 }
 
 static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
     struct pipe_end *e = v->data;
-    struct pipe *p = e->wr;
+    struct pipe *p = e->p;
     size_t done = 0;
     int rc = 0;
-    (void)pos;
+    uintptr_t fl;
 
-    if (!p) return v->type == S_IFSOCK ? -EPIPE : -EBADF;
-    uintptr_t fl = local_irq_save();
+    (void)pos;
+    if (!e->wr) return -EBADF;
+    fl = spinlock_acquire_irqsave(&p->lock);
     while (done < len && !rc) {
         if (!p->readers) { rc = -EPIPE; break; }
         size_t need = len <= PIPE_BUF ? len : 1;        /* a small write waits for room for all of it */
         if (room(p) < need) {
             if (e->nonblock) { rc = -EAGAIN; break; }
             drv_wake_all(&p->wait);                     /* let readers drain what is already in */
-            rc = drv_wait(&p->wait);
+            rc = drv_wait_locked(&p->wait, &p->lock);
             continue;
         }
         uint32_t tail = (p->head + p->count) % PIPE_SIZE, off = tail % PAGE_SIZE;
         size_t n = MIN(MIN(len - done, room(p)), PAGE_SIZE - off);
         uint8_t **pg = &p->page[tail / PAGE_SIZE];
+
         if (!*pg && !(*pg = kmalloc(PAGE_SIZE))) { rc = -ENOMEM; break; }
         memcpy(*pg + off, (const uint8_t *)in + done, n);
         p->count += n;
         done += n;
     }
     if (done) drv_wake_all(&p->wait);
-    local_irq_restore(fl);
+    spinlock_release_irqrestore(&p->lock, fl);
     if (rc == -EPIPE) signal_send_thread(get_current_process(), SIGPIPE);
     return done ? (ssize_t)done : rc;
 }
 
-/* One end stops using a ring; the last user frees it. IRQs off. */
-static void ring_put(struct pipe *p, bool reader) {
-    if (!p) return;
-    if (reader) p->readers--; else p->writers--;
-    drv_wake_all(&p->wait);
-    if (!p->readers && !p->writers) {
-        for (int i = 0; i < PIPE_PAGES; i++) kfree(p->page[i]);
-        kfree(p);
-    }
-}
-
-static int pipe_open(void *fs, const char *path, int flags, mode_t mode, vnode_t *v) {
-    (void)fs; (void)path; (void)flags; (void)mode; (void)v;
-    return -ENOENT;                 /* only pipe() and socketpair() create these */
+static void ring_free(struct pipe *p) {
+    for (int i = 0; i < PIPE_PAGES; i++) kfree(p->page[i]);
+    kfree(p);
 }
 
 static int pipe_close(vnode_t *v) {
     struct pipe_end *e = v->data;
-    uintptr_t fl = local_irq_save();
+    struct pipe *p = e->p;
+    struct inode *ino = p->ino;
+    bool last;
+    uintptr_t fl;
 
-    ring_put(e->rd, true);
-    ring_put(e->wr, false);
-    local_irq_restore(fl);
+    if (ino) mutex_lock(&ino->lock);                    /* a concurrent open must not find a ring that is being freed */
+    fl = spinlock_acquire_irqsave(&p->lock);
+    if (e->rd) p->readers--;
+    if (e->wr) p->writers--;
+    last = !p->readers && !p->writers;
+    drv_wake_all(&p->wait);
+    spinlock_release_irqrestore(&p->lock, fl);
+    if (ino) {
+        if (last) ino->fifo = NULL;
+        mutex_unlock(&ino->lock);
+    }
+    if (last) ring_free(p);
     kfree(e);
     return 0;
 }
@@ -152,100 +163,120 @@ static void pipe_set_nonblock(vnode_t *v, bool on) {
 
 static uint32_t pipe_poll(vnode_t *v) {
     struct pipe_end *e = v->data;
+    struct pipe *p = e->p;
     uint32_t ev = 0;
+    uintptr_t fl = spinlock_acquire_irqsave(&p->lock);
 
     if (e->rd) {
-        if (e->rd->count) ev |= POLLIN;
-        if (!e->rd->writers) ev |= POLLHUP | (v->type == S_IFSOCK ? POLLIN : 0);
+        if (p->count) ev |= POLLIN;
+        if (!p->writers && p->wopens) ev |= POLLHUP;
     }
-    if (e->wr) ev |= !e->wr->readers ? POLLERR : room(e->wr) >= PIPE_BUF ? POLLOUT : 0;
+    if (e->wr) ev |= !p->readers ? POLLERR : room(p) >= PIPE_BUF ? POLLOUT : 0;
+    spinlock_release_irqrestore(&p->lock, fl);
     return ev;
+}
+
+static int pipe_ioctl(vnode_t *v, uint32_t cmd, void *arg) {
+    struct pipe_end *e = v->data;
+    int n;
+
+    if (cmd != FIONREAD) return -ENOTTY;
+    n = (int)e->p->count;
+    return copy_to_user(arg, &n, sizeof(n)) ? -EFAULT : 0;
+}
+
+static int pipe_open_none(void *fs, const char *path, int flags, mode_t mode, vnode_t *v) {
+    (void)fs; (void)path; (void)flags; (void)mode; (void)v;
+    return -ENOENT;
 }
 
 static vfs_driver_t pipe_driver = {
     .fs_name = "pipefs",
     .magic = 0x50495045,                            /* PIPEFS_MAGIC */
-    .open = pipe_open,
+    .open = pipe_open_none,
     .close = pipe_close,
     .read = pipe_read,
     .write = pipe_write,
     .getattr = pipe_getattr,
     .set_nonblock = pipe_set_nonblock,
     .poll = pipe_poll,
+    .ioctl = pipe_ioctl,
 };
 
-static struct pipe *new_ring(void) {
+static struct pipe *new_ring(struct inode *ino) {
     struct pipe *p = kmalloc(sizeof(*p));
-    if (p) memset(p, 0, sizeof(*p));
+
+    if (!p) return NULL;
+    memset(p, 0, sizeof(*p));
+    spinlock_init(&p->lock);
+    p->ino = ino;
     return p;
 }
 
-/* A descriptor for an end that reads rd and writes wr. On failure the end's references are dropped again. */
-static int open_end(struct pipe *rd, struct pipe *wr, uint32_t type, int oflags) {
+/* Registers an end on p and gives v its driver state. Takes the ring's lock itself. */
+static int attach_end(struct pipe *p, int oflags, vnode_t *v) {
     struct pipe_end *e = kmalloc(sizeof(*e));
-    int fd = -ENOMEM;
+    int acc = oflags & O_ACCMODE;
+    uintptr_t fl;
 
-    if (rd) rd->readers++;
-    if (wr) wr->writers++;
-    if (e) {
-        *e = (struct pipe_end){ rd, wr, (oflags & O_NONBLOCK) != 0 };
-        fd = sys_install_vnode(&pipe_driver, e, type, oflags);
-    }
-    if (fd < 0) {
-        uintptr_t fl = local_irq_save();
-        ring_put(rd, true);
-        ring_put(wr, false);
-        local_irq_restore(fl);
-        kfree(e);
-    }
-    return fd;
+    if (!e) return -ENOMEM;
+    *e = (struct pipe_end){ p, acc != O_WRONLY, acc != O_RDONLY, (oflags & O_NONBLOCK) != 0 };
+    fl = spinlock_acquire_irqsave(&p->lock);
+    if (e->rd) { p->readers++; p->ropens++; }
+    if (e->wr) { p->writers++; p->wopens++; }
+    drv_wake_all(&p->wait);
+    spinlock_release_irqrestore(&p->lock, fl);
+    v->data = e;
+    v->fs_driver = &pipe_driver;
+    v->type = S_IFIFO;
+    return 0;
 }
 
 int sys_pipe(int fds[2], int flags) {
-    struct pipe *p = new_ring();
-    int nb = flags & O_NONBLOCK;
+    struct pipe *p = new_ring(NULL);
+    vnode_t v;
+    int nb = flags & O_NONBLOCK, rc;
 
     if (!p) return -ENOMEM;
-    if ((fds[0] = open_end(p, NULL, S_IFIFO, O_RDONLY | nb)) < 0) return fds[0];   /* released p */
-    if ((fds[1] = open_end(NULL, p, S_IFIFO, O_WRONLY | nb)) < 0) {
-        int rc = fds[1];
-        sys_close(fds[0]);
-        return rc;
-    }
+    memset(&v, 0, sizeof(v));
+    fds[0] = fds[1] = -1;
+    if ((rc = attach_end(p, O_RDONLY | nb, &v)) < 0) { kfree(p); return rc; }
+    fds[0] = sys_install_vnode(&pipe_driver, v.data, S_IFIFO, O_RDONLY | nb);
+    if (fds[0] < 0) { rc = fds[0]; pipe_close(&v); return rc; }
+    if ((rc = attach_end(p, O_WRONLY | nb, &v)) == 0) fds[1] = sys_install_vnode(&pipe_driver, v.data, S_IFIFO, O_WRONLY | nb);
+    if (rc == 0 && fds[1] < 0) { rc = fds[1]; pipe_close(&v); }
+    if (rc < 0) { sys_close(fds[0]); return rc; }
     return 0;
 }
 
-int sys_socketpair(int fds[2], int flags) {
-    struct pipe *ab = new_ring(), *ba = new_ring();         /* A to B, B to A */
-    int oflags = O_RDWR | (flags & O_NONBLOCK);
-
-    if (!ab || !ba) {
-        kfree(ab);
-        kfree(ba);
-        return -ENOMEM;
-    }
-    if ((fds[0] = open_end(ba, ab, S_IFSOCK, oflags)) < 0) return fds[0];
-    if ((fds[1] = open_end(ab, ba, S_IFSOCK, oflags)) < 0) {
-        int rc = fds[1];
-        sys_close(fds[0]);
-        return rc;
-    }
-    return 0;
-}
-
-bool sys_is_socketpair(sys_file_t *sf) {
-    vnode_t *v = sf->vfs_file->vnode;
-    return v->fs_driver == &pipe_driver && v->type == S_IFSOCK;
-}
-
-int sys_socketpair_shutdown(sys_file_t *sf, int how) {
-    struct pipe_end *e = sf->vfs_file->vnode->data;
+int pipe_fifo_open(struct inode *i, int flags, vnode_t *v) {
+    int acc = flags & O_ACCMODE, rc = 0;
+    bool nb = flags & O_NONBLOCK;
+    struct pipe *p;
+    uint32_t seen;
     uintptr_t fl;
 
-    if (how < 0 || how > 2) return -EINVAL;
-    fl = local_irq_save();
-    if (how != 1) { ring_put(e->rd, true); e->rd = NULL; }     /* SHUT_RD, SHUT_RDWR */
-    if (how != 0) { ring_put(e->wr, false); e->wr = NULL; }    /* SHUT_WR, SHUT_RDWR */
-    local_irq_restore(fl);
-    return 0;
+    mutex_lock(&i->lock);
+    p = i->fifo;
+    if (!p) {
+        p = new_ring(i);
+        if (!p) { mutex_unlock(&i->lock); return -ENOMEM; }
+        i->fifo = p;
+    }
+    if (acc == O_WRONLY && nb && !p->readers) rc = -ENXIO;       /* nobody to talk to */
+    else rc = attach_end(p, flags, v);
+    if (rc < 0 && !p->readers && !p->writers) { i->fifo = NULL; kfree(p); }
+    mutex_unlock(&i->lock);
+    if (rc < 0 || nb || acc == O_RDWR) return rc;
+
+    /* Block until the other side has opened. The ring cannot go away: this end holds it. */
+    fl = spinlock_acquire_irqsave(&p->lock);
+    seen = acc == O_RDONLY ? p->wopens : p->ropens;
+    while (rc == 0 && (acc == O_RDONLY ? p->writers == 0 : p->readers == 0)) {
+        if ((acc == O_RDONLY ? p->wopens : p->ropens) != seen) break;      /* it came and went */
+        rc = drv_wait_locked(&p->wait, &p->lock);
+    }
+    spinlock_release_irqrestore(&p->lock, fl);
+    if (rc < 0) { pipe_close(v); v->data = NULL; }
+    return rc;
 }

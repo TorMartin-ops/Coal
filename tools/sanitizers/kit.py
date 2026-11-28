@@ -40,7 +40,7 @@ def guests():
     files, extra = {}, []
     for prog in threads_suites.PROGRAMS:        # the thread, futex and event programs, musl and glibc builds
         for libc in threads_suites.LIBCS:
-            path = "/tmp/thr/%s_%s" % (prog, libc)
+            path = "/thr/%s_%s" % (prog, libc)
             files[path] = threads_suites._build(prog, libc)
             extra.append(("%s_%s" % (prog, libc), path, 300, "0 failed"))
     res = suite.run_suite(ensure_build(), cmdline=PANIC, extra=extra, files=files)

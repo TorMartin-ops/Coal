@@ -11,15 +11,12 @@
 #include <kernel/cpu/isr_frame.h>
 #include <kernel/cpu/linux_abi.h>
 
-#define NR_SYSCALLS 450
+#define NR_SYSCALLS 453
 
 /** Entry point called by syscall.asm with the saved register frame. */
 void syscall_dispatch(isr_frame_t *regs);
 
 /** Programs STAR, LSTAR and FMASK for this CPU. */
 void syscall_init(void);
-
-/** Set access and modification times of a file (utime). */
-int vfs_utime(const char *path, uint32_t atime, uint32_t mtime);
 
 #endif

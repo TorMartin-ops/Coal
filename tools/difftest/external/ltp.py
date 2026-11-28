@@ -66,7 +66,7 @@ def isolation():
 
 
 def run_host(path, timeout):
-    cmd = isolation() + ["timeout", "-s", "KILL", str(timeout), path]
+    cmd = isolation() + ["timeout", "-s", "KILL", str(timeout), os.path.abspath(path)]   # the test runs in a scratch directory
     tmp = tempfile.mkdtemp(prefix="ltp-host-")
     try:
         p = subprocess.run(cmd, cwd=tmp, env=dict(os.environ, TMPDIR=tmp), stdin=subprocess.DEVNULL,

@@ -33,3 +33,20 @@ void spinlock_release_irqrestore(spinlock_t *lock, uintptr_t flags) {
     __atomic_clear(&lock->locked, __ATOMIC_RELEASE);
     local_irq_restore(flags);
 }
+
+void spinlock_acquire(spinlock_t *lock) {
+#ifdef COAL_DEBUG_KERNEL
+    lockdep_acquire(lock, &lock->cls, (uintptr_t)__builtin_return_address(0));
+#endif
+    while (__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED))
+            asm volatile("pause" ::: "memory");
+    }
+}
+
+void spinlock_release(spinlock_t *lock) {
+#ifdef COAL_DEBUG_KERNEL
+    lockdep_release(lock, lock->cls);
+#endif
+    __atomic_clear(&lock->locked, __ATOMIC_RELEASE);
+}

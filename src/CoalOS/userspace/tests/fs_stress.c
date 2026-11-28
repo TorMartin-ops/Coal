@@ -2,6 +2,7 @@
  * them back with different read sizes and compares a checksum and the bytes. */
 
 #include <libc/stdbool.h>
+#include <libc/errno.h>
 #include <libc/stdint.h>
 #include <libc/stdio.h>
 #include <libc/stdlib.h>
@@ -143,10 +144,19 @@ static void test_names(void) {
         CHECK(fd >= 0 && write(fd, path, 3 + (size_t)i) == 3 + (ssize_t)i);
         close(fd);
     }
-    CHECK(stat("/tmp/fs_dir/A RATHER LONG FILE NAME NUMBER 7.TXT", &st) == 0 && st.st_size == 10);
+    CHECK(stat("/tmp/fs_dir/a rather long file name number 7.txt", &st) == 0 && st.st_size == 10);
+    CHECK(stat("/tmp/fs_dir/A RATHER LONG FILE NAME NUMBER 7.TXT", &st) < 0 && errno == ENOENT);      /* tmpfs is case sensitive */
+    {                                                                                                  /* the FAT root disk is not */
+        int cfd = open("/fs_ci_test", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+        CHECK(cfd >= 0 && write(cfd, "0123456789", 10) == 10);
+        close(cfd);
+        CHECK(stat("/FS_CI_TEST", &st) == 0 && st.st_size == 10);
+        CHECK(unlink("/fs_ci_test") == 0);
+    }
     CHECK(rename("/tmp/fs_dir/a rather long file name number 7.txt", "/tmp/fs_dir/seven") == 0);
     CHECK(stat("/tmp/fs_dir/a rather long file name number 7.txt", &st) < 0);
-    CHECK(stat("/tmp/fs_dir/SEVEN", &st) == 0 && st.st_size == 10);
+    CHECK(stat("/tmp/fs_dir/seven", &st) == 0 && st.st_size == 10);
     CHECK(unlink("/tmp/fs_dir/seven") == 0 && stat("/tmp/fs_dir/seven", &st) < 0);
     int fd = open("/tmp/fs_dir/seven", O_WRONLY | O_CREAT | O_EXCL, 0644);          /* the freed slot is reused */
     CHECK(fd >= 0 && write(fd, "new", 3) == 3);

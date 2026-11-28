@@ -463,6 +463,8 @@ static int fat_statfs(void *ctx, struct kstatfs *st) {
 vfs_driver_t fat_driver = {
     .fs_name  = "fat",
     .magic    = 0x4d44,                             /* MSDOS_SUPER_MAGIC */
+    .sb_flags = SB_PERMISSIVE,
+    .maxbytes = 0xFFFFFFFFull,
     .statfs   = fat_statfs,
     .mount    = fat_mount,
     .unmount  = fat_unmount,

@@ -4,7 +4,8 @@
  *
  * RLIMIT_CPU: SIGXCPU at the soft limit, SIGKILL at the hard limit, counted per thread group (all its threads) in
  * timer ticks (children start at zero, as on Linux). RLIMIT_AS: mmap and brk fail with ENOMEM
- * above the limit (the stack is not counted). RLIMIT_NPROC: fork fails with EAGAIN; Coal has a
+ * above the limit (the stack is not counted). RLIMIT_FSIZE: a write or truncate past it gets SIGXFSZ and EFBIG.
+ * RLIMIT_NOFILE: descriptors at or above it cannot be opened (EMFILE). RLIMIT_NPROC: fork fails with EAGAIN; Coal has a
  * single user, so the limit applies to every process in the system. Raising a hard limit is
  * EPERM: nothing in Coal holds CAP_SYS_RESOURCE. Other resources report "unlimited" and refuse
  * to be set (EINVAL).
@@ -23,11 +24,13 @@ struct tgroup;
 #define RLIM_INFINITY (~0ull)
 
 #define RLIMIT_CPU    0
+#define RLIMIT_FSIZE  1
 #define RLIMIT_NPROC  6
+#define RLIMIT_NOFILE 7
 #define RLIMIT_AS     9
 #define RLIMIT_NLIMITS 16
 
-enum { RL_CPU, RL_NPROC, RL_AS, RL_COUNT };        /* index into tgroup.rlim */
+enum { RL_CPU, RL_NPROC, RL_AS, RL_FSIZE, RL_NOFILE, RL_COUNT };        /* index into tgroup.rlim */
 #define RL_HIT(r) (1u << (r))
 
 struct rlim { uint64_t cur, max; };

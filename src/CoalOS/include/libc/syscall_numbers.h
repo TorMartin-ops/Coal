@@ -177,4 +177,34 @@
 #define SYS_PRLIMIT64        302
 #define SYS_GETRANDOM        318
 
+/* file system additions */
+#define SYS_SENDFILE         40
+#define SYS_FLOCK            73
+#define SYS_FCHDIR           81
+#define SYS_MKNOD            133
+#define SYS_UTIMES           235
+#define SYS_FUTIMESAT        261
+#define SYS_MKDIRAT          258
+#define SYS_MKNODAT          259
+#define SYS_FCHOWNAT         260
+#define SYS_UNLINKAT         263
+#define SYS_RENAMEAT         264
+#define SYS_LINKAT           265
+#define SYS_SYMLINKAT        266
+#define SYS_READLINKAT       267
+#define SYS_FCHMODAT         268
+#define SYS_FACCESSAT        269
+#define SYS_UTIMENSAT        280
+#define SYS_FALLOCATE        285
+#define SYS_PREADV           295
+#define SYS_PWRITEV          296
+#define SYS_SYNCFS           306
+#define SYS_RENAMEAT2        316
+#define SYS_COPY_FILE_RANGE  326
+#define SYS_PREADV2          327
+#define SYS_PWRITEV2         328
+#define SYS_STATX            332
+#define SYS_FACCESSAT2       439
+#define SYS_FCHMODAT2        452
+
 #endif /* LIBC_SYSCALL_NUMBERS_H */

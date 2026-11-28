@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- VFS rewrite: dentry/inode/mount/super_block model with an iterative path walk (40 symbolic links, trailing
+  slashes, `..` across mounts), permission checks (owner, group, other, sticky, setgid directories, root
+  bypass) and a legacy adapter that keeps FAT, devfs and procfs on their path-based drivers. New tmpfs on
+  `/tmp`, `/run` (0755) and `/dev/shm` with hard links, symbolic links, FIFOs, sockets, device nodes, owners,
+  times, holes, `size=` and `ENOSPC`; FAT stays the boot disk. The full `*at` family (`openat` flags `O_PATH`,
+  `O_NOFOLLOW`, `O_DIRECTORY`; `mkdirat`, `mknodat`, `unlinkat`, `renameat`/`renameat2`, `linkat`, `symlinkat`,
+  `readlinkat`, `fchmodat`/`fchmodat2`, `fchownat`, `faccessat`/`faccessat2`, `utimensat`, `statx`), plus
+  `chmod`, `chown`, `umask`, `truncate`, `fchdir`, `mknod`, `utimes`, `fallocate`, `sendfile`, `copy_file_range`,
+  `preadv`/`pwritev` (and the `2` variants), `syncfs`. `getdents64` reports `d_type`.
+- File descriptors: the table is reference counted and grows on demand, bounded by `RLIMIT_NOFILE` (`EMFILE`);
+  `RLIMIT_FSIZE` raises `SIGXFSZ` then `EFBIG`. `flock`, POSIX record locks and open-file-description locks
+  with deadlock detection.
+- AF_UNIX: stream, dgram and seqpacket sockets with pathname and abstract names, `socketpair`, `SCM_RIGHTS`,
+  `SCM_CREDENTIALS`, `SO_PASSCRED`, `SO_PEERCRED`, `MSG_PEEK`/`MSG_TRUNC`/`MSG_CTRUNC`, `EMSGSIZE`, and
+  `poll` support. `socketpair` is no longer a pair of pipes. Sockets that only carry each other in flight
+  are collected when a descriptor closes. `linkat` accepts `AT_EMPTY_PATH`.
+- Test kit: `/tmp` is tmpfs, so the conformance, difftest and fuzz suites stage their files under `/conf`,
+  `/dt` and `/fz`. New corpus programs `vfsat`, `locks`, `perm` and `usock2`; the conformance cases
+  `files/symlink`, `files/hard_link` and `files/chmod_exec_bit` pass.
 - Threads: `clone` and `clone3` with the pthread flag set, thread groups (`getpid` is the group id,
   `gettid` the thread id), per-thread signal masks and pending sets with process-wide pending signals,
   `tkill`/`tgkill`, `exit` versus `exit_group`, `execve` from a thread, `wait4` on groups,

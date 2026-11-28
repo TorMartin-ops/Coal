@@ -39,6 +39,16 @@ int drv_wait(drv_waitq_t *q) {
     return signal_pending() ? -EINTR : 0;
 }
 
+int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock) {
+    int rc;
+
+    if (signal_pending()) return -EINTR;
+    spinlock_release(lock);
+    rc = drv_wait(q);
+    spinlock_acquire(lock);
+    return rc;
+}
+
 int drv_wait_timeout(drv_waitq_t *q, uint32_t ms) {
     tcb_t *self = get_current_task();
 
@@ -68,18 +78,4 @@ void drv_wake_all(drv_waitq_t *q) {
     __atomic_fetch_add(&drv_wake_gen, 1, __ATOMIC_RELAXED);
     drv_wake_queue(q);
     if (q != &drv_poll_queue) drv_wake_queue(&drv_poll_queue);
-}
-
-int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock, uintptr_t flags) {
-    tcb_t *self = get_current_task();
-    int rc = signal_pending() ? -EINTR : 0;
-
-    if (rc) return rc;
-    enqueue(q, self);
-    self->state = TASK_BLOCKED;
-    spinlock_release_irqrestore(lock, flags & ~(uintptr_t)0x200);   /* off the lock, interrupts still off: no wake-up can slip in */
-    schedule();
-    (void)spinlock_acquire_irqsave(lock);
-    drv_wait_cancel(self);
-    return signal_pending() ? -EINTR : 0;
 }

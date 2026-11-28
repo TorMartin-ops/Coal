@@ -16,8 +16,6 @@ void proc_exec_reset(pcb_t *p);   /* handlers back to default, close-on-exec fil
 
 /* Copy a NUL-terminated path from user space. 0, -EFAULT, -ENAMETOOLONG or -ENOENT (empty). */
 int copy_path_from_user(const char *user, char *kbuf, size_t size);
-/* Same, then made absolute against the process cwd and normalized. */
-int user_path(uintptr_t user, char *out, size_t size);
 
 /* argv/envp copied once into kernel memory; free with exec_args_free. */
 struct exec_args {
@@ -28,6 +26,16 @@ struct exec_args {
 long exec_args_copy(uintptr_t user_argv, uintptr_t user_envp, struct exec_args *out);
 void exec_args_free(struct exec_args *a);
 
+
+struct linux_msghdr {
+    uintptr_t name;
+    uint32_t namelen, pad0;
+    uintptr_t iov;
+    size_t iovlen;
+    uintptr_t control;
+    size_t controllen;
+    uint32_t flags, pad1;
+};
 
 #define DECL(...) long __VA_ARGS__;
 #define user_regs() user_regs_of(get_current_process())
@@ -77,7 +85,7 @@ DECL(sc_rename(uintptr_t, uintptr_t))
 DECL(sc_utime(uintptr_t, uintptr_t))
 DECL(sc_sync(void))
 DECL(sc_fsync(uint32_t))
-DECL(sc_mount(uintptr_t, uintptr_t, uintptr_t))
+DECL(sc_mount(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))
 DECL(sc_umount2(uintptr_t, uint32_t))
 DECL(sc_chdir(uintptr_t))
 DECL(sc_getcwd(uintptr_t, size_t))
@@ -85,6 +93,37 @@ DECL(sc_stat(uintptr_t, uintptr_t))
 DECL(sc_fstat(uint32_t, uintptr_t))
 DECL(sc_newfstatat(int, uintptr_t, uintptr_t, uint32_t))
 DECL(sc_getdents64(uint32_t, uintptr_t, size_t))
+DECL(sc_lstat(uintptr_t, uintptr_t))
+DECL(sc_statx(int, uintptr_t, uint32_t, uint32_t, uintptr_t))
+DECL(sc_fchdir(uint32_t))
+DECL(sc_flock(uint32_t, uint32_t))
+DECL(sc_fallocate(uint32_t, int, int64_t, int64_t))
+DECL(sc_sendfile(uint32_t, uint32_t, uintptr_t, size_t))
+DECL(sc_copy_file_range(uint32_t, uintptr_t, uint32_t, uintptr_t, size_t, uint32_t))
+DECL(sc_preadv(uint32_t, uintptr_t, unsigned long, int64_t))
+DECL(sc_pwritev(uint32_t, uintptr_t, unsigned long, int64_t))
+DECL(sc_preadv2(uint32_t, uintptr_t, unsigned long, int64_t, uint32_t))
+DECL(sc_pwritev2(uint32_t, uintptr_t, unsigned long, int64_t, uint32_t))
+DECL(sc_unlinkat(int, uintptr_t, uint32_t))
+DECL(sc_mkdirat(int, uintptr_t, uint32_t))
+DECL(sc_mknod(uintptr_t, uint32_t, uint64_t))
+DECL(sc_mknodat(int, uintptr_t, uint32_t, uint64_t))
+DECL(sc_symlinkat(uintptr_t, int, uintptr_t))
+DECL(sc_readlinkat(int, uintptr_t, uintptr_t, long))
+DECL(sc_linkat(int, uintptr_t, int, uintptr_t, uint32_t))
+DECL(sc_renameat(int, uintptr_t, int, uintptr_t))
+DECL(sc_renameat2(int, uintptr_t, int, uintptr_t, uint32_t))
+DECL(sc_fchmodat(int, uintptr_t, uint32_t))
+DECL(sc_fchmodat2(int, uintptr_t, uint32_t, uint32_t))
+DECL(sc_fchownat(int, uintptr_t, uint32_t, uint32_t, uint32_t))
+DECL(sc_lchown(uintptr_t, uint32_t, uint32_t))
+DECL(sc_utimensat(int, uintptr_t, uintptr_t, uint32_t))
+DECL(sc_utimes(uintptr_t, uintptr_t))
+DECL(sc_futimesat(int, uintptr_t, uintptr_t))
+DECL(sc_faccessat(int, uintptr_t, uint32_t))
+DECL(sc_faccessat2(int, uintptr_t, uint32_t, uint32_t))
+DECL(sc_syncfs(uint32_t))
+DECL(sc_fchdir(uint32_t))
 
 DECL(sc_exit(int))
 DECL(sc_exit_group(int))
@@ -206,5 +245,19 @@ DECL(sc_sendmsg(uint32_t, uintptr_t, uint32_t))
 DECL(sc_recvfrom(uint32_t, uintptr_t, size_t, uint32_t, uintptr_t, uintptr_t))
 DECL(sc_recvmsg(uint32_t, uintptr_t, uint32_t))
 DECL(sc_shutdown(uint32_t, uint32_t))
+
+
+/* syscall_unix.c: the AF_UNIX side of the socket calls. sf is a referenced unix socket. */
+sys_file_t *ux_file(uint32_t fd);              /* referenced if fd is a unix socket, else NULL */
+long ux_bind(sys_file_t *sf, uintptr_t uaddr, uint32_t len);
+long ux_connect(sys_file_t *sf, uintptr_t uaddr, uint32_t len);
+long ux_accept(sys_file_t *sf, uintptr_t uaddr, uintptr_t ulen, uint32_t flags);
+long ux_name(sys_file_t *sf, uintptr_t uaddr, uintptr_t ulen, bool peer);
+long ux_sendto(sys_file_t *sf, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uint32_t alen);
+long ux_recvfrom(sys_file_t *sf, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uintptr_t ulen);
+long ux_sendmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags);
+long ux_recvmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags);
+long ux_setsockopt(sys_file_t *sf, int level, int name, uintptr_t uval, uint32_t len);
+long ux_getsockopt(sys_file_t *sf, int level, int name, uintptr_t uval, uintptr_t ulen);
 
 #endif

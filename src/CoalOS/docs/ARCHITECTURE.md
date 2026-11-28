@@ -132,16 +132,60 @@ MINSIGSTKSZ). The vDSO exports `__vdso_clock_gettime`, `__vdso_gettimeofday`, `_
 
 ## File systems
 
-`kernel/fs/vfs` is the VFS: mount table, path normalisation, file API and a
-driver interface with optional `poll`/`utime`/`ioctl` operations. Drivers:
+`kernel/fs/vfs` is a dentry/inode VFS.
 
-- FAT16/32 with long file names on the ATA disk (`kernel/fs/fat`), through a
-  buffer cache (`kernel/drivers/storage`). Mounted on `/`.
-- devfs on `/dev`: `console`, `tty`, `null`, `zero`, `ttyS0` (kernel log), `ttyS1`
+- Objects: `super_block` (one per mounted file system), `inode` (type, mode, owner, size, link count, times),
+  `dentry` (name, parent, inode, a negative entry when the name does not exist) and `mount` (a dentry covered by
+  another file system). A `struct path` is a (mount, dentry) pair; `file_t` holds a path, flags and the offset.
+- Path walk (`namei.c`): iterative, with a stack of frames for the remaining text of each symbolic link being
+  followed (at most 40, then `ELOOP`). It crosses mounts and `..` at mount roots, checks search permission per
+  component, and tracks trailing slashes through links. `LOOKUP_*` flags select follow, parent, directory and
+  empty-path behaviour; the `*at` calls start from a directory descriptor or the working directory.
+- Locking, from outermost: the global rename lock (cross-directory renames only), the parent directory mutex, the
+  child inode mutex, then `dcache_lock`, a spinlock that protects the dentry hash, the child lists and reference counts and is never held
+  across a sleep or a driver call. File data and `i_size` are guarded by the inode mutex; `flock.c` has one spinlock
+  and wait queue for all file locks. Nothing relies on interrupts being off for exclusion, so the same code is
+  correct with more than one CPU.
+- `fd` table (`files_struct`): reference counted so that shared tables work, grows on demand up to
+  `RLIMIT_NOFILE`, with a close-on-exec bitmap. Descriptors point to `sys_file_t`, which carry the open file
+  description (offset, flags, locks).
+- Drivers implement `struct super_operations`/`inode_operations`. tmpfs is native. FAT16/32 (with long file names,
+  on the ATA or virtio disk, through the buffer cache), devfs and procfs sit behind `legacy.c`, an adapter that
+  turns the dentry operations into the path-based driver interface they were written for.
+
+Mounts: FAT on `/` (the boot disk); tmpfs on `/tmp` (mode 1777), `/run` (0755) and `/dev/shm` (1777); devfs on `/dev`;
+procfs on `/proc`; pipefs for pipes.
+
+tmpfs (`kernel/fs/tmpfs`): pages are allocated on first write, so a hole reads as zeros and costs nothing, and
+are charged against the mount's `size=` (default half of physical memory; `nr_inodes=`, `mode=`, `uid=` and `gid=`
+are also accepted). It stores owners, modes, times, hard links, symbolic links, FIFOs, sockets and device nodes,
+and supports `fallocate` (including hole punching), `rename` with `RENAME_NOREPLACE` and `RENAME_EXCHANGE`, and
+`sendfile`/`copy_file_range` without a bounce through user space. FAT cannot hold links or owners and
+reports 0644/0755 from the read-only attribute.
+
+- devfs on `/dev`: `console`, `tty`, `null`, `zero`, `random`, `urandom`, `ttyS0` (kernel log), `ttyS1`
   (MCP link).
-- procfs on `/proc`: `meminfo`, `uptime`, `version`, `mounts`, `<pid>/status`, `self`.
-- pipefs: pipes and socket pairs (`pipe`, `pipe2`, `socketpair`), a 64 KiB ring of lazily
-  allocated pages per direction.
+- procfs on `/proc`: `meminfo`, `uptime`, `version`, `mounts`, `sys/`, `<pid>/status`, `self`.
+- pipefs: pipes (`pipe`, `pipe2`), a 64 KiB ring of lazily allocated pages per direction.
+
+### AF_UNIX
+
+`kernel/net/unix.c` (the socket layer) and `kernel/cpu/syscall_unix.c` (marshalling at the user boundary).
+
+- Types: stream, dgram and seqpacket, `socketpair` and `socket`. Names are filesystem paths (the socket is an
+  `S_IFSOCK` inode on tmpfs, found again through `inode->sock`) or abstract (a list searched under the lock, by
+  type and bytes, and autobind picks a free name of five hex digits).
+- State: one `unix_lock` spinlock and one wait queue (`unix_wq`) for the whole subsystem. Sleepers re-check
+  their condition after each `drv_wake_all`, which also wakes `poll` waiters, so readiness and blocking use one
+  path. Messages are queued as boxed buffers with the sender's credentials and any carried descriptors, and
+  freed after the lock is dropped.
+- Lifetime: a socket is reference counted by the descriptor, by its peer, and by the accept queue of a listener.
+  Descriptors in flight (`SCM_RIGHTS`) hold a reference to the open file, so a socket sent over a socket stays
+  alive until received or the receiver closes. A cycle of sockets that carry each other (or a socket sent over itself) is found by a collector (`unix_gc`) that
+  runs when a descriptor closes while messages carrying descriptors are queued: a socket whose open file is held only by
+  queued messages is a candidate, sockets reachable from a descriptor or a listener are live, and the queues of the rest are
+  dropped.
+- Control messages: `SCM_RIGHTS`, `SCM_CREDENTIALS` (a non-root sender may only pass its own pid, uid and gid), `SO_PASSCRED`, `SO_PEERCRED` (recorded at `connect`/`socketpair`).
 
 ## Drivers
 

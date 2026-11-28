@@ -371,7 +371,7 @@ static void test_socketpair(void) {
     signal(SIGPIPE, SIG_DFL);
 
     /* what is not supported says so */
-    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_DGRAM, 0, (long)sv, 0) == -ESOCKTNOSUPPORT);
+    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, 9, 0, (long)sv, 0) == -ESOCKTNOSUPPORT);
     CHECK(__sc(SYS_SOCKETPAIR_NR, 2, SOCK_STREAM, 0, (long)sv, 0) == -EAFNOSUPPORT);
 
     /* a socketpair crosses fork: the child answers through its end */
@@ -600,6 +600,7 @@ static void test_statfs_links(void) {
     CHECK(sf.type == 0x4d44 && sf.bsize >= 512 && sf.blocks > 0 && sf.bfree <= sf.blocks && sf.namelen >= 255);
     CHECK(__sc(SYS_STATFS, (long)"/", 0, 0, 0, 0) == -EFAULT);
     CHECK(__sc(SYS_STATFS, (long)"/nonexistent", (long)&sf, 0, 0, 0) == -ENOENT);
+    CHECK(__sc(SYS_STATFS, (long)"/tmp", (long)&sf, 0, 0, 0) == 0 && sf.type == 0x01021994 && sf.bsize == 4096);   /* tmpfs */
     unsigned long free_before = sf.bfree;
     write_file("/tmp/k6big", "x");
     int fd = open("/tmp/k6big", O_WRONLY | O_APPEND);
@@ -623,14 +624,100 @@ static void test_statfs_links(void) {
           strstr(mounts, "proc /proc proc "));
 
     write_file("/tmp/k6f", "data");
-    CHECK(__sc(SYS_LINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EPERM);
-    CHECK(__sc(SYS_SYMLINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EPERM);
+    CHECK(__sc(SYS_LINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == 0);                /* tmpfs has links */
+    CHECK(__sc(SYS_SYMLINK, (long)"/tmp/k6f", (long)"/tmp/k6g", 0, 0, 0) == -EEXIST);
     CHECK(__sc(SYS_SYMLINK, (long)"x", (long)"/tmp/k6f", 0, 0, 0) == -EEXIST);
     CHECK(__sc(SYS_LINK, (long)"/tmp/none", (long)"/tmp/k6g", 0, 0, 0) == -ENOENT);
     CHECK(__sc(SYS_READLINK, (long)"/tmp/k6f", (long)path, sizeof path, 0, 0) == -EINVAL);   /* exists, not a link */
     CHECK(__sc(SYS_READLINK, (long)"/tmp/none", (long)path, sizeof path, 0, 0) == -ENOENT);
-    CHECK(access("/tmp/k6g", F_OK) < 0);
+    CHECK(access("/tmp/k6g", F_OK) == 0);
+    unlink("/tmp/k6g");
     unlink("/tmp/k6f");
+    write_file("/k6f", "data");                                                              /* the FAT root disk has neither */
+    CHECK(__sc(SYS_LINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
+    CHECK(__sc(SYS_SYMLINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
+    unlink("/k6f");
+}
+
+//============================================================================
+// Descriptors in flight: cycles are collected; linkat(AT_EMPTY_PATH)
+//============================================================================
+
+struct k_msghdr { void *name; unsigned namelen; struct k_iov { void *base; unsigned long len; } *iov; unsigned long iovlen;
+                  void *control; unsigned long controllen; int flags; };
+
+/* Sends descriptor `fd` over `via`. */
+static long send_fd(int via, int fd) {
+    struct { unsigned long len; int level, type; int fd; int pad; } cm = { 20, 1, 1, fd, 0 };
+    char byte = 'x';
+    struct k_iov iov = { &byte, 1 };
+    struct k_msghdr m = { 0, 0, &iov, 1, &cm, sizeof cm, 0 };
+
+    return __sc(SYS_SENDMSG, via, (long)&m, 0, 0, 0);
+}
+
+static void test_unix_gc(void) {
+    struct { unsigned short fam; char path[14]; } name = { 1, "\0kgc-cycle" };
+    int a[2], c;
+
+    for (int round = 0; round < 3; round++) {
+        CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_STREAM, 0, (long)a, 0) == 0);
+        c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(c >= 0);
+        CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);          /* the abstract name is released only when c dies */
+        CHECK(send_fd(a[0], c) == 1);                                      /* c rides in a[1]'s queue ... */
+        CHECK(send_fd(a[1], a[0]) == 1);                                   /* ... a[0] in a[0]'s queue ... */
+        CHECK(send_fd(a[1], a[1]) == 1);                                   /* ... a[1] in a[0]'s queue */
+        close(c);
+        close(a[0]);
+        close(a[1]);                                                       /* nothing but the queues keeps them now */
+        c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);          /* the name is free again: the cycle was freed */
+        close(c);
+    }
+
+    /* a socket that is still reachable is not collected */
+    CHECK(__sc(SYS_SOCKETPAIR_NR, 1, SOCK_STREAM, 0, (long)a, 0) == 0);
+    c = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+    CHECK(__sc(SYS_BIND, c, (long)&name, 2 + 11, 0, 0) == 0);
+    CHECK(send_fd(a[0], c) == 1);
+    close(c);                                                              /* only a[1]'s queue holds it */
+    int c2 = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+    CHECK(__sc(SYS_BIND, c2, (long)&name, 2 + 11, 0, 0) == -EADDRINUSE);
+    close(c2);
+    {
+        struct { unsigned long len; int level, type; int fd; int pad; } cm;
+        char byte;
+        struct k_iov iov = { &byte, 1 };
+        struct k_msghdr m = { 0, 0, &iov, 1, &cm, sizeof cm, 0 };
+
+        CHECK(__sc(SYS_RECVMSG, a[1], (long)&m, 0, 0, 0) == 1 && cm.type == 1);
+        c = cm.fd;
+        CHECK(c > 2);
+        c2 = (int)__sc(SYS_SOCKET, 1, SOCK_STREAM, 0, 0, 0);
+        CHECK(__sc(SYS_BIND, c2, (long)&name, 2 + 11, 0, 0) == -EADDRINUSE);   /* still alive through the received descriptor */
+        close(c2);
+        close(c);
+    }
+    close(a[0]);
+    close(a[1]);
+}
+
+static void test_linkat_empty(void) {
+    int fd;
+    struct stat st;
+
+    write_file("/tmp/k7f", "hello");
+    fd = open("/tmp/k7f", O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7g", 0x1000) == 0);
+    CHECK(stat("/tmp/k7g", &st) == 0 && st.st_nlink == 2 && st.st_size == 5);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7g", 0x1000) == -EEXIST);
+    CHECK(__sc(SYS_LINKAT, fd, (long)"", -100, (long)"/tmp/k7h", 0) == -ENOENT);        /* an empty name needs the flag */
+    CHECK(__sc(SYS_LINKAT, 99, (long)"", -100, (long)"/tmp/k7h", 0x1000) == -EBADF);
+    close(fd);
+    unlink("/tmp/k7f");
+    unlink("/tmp/k7g");
 }
 
 //============================================================================
@@ -1058,7 +1145,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); int by_name_only; } tests[] = {
         { "restart", test_sa_restart, 0 }, { "pipe", test_pipe_capacity, 0 }, { "dir", test_open_directory, 0 },
         { "select", test_select, 0 }, { "socketpair", test_socketpair, 0 },
-        { "script", test_exec_script, 0 }, { "statfs", test_statfs_links, 0 },
+        { "script", test_exec_script, 0 }, { "statfs", test_statfs_links, 0 }, { "unix_gc", test_unix_gc, 0 }, { "linkat_empty", test_linkat_empty, 0 },
         { "sigchld", test_sigchld, 0 }, { "rlimit", test_rlimit, 0 },
         { "fpu", test_fpu, 0 }, { "loopback", test_loopback, 0 }, { "stream", test_loopback_stream, 0 },
         { "smallwrites", test_tcp_small_writes, 0 },

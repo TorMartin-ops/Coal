@@ -8,100 +8,7 @@
     "coal_lines": 53,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(d/e mode): 0 mode=0700",
-      "coal": "stat(d/e mode): 0 mode=0755"
-     },
-     {
-      "syscall": "rmdir",
-      "kind": "wrong errno",
-      "host": "rmdir(dot): EINVAL",
-      "coal": "rmdir(dot): ENOTEMPTY"
-     },
-     {
-      "syscall": "fchdir",
-      "kind": "missing syscall",
-      "host": "fchdir: 0",
-      "coal": "fchdir: ENOSYS"
-     },
-     {
-      "syscall": "getcwd",
-      "kind": "wrong semantics",
-      "host": "getcwd(after fchdir): 15 /tmp/dt_dirs/h",
-      "coal": "getcwd(after fchdir): 13 /tmp/dt_dirs"
-     },
-     {
-      "syscall": "symlink",
-      "kind": "wrong semantics",
-      "host": "symlink(h/f): 0",
-      "coal": "symlink(h/f): EPERM"
-     },
-     {
-      "syscall": "symlink",
-      "kind": "wrong errno",
-      "host": "symlink(exists): EEXIST",
-      "coal": "symlink(exists): EPERM"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(s): 0 type=symlink nlink=1 size=3 uid=0 gid=0",
-      "coal": "lstat(s): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(s): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(s): ENOENT"
-     },
-     {
-      "syscall": "readlink",
-      "kind": "wrong semantics",
-      "host": "readlink(s): 3 h/f",
-      "coal": "readlink(s): ENOENT "
-     },
-     {
-      "syscall": "readlink",
-      "kind": "wrong semantics",
-      "host": "readlink(short buf): 3 h/f",
-      "coal": "readlink(short buf): ENOENT "
-     },
-     {
-      "syscall": "symlink",
-      "kind": "wrong semantics",
-      "host": "symlink(dangling): 0",
-      "coal": "symlink(dangling): EPERM"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(dangling): 0 type=symlink nlink=1 size=7 uid=0 gid=0",
-      "coal": "lstat(dangling): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(nowhere created via link): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(nowhere created via link): ENOENT"
-     },
-     {
-      "syscall": "unlink",
-      "kind": "wrong semantics",
-      "host": "unlink(s): 0",
-      "coal": "unlink(s): ENOENT"
-     },
-     {
-      "syscall": "getdents64",
-      "kind": "wrong semantics",
-      "host": "getdents64(.): 0 ../ ./ dang@ h/ nowhere ",
-      "coal": "getdents64(.): 0 ../ ./ dang h/ "
-     }
-    ],
-    "diverging": 15,
-    "total": 53
+    "divergences": []
    },
    "errno": {
     "host_lines": 106,
@@ -112,106 +19,10 @@
     "coal_signal": 0,
     "divergences": [
      {
-      "syscall": "read",
-      "kind": "wrong semantics",
-      "host": "read(kernel ptr): EFAULT",
-      "coal": "read(kernel ptr): 0"
-     },
-     {
-      "syscall": "read",
-      "kind": "wrong semantics",
-      "host": "read(count huge): EFAULT",
-      "coal": "read(count huge): 0"
-     },
-     {
-      "syscall": "write",
-      "kind": "wrong semantics",
-      "host": "write(count huge): EFAULT",
-      "coal": "write(count huge): 16384"
-     },
-     {
-      "syscall": "pread64",
-      "kind": "wrong errno",
-      "host": "pread64(dir): EISDIR",
-      "coal": "pread64(dir): ESPIPE"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong errno",
-      "host": "open(O_CREAT|O_DIRECTORY): EINVAL",
-      "coal": "open(O_CREAT|O_DIRECTORY): ENOTDIR"
-     },
-     {
-      "syscall": "openat",
+      "syscall": "capget",
       "kind": "missing syscall",
-      "host": "openat(bad dirfd rel path): EBADF",
-      "coal": "openat(bad dirfd rel path): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(bad dirfd abs path): 0",
-      "coal": "openat(bad dirfd abs path): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd file): ENOTDIR",
-      "coal": "openat(dirfd file): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd dir): 0",
-      "coal": "openat(dirfd dir): ENOSYS"
-     },
-     {
-      "syscall": "newfstatat",
-      "kind": "missing syscall",
-      "host": "newfstatat(dirfd dir): 0",
-      "coal": "newfstatat(dirfd dir): ENOSYS"
-     },
-     {
-      "syscall": "newfstatat",
-      "kind": "wrong semantics",
-      "host": "newfstatat(bad flags): EINVAL",
-      "coal": "newfstatat(bad flags): 0"
-     },
-     {
-      "syscall": "faccessat",
-      "kind": "missing syscall",
-      "host": "faccessat(bad dirfd): EBADF",
-      "coal": "faccessat(bad dirfd): ENOSYS"
-     },
-     {
-      "syscall": "utimensat",
-      "kind": "missing syscall",
-      "host": "utimensat(missing): ENOENT",
-      "coal": "utimensat(missing): ENOSYS"
-     },
-     {
-      "syscall": "utimensat",
-      "kind": "missing syscall",
-      "host": "utimensat(now): 0",
-      "coal": "utimensat(now): ENOSYS"
-     },
-     {
-      "syscall": "utimensat",
-      "kind": "missing syscall",
-      "host": "utimensat(bad nsec): EINVAL",
-      "coal": "utimensat(bad nsec): ENOSYS"
-     },
-     {
-      "syscall": "fsync",
-      "kind": "wrong semantics",
-      "host": "fsync(pipe): EINVAL",
-      "coal": "fsync(pipe): 0"
-     },
-     {
-      "syscall": "ioctl",
-      "kind": "wrong semantics",
-      "host": "ioctl(FIONREAD file): 0",
-      "coal": "ioctl(FIONREAD file): ENOTTY"
+      "host": "capget: 0",
+      "coal": "capget: ENOSYS"
      },
      {
       "syscall": "chroot",
@@ -220,40 +31,10 @@
       "coal": "chroot(missing): ENOSYS"
      },
      {
-      "syscall": "sethostname",
+      "syscall": "epoll_create1",
       "kind": "missing syscall",
-      "host": "sethostname(too long): EINVAL",
-      "coal": "sethostname(too long): ENOSYS"
-     },
-     {
-      "syscall": "fchdir",
-      "kind": "missing syscall",
-      "host": "fchdir(bad fd): EBADF",
-      "coal": "fchdir(bad fd): ENOSYS"
-     },
-     {
-      "syscall": "fchdir",
-      "kind": "missing syscall",
-      "host": "fchdir(file): ENOTDIR",
-      "coal": "fchdir(file): ENOSYS"
-     },
-     {
-      "syscall": "flock",
-      "kind": "missing syscall",
-      "host": "flock(bad fd): EBADF",
-      "coal": "flock(bad fd): ENOSYS"
-     },
-     {
-      "syscall": "flock",
-      "kind": "missing syscall",
-      "host": "flock(file): 0",
-      "coal": "flock(file): ENOSYS"
-     },
-     {
-      "syscall": "fcntl",
-      "kind": "wrong errno",
-      "host": "fcntl(F_GETLK bad ptr): EFAULT",
-      "coal": "fcntl(F_GETLK bad ptr): EINVAL"
+      "host": "epoll_create1: 0",
+      "coal": "epoll_create1: ENOSYS"
      },
      {
       "syscall": "eventfd2",
@@ -262,10 +43,16 @@
       "coal": "eventfd2: ENOSYS"
      },
      {
-      "syscall": "epoll_create1",
+      "syscall": "futex",
       "kind": "missing syscall",
-      "host": "epoll_create1: 0",
-      "coal": "epoll_create1: ENOSYS"
+      "host": "futex(WAKE nobody): 0",
+      "coal": "futex(WAKE nobody): ENOSYS"
+     },
+     {
+      "syscall": "getdents",
+      "kind": "missing syscall",
+      "host": "getdents(old): 1",
+      "coal": "getdents(old): ENOSYS"
      },
      {
       "syscall": "inotify_init1",
@@ -274,28 +61,10 @@
       "coal": "inotify_init1: ENOSYS"
      },
      {
-      "syscall": "timerfd_create",
-      "kind": "missing syscall",
-      "host": "timerfd_create: 0",
-      "coal": "timerfd_create: ENOSYS"
-     },
-     {
-      "syscall": "signalfd4",
-      "kind": "missing syscall",
-      "host": "signalfd4: 0",
-      "coal": "signalfd4: ENOSYS"
-     },
-     {
       "syscall": "memfd_create",
       "kind": "missing syscall",
       "host": "memfd_create: 0",
       "coal": "memfd_create: ENOSYS"
-     },
-     {
-      "syscall": "sched_getaffinity",
-      "kind": "missing syscall",
-      "host": "sched_getaffinity: 1",
-      "coal": "sched_getaffinity: ENOSYS"
      },
      {
       "syscall": "prctl",
@@ -310,16 +79,22 @@
       "coal": "prctl(PR_SET_NAME): ENOSYS"
      },
      {
-      "syscall": "futex",
-      "kind": "missing syscall",
-      "host": "futex(WAKE nobody): 0",
-      "coal": "futex(WAKE nobody): ENOSYS"
+      "syscall": "pread64",
+      "kind": "wrong semantics",
+      "host": "pread64(neg count): EFAULT",
+      "coal": "pread64(neg count): 8192"
      },
      {
-      "syscall": "set_robust_list",
-      "kind": "missing syscall",
-      "host": "set_robust_list: 0",
-      "coal": "set_robust_list: ENOSYS"
+      "syscall": "read",
+      "kind": "wrong semantics",
+      "host": "read(count huge): EFAULT",
+      "coal": "read(count huge): 0"
+     },
+     {
+      "syscall": "read",
+      "kind": "wrong semantics",
+      "host": "read(kernel ptr): EFAULT",
+      "coal": "read(kernel ptr): 0"
      },
      {
       "syscall": "rseq",
@@ -328,16 +103,28 @@
       "coal": "rseq(unregister bad): ENOSYS"
      },
      {
-      "syscall": "capget",
+      "syscall": "sched_getaffinity",
       "kind": "missing syscall",
-      "host": "capget: 0",
-      "coal": "capget: ENOSYS"
+      "host": "sched_getaffinity: 1",
+      "coal": "sched_getaffinity: ENOSYS"
      },
      {
-      "syscall": "pread64",
-      "kind": "wrong semantics",
-      "host": "pread64(neg count): EFAULT",
-      "coal": "pread64(neg count): 8192"
+      "syscall": "set_robust_list",
+      "kind": "missing syscall",
+      "host": "set_robust_list: 0",
+      "coal": "set_robust_list: ENOSYS"
+     },
+     {
+      "syscall": "sethostname",
+      "kind": "missing syscall",
+      "host": "sethostname(too long): EINVAL",
+      "coal": "sethostname(too long): ENOSYS"
+     },
+     {
+      "syscall": "signalfd4",
+      "kind": "missing syscall",
+      "host": "signalfd4: 0",
+      "coal": "signalfd4: ENOSYS"
      },
      {
       "syscall": "splice",
@@ -346,32 +133,18 @@
       "coal": "splice: ENOSYS"
      },
      {
-      "syscall": "sendfile",
+      "syscall": "timerfd_create",
       "kind": "missing syscall",
-      "host": "sendfile(bad fds): EBADF",
-      "coal": "sendfile(bad fds): ENOSYS"
+      "host": "timerfd_create: 0",
+      "coal": "timerfd_create: ENOSYS"
      },
      {
-      "syscall": "copy_file_range",
-      "kind": "missing syscall",
-      "host": "copy_file_range: EBADF",
-      "coal": "copy_file_range: ENOSYS"
-     },
-     {
-      "syscall": "statx",
-      "kind": "missing syscall",
-      "host": "statx(AT_FDCWD): 0",
-      "coal": "statx(AT_FDCWD): ENOSYS"
-     },
-     {
-      "syscall": "getdents",
-      "kind": "missing syscall",
-      "host": "getdents(old): 1",
-      "coal": "getdents(old): ENOSYS"
+      "syscall": "write",
+      "kind": "wrong semantics",
+      "host": "write(count huge): EFAULT",
+      "coal": "write(count huge): 16384"
      }
-    ],
-    "diverging": 43,
-    "total": 106
+    ]
    },
    "fd": {
     "host_lines": 50,
@@ -380,9 +153,7 @@
     "coal_lines": 50,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 50
+    "divergences": []
    },
    "files": {
     "host_lines": 92,
@@ -391,70 +162,7 @@
     "coal_lines": 92,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [
-     {
-      "syscall": "link",
-      "kind": "wrong semantics",
-      "host": "link(b,c): 0",
-      "coal": "link(b,c): EPERM"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(c nlink): 0 type=file nlink=2 size=2 uid=0 gid=0",
-      "coal": "stat(c nlink): ENOENT"
-     },
-     {
-      "syscall": "link",
-      "kind": "wrong errno",
-      "host": "link(exists): EEXIST",
-      "coal": "link(exists): EPERM"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(c after unlink b): 0 type=file nlink=1 size=2 uid=0 gid=0",
-      "coal": "stat(c after unlink b): ENOENT"
-     },
-     {
-      "syscall": "rename",
-      "kind": "wrong semantics",
-      "host": "rename(over): 0",
-      "coal": "rename(over): ENOENT"
-     },
-     {
-      "syscall": "rename",
-      "kind": "wrong semantics",
-      "host": "rename(c over d): 0",
-      "coal": "rename(c over d): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(d): 0 type=file nlink=1 size=2 uid=0 gid=0",
-      "coal": "stat(d): 0 type=file nlink=1 size=0 uid=0 gid=0"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(d chmod): 0 mode=0400",
-      "coal": "stat(d chmod): 0 mode=0555"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(d fchmod): 0 mode=0640",
-      "coal": "stat(d fchmod): 0 mode=0755"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(e umask): 0 mode=0600",
-      "coal": "stat(e umask): 0 mode=0755"
-     }
-    ],
-    "diverging": 10,
-    "total": 92
+    "divergences": []
    },
    "ids": {
     "host_lines": 52,
@@ -465,34 +173,16 @@
     "coal_signal": 0,
     "divergences": [
      {
+      "syscall": "getcpu",
+      "kind": "missing syscall",
+      "host": "getcpu: 0",
+      "coal": "getcpu: ENOSYS"
+     },
+     {
       "syscall": "getgroups",
       "kind": "wrong semantics",
       "host": "getgroups(0 size): 0",
       "coal": "getgroups(0 size): EPERM"
-     },
-     {
-      "syscall": "setgroups",
-      "kind": "missing syscall",
-      "host": "setgroups(0): 0",
-      "coal": "setgroups(0): ENOSYS"
-     },
-     {
-      "syscall": "sysname",
-      "kind": "wrong semantics",
-      "host": "sysname=Linux machine=x86_64 release non-empty=yes version non-empty=yes",
-      "coal": "sysname=Coal machine=x86_64 release non-empty=yes version non-empty=yes"
-     },
-     {
-      "syscall": "readlink",
-      "kind": "wrong semantics",
-      "host": "readlink(/proc/self/exe): 1",
-      "coal": "readlink(/proc/self/exe): ENOENT"
-     },
-     {
-      "syscall": "readlink",
-      "kind": "wrong semantics",
-      "host": "readlink(/proc/self/cwd): 1",
-      "coal": "readlink(/proc/self/cwd): ENOENT"
      },
      {
       "syscall": "open",
@@ -507,40 +197,10 @@
       "coal": "open(/proc/self/maps): ENOENT"
      },
      {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(/tmp): 0 type=dir mode=1777",
-      "coal": "stat(/tmp): 0 type=dir mode=0755"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(/etc/passwd type): 0 type=file mode=0644",
-      "coal": "stat(/etc/passwd type): 0 type=file mode=0755"
-     },
-     {
-      "syscall": "sched_getscheduler",
+      "syscall": "prctl",
       "kind": "missing syscall",
-      "host": "sched_getscheduler: 0",
-      "coal": "sched_getscheduler: ENOSYS"
-     },
-     {
-      "syscall": "sched_getparam",
-      "kind": "missing syscall",
-      "host": "sched_getparam: 0",
-      "coal": "sched_getparam: ENOSYS"
-     },
-     {
-      "syscall": "sched_get_priority_max",
-      "kind": "missing syscall",
-      "host": "sched_get_priority_max(OTHER): 0",
-      "coal": "sched_get_priority_max(OTHER): ENOSYS"
-     },
-     {
-      "syscall": "getcpu",
-      "kind": "missing syscall",
-      "host": "getcpu: 0",
-      "coal": "getcpu: ENOSYS"
+      "host": "prctl(PR_GET_NAME): 0",
+      "coal": "prctl(PR_GET_NAME): ENOSYS"
      },
      {
       "syscall": "prctl",
@@ -549,14 +209,54 @@
       "coal": "prctl(PR_SET_PDEATHSIG): ENOSYS"
      },
      {
-      "syscall": "prctl",
+      "syscall": "readlink",
+      "kind": "wrong semantics",
+      "host": "readlink(/proc/self/cwd): 1",
+      "coal": "readlink(/proc/self/cwd): ENOENT"
+     },
+     {
+      "syscall": "readlink",
+      "kind": "wrong semantics",
+      "host": "readlink(/proc/self/exe): 1",
+      "coal": "readlink(/proc/self/exe): ENOENT"
+     },
+     {
+      "syscall": "sched_get_priority_max",
       "kind": "missing syscall",
-      "host": "prctl(PR_GET_NAME): 0",
-      "coal": "prctl(PR_GET_NAME): ENOSYS"
+      "host": "sched_get_priority_max(OTHER): 0",
+      "coal": "sched_get_priority_max(OTHER): ENOSYS"
+     },
+     {
+      "syscall": "sched_getparam",
+      "kind": "missing syscall",
+      "host": "sched_getparam: 0",
+      "coal": "sched_getparam: ENOSYS"
+     },
+     {
+      "syscall": "sched_getscheduler",
+      "kind": "missing syscall",
+      "host": "sched_getscheduler: 0",
+      "coal": "sched_getscheduler: ENOSYS"
+     },
+     {
+      "syscall": "setgroups",
+      "kind": "missing syscall",
+      "host": "setgroups(0): 0",
+      "coal": "setgroups(0): ENOSYS"
+     },
+     {
+      "syscall": "stat",
+      "kind": "wrong semantics",
+      "host": "stat(/etc/passwd type): 0 type=file mode=0644",
+      "coal": "stat(/etc/passwd type): 0 type=file mode=0755"
+     },
+     {
+      "syscall": "sysname=Linux machine=x86_64 release non-empty=yes version non-empty=yes",
+      "kind": "wrong semantics",
+      "host": "sysname=Linux machine=x86_64 release non-empty=yes version non-empty=yes",
+      "coal": "sysname=Coal machine=x86_64 release non-empty=yes version non-empty=yes"
      }
-    ],
-    "diverging": 15,
-    "total": 52
+    ]
    },
    "isock": {
     "host_lines": 59,
@@ -567,70 +267,59 @@
     "coal_signal": 0,
     "divergences": [
      {
+      "syscall": "SO_ACCEPTCONN=1",
+      "kind": "wrong semantics",
+      "host": "SO_ACCEPTCONN=1",
+      "coal": "SO_ACCEPTCONN=0"
+     },
+     {
       "syscall": "getsockopt",
       "kind": "wrong semantics",
       "host": "getsockopt(SO_ACCEPTCONN on listener): 0",
       "coal": "getsockopt(SO_ACCEPTCONN on listener): ENOPROTOOPT"
      },
      {
-      "syscall": "SO_ACCEPTCONN",
-      "kind": "wrong semantics",
-      "host": "SO_ACCEPTCONN=1",
-      "coal": "SO_ACCEPTCONN=0"
+      "syscall": "socket",
+      "kind": "wrong errno",
+      "host": "socket(bad type): EINVAL",
+      "coal": "socket(bad type): ESOCKTNOSUPPORT"
      },
      {
       "syscall": "write",
       "kind": "wrong errno",
       "host": "write(unconnected): EPIPE",
       "coal": "write(unconnected): ENOTCONN"
-     },
-     {
-      "syscall": "socket",
-      "kind": "wrong errno",
-      "host": "socket(bad type): EINVAL",
-      "coal": "socket(bad type): ESOCKTNOSUPPORT"
      }
-    ],
-    "diverging": 4,
-    "total": 59
+    ]
    },
-   "mmap": {
-    "host_lines": 55,
+   "locks": {
+    "host_lines": 103,
     "host_exit": 0,
     "host_signal": null,
-    "coal_lines": 53,
+    "coal_lines": 103,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
+   },
+   "mmap": {
+    "host_lines": 56,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 56,
     "coal_exit": 0,
     "coal_signal": 0,
     "divergences": [
      {
-      "syscall": "mprotect",
+      "syscall": "madvise",
       "kind": "wrong semantics",
-      "host": "mprotect(len 0): 0",
-      "coal": "mprotect(len 0): EINVAL"
+      "host": "madvise(bad advice): EINVAL",
+      "coal": "madvise(bad advice): 0"
      },
      {
-      "syscall": "mmap",
-      "kind": "wrong semantics",
-      "host": "mmap(no PRIVATE/SHARED): EINVAL",
-      "coal": "mmap(no PRIVATE/SHARED): ADDR"
-     },
-     {
-      "syscall": "mmap",
+      "syscall": "mlock",
       "kind": "missing syscall",
-      "host": "mmap(file shared rw): ADDR",
-      "coal": "mmap(file shared rw): ENOSYS"
-     },
-     {
-      "syscall": "shared",
-      "kind": "wrong semantics",
-      "host": "shared write reaches the file: yes",
-      "coal": "mmap(file wronly fd): EBADF"
-     },
-     {
-      "syscall": "mmap",
-      "kind": "missing line",
-      "host": "mmap(file wronly fd): EACCES",
-      "coal": null
+      "host": "mlock: 0",
+      "coal": "mlock: ENOSYS"
      },
      {
       "syscall": "mmap",
@@ -639,16 +328,40 @@
       "coal": "mmap(FIXED_NOREPLACE existing): ADDR"
      },
      {
-      "syscall": "mremap",
+      "syscall": "mmap",
       "kind": "missing syscall",
-      "host": "mremap(grow, MAYMOVE): ADDR",
-      "coal": "mremap(grow, MAYMOVE): ENOSYS"
+      "host": "mmap(file shared rw): ADDR",
+      "coal": "mmap(file shared rw): ENOSYS"
+     },
+     {
+      "syscall": "mmap",
+      "kind": "missing line",
+      "host": "mmap(file wronly fd): EACCES",
+      "coal": "-"
+     },
+     {
+      "syscall": "mmap",
+      "kind": "wrong semantics",
+      "host": "mmap(no PRIVATE/SHARED): EINVAL",
+      "coal": "mmap(no PRIVATE/SHARED): ADDR"
+     },
+     {
+      "syscall": "mprotect",
+      "kind": "wrong semantics",
+      "host": "mprotect(len 0): 0",
+      "coal": "mprotect(len 0): EINVAL"
+     },
+     {
+      "syscall": "mremap kept contents",
+      "kind": "missing syscall",
+      "host": "mremap kept contents: yes",
+      "coal": "mremap(shrink): ENOSYS"
      },
      {
       "syscall": "mremap",
       "kind": "missing syscall",
-      "host": "mremap kept contents: yes",
-      "coal": "mremap(shrink): ENOSYS"
+      "host": "mremap(grow, MAYMOVE): ADDR",
+      "coal": "mremap(grow, MAYMOVE): ENOSYS"
      },
      {
       "syscall": "mremap",
@@ -660,13 +373,7 @@
       "syscall": "mremap",
       "kind": "missing line",
       "host": "mremap(unmapped): EFAULT",
-      "coal": null
-     },
-     {
-      "syscall": "madvise",
-      "kind": "wrong semantics",
-      "host": "madvise(bad advice): EINVAL",
-      "coal": "madvise(bad advice): 0"
+      "coal": "-"
      },
      {
       "syscall": "msync",
@@ -675,20 +382,18 @@
       "coal": "msync(anon): ENOSYS"
      },
      {
-      "syscall": "mlock",
-      "kind": "missing syscall",
-      "host": "mlock: 0",
-      "coal": "mlock: ENOSYS"
-     },
-     {
       "syscall": "munlock",
       "kind": "missing syscall",
       "host": "munlock: 0",
       "coal": "munlock: ENOSYS"
+     },
+     {
+      "syscall": "shared write reaches the file",
+      "kind": "wrong semantics",
+      "host": "shared write reaches the file: yes",
+      "coal": "mmap(file wronly fd): EBADF"
      }
-    ],
-    "diverging": 14,
-    "total": 55
+    ]
    },
    "path": {
     "host_lines": 91,
@@ -701,354 +406,19 @@
      {
       "syscall": "stat",
       "kind": "wrong semantics",
-      "host": "stat(..): 0 type=dir mode=1777",
-      "coal": "stat(..): 0 type=dir mode=0755"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(top/): ENOTDIR",
-      "coal": "stat(top/): 0 type=file nlink=1 size=0 uid=0 gid=0"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(top/.): ENOTDIR",
-      "coal": "stat(top/.): 0 type=file nlink=1 size=0 uid=0 gid=0"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(top/..): ENOTDIR",
-      "coal": "stat(top/..): 0 type=dir uid=0 gid=0"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/missing/..): ENOENT",
-      "coal": "stat(a/missing/..): 0 type=dir uid=0 gid=0"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(sp ace trailing slash): ENOTDIR",
-      "coal": "stat(sp ace trailing slash): 0 type=file nlink=1 size=0 uid=0 gid=0"
-     },
-     {
-      "syscall": "creat",
-      "kind": "wrong semantics",
-      "host": "creat(trailing slash): EISDIR",
-      "coal": "creat(trailing slash): 4"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong semantics",
-      "host": "open(trailing slash on file): ENOTDIR",
-      "coal": "open(trailing slash on file): 5"
-     },
-     {
-      "syscall": "unlink",
-      "kind": "wrong semantics",
-      "host": "unlink(top/): ENOTDIR",
-      "coal": "unlink(top/): 0"
-     },
-     {
-      "syscall": "rename",
-      "kind": "wrong errno",
-      "host": "rename(top/, top2): ENOTDIR",
-      "coal": "rename(top/, top2): ENOENT"
-     },
-     {
-      "syscall": "rename",
-      "kind": "wrong semantics",
-      "host": "rename(a/., x): EBUSY",
-      "coal": "rename(a/., x): 0"
-     },
-     {
-      "syscall": "rename",
-      "kind": "wrong semantics",
-      "host": "rename(file to itself): 0",
-      "coal": "rename(file to itself): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(ln/f via dir symlink): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(ln/f via dir symlink): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(ln2 chain): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(ln2 chain): ENOENT"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(ln2): 0 type=symlink nlink=1 size=4 uid=0 gid=0",
-      "coal": "lstat(ln2): ENOENT"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(ln/ follows trailing slash): 0 type=dir uid=0 gid=0",
-      "coal": "lstat(ln/ follows trailing slash): ENOENT"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(ln no slash): 0 type=symlink nlink=1 size=3 uid=0 gid=0",
-      "coal": "lstat(ln no slash): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
       "host": "stat(root/etc/passwd): 0 type=file mode=0644",
-      "coal": "stat(root/etc/passwd): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong errno",
-      "host": "stat(loop1): ELOOP",
-      "coal": "stat(loop1): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong errno",
-      "host": "stat(self): ELOOP",
-      "coal": "stat(self): ENOENT"
-     },
-     {
-      "syscall": "lstat",
-      "kind": "wrong semantics",
-      "host": "lstat(self): 0 type=symlink nlink=1 size=4 uid=0 gid=0",
-      "coal": "lstat(self): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong errno",
-      "host": "open(loop1): ELOOP",
-      "coal": "open(loop1): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong semantics",
-      "host": "open(self creat): ELOOP",
-      "coal": "open(self creat): 6"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong errno",
-      "host": "open(NOFOLLOW symlink): ELOOP",
-      "coal": "open(NOFOLLOW symlink): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong errno",
-      "host": "open(O_NOFOLLOW|O_PATH-free dir symlink): ENOTDIR",
-      "coal": "open(O_NOFOLLOW|O_PATH-free dir symlink): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong semantics",
-      "host": "open(O_DIRECTORY via symlink): 0",
-      "coal": "open(O_DIRECTORY via symlink): ENOENT"
-     },
-     {
-      "syscall": "chdir",
-      "kind": "wrong semantics",
-      "host": "chdir(ln): 0",
-      "coal": "chdir(ln): ENOENT"
-     },
-     {
-      "syscall": "getcwd",
-      "kind": "wrong semantics",
-      "host": "getcwd(after chdir via symlink): 17 /tmp/dt_path/a/b",
-      "coal": "getcwd(after chdir via symlink): 13 /tmp/dt_path"
-     },
-     {
-      "syscall": "getcwd",
-      "kind": "wrong semantics",
-      "host": "getcwd(.. resolves physical parent): 13 /tmp/dt_path",
-      "coal": "getcwd(.. resolves physical parent): 2 /"
-     },
-     {
-      "syscall": "symlink",
-      "kind": "wrong semantics",
-      "host": "symlink(255 name): 0",
-      "coal": "symlink(255 name): EPERM"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong errno",
-      "host": "stat(chain of 45): ELOOP",
-      "coal": "stat(chain of 45): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(chain of 6): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(chain of 6): ENOENT"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(chain of 5 from c40): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(chain of 5 from c40): ENOENT"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd, b/f): 0",
-      "coal": "openat(dirfd, b/f): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd, ../top): 0",
-      "coal": "openat(dirfd, ../top): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd, absolute path ignores dirfd): 0",
-      "coal": "openat(dirfd, absolute path ignores dirfd): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd, missing): ENOENT",
-      "coal": "openat(dirfd, missing): ENOSYS"
-     },
-     {
-      "syscall": "openat",
-      "kind": "missing syscall",
-      "host": "openat(dirfd, creat): 0",
-      "coal": "openat(dirfd, creat): ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/made): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(a/made): ENOENT"
-     },
-     {
-      "syscall": "mkdirat",
-      "kind": "missing syscall",
-      "host": "mkdirat(dirfd): 0",
-      "coal": "mkdirat(dirfd): ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/sub): 0 type=dir uid=0 gid=0",
-      "coal": "stat(a/sub): ENOENT"
-     },
-     {
-      "syscall": "newfstatat",
-      "kind": "missing syscall",
-      "host": "newfstatat(dirfd, made): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "newfstatat(dirfd, made): ENOSYS"
-     },
-     {
-      "syscall": "newfstatat",
-      "kind": "missing syscall",
-      "host": "newfstatat(dirfd, ln-like missing): ENOENT",
-      "coal": "newfstatat(dirfd, ln-like missing): ENOSYS"
-     },
-     {
-      "syscall": "unlinkat",
-      "kind": "missing syscall",
-      "host": "unlinkat(dirfd, made): 0",
-      "coal": "unlinkat(dirfd, made): ENOSYS"
-     },
-     {
-      "syscall": "unlinkat",
-      "kind": "missing syscall",
-      "host": "unlinkat(dirfd, sub, AT_REMOVEDIR): 0",
-      "coal": "unlinkat(dirfd, sub, AT_REMOVEDIR): ENOSYS"
-     },
-     {
-      "syscall": "unlinkat",
-      "kind": "missing syscall",
-      "host": "unlinkat(dirfd, b without flag): EISDIR",
-      "coal": "unlinkat(dirfd, b without flag): ENOSYS"
-     },
-     {
-      "syscall": "renameat",
-      "kind": "missing syscall",
-      "host": "renameat(dirfd, dirfd): 0",
-      "coal": "renameat(dirfd, dirfd): ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/r2): 0 type=file nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(a/r2): ENOENT"
-     },
-     {
-      "syscall": "symlinkat",
-      "kind": "missing syscall",
-      "host": "symlinkat: 0",
-      "coal": "symlinkat: ENOSYS"
-     },
-     {
-      "syscall": "readlinkat",
-      "kind": "missing syscall",
-      "host": "readlinkat: 2 r2",
-      "coal": "readlinkat: ENOSYS "
-     },
-     {
-      "syscall": "fchmodat",
-      "kind": "missing syscall",
-      "host": "fchmodat: 0",
-      "coal": "fchmodat: ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/r2 after fchmodat): 0 mode=0600",
-      "coal": "stat(a/r2 after fchmodat): ENOENT"
-     },
-     {
-      "syscall": "faccessat",
-      "kind": "missing syscall",
-      "host": "faccessat: 0",
-      "coal": "faccessat: ENOSYS"
-     },
-     {
-      "syscall": "linkat",
-      "kind": "missing syscall",
-      "host": "linkat: 0",
-      "coal": "linkat: ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(a/r3 nlink): 0 type=file nlink=2 size=0 uid=0 gid=0",
-      "coal": "stat(a/r3 nlink): ENOENT"
-     },
-     {
-      "syscall": "mknodat",
-      "kind": "missing syscall",
-      "host": "mknodat(fifo): 0",
-      "coal": "mknodat(fifo): ENOSYS"
-     },
-     {
-      "syscall": "fchownat",
-      "kind": "missing syscall",
-      "host": "fchownat: 0",
-      "coal": "fchownat: ENOSYS"
-     },
-     {
-      "syscall": "utimensat",
-      "kind": "missing syscall",
-      "host": "utimensat(dirfd): 0",
-      "coal": "utimensat(dirfd): ENOSYS"
+      "coal": "stat(root/etc/passwd): 0 type=file mode=0755"
      }
-    ],
-    "diverging": 58,
-    "total": 91
+    ]
+   },
+   "perm": {
+    "host_lines": 71,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 71,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
    },
    "pipes": {
     "host_lines": 42,
@@ -1069,64 +439,8 @@
       "kind": "wrong semantics",
       "host": "fcntl(GETFL w): 1",
       "coal": "fcntl(GETFL w): 32769"
-     },
-     {
-      "syscall": "mknod",
-      "kind": "missing syscall",
-      "host": "mknod(fifo): 0",
-      "coal": "mknod(fifo): ENOSYS"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(fifo): 0 type=fifo nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(fifo): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong semantics",
-      "host": "open(fifo rdonly nonblock): 3",
-      "coal": "open(fifo rdonly nonblock): ENOENT"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong semantics",
-      "host": "open(fifo wronly): 4",
-      "coal": "open(fifo wronly): ENOENT"
-     },
-     {
-      "syscall": "write",
-      "kind": "wrong semantics",
-      "host": "write(fifo): 5",
-      "coal": "write(fifo): EBADF"
-     },
-     {
-      "syscall": "read",
-      "kind": "wrong semantics",
-      "host": "read(fifo): 5 \"fifo!\"",
-      "coal": "read(fifo): EBADF"
-     },
-     {
-      "syscall": "close",
-      "kind": "wrong semantics",
-      "host": "close: 0",
-      "coal": "close: EBADF"
-     },
-     {
-      "syscall": "close",
-      "kind": "wrong semantics",
-      "host": "close: 0",
-      "coal": "close: EBADF"
-     },
-     {
-      "syscall": "open",
-      "kind": "wrong errno",
-      "host": "open(fifo wronly nonblock no reader): ENXIO",
-      "coal": "open(fifo wronly nonblock no reader): ENOENT"
      }
-    ],
-    "diverging": 11,
-    "total": 42
+    ]
    },
    "poll": {
     "host_lines": 29,
@@ -1141,46 +455,30 @@
       "kind": "missing syscall",
       "host": "ppoll(timeout 20ms): 0",
       "coal": "ppoll(timeout 20ms): ENOSYS"
-     },
-     {
-      "syscall": "poll",
-      "kind": "wrong semantics",
-      "host": "poll(peer closed): 1 [fd0:IH]",
-      "coal": "poll(peer closed): 1 [fd0:IHE]"
      }
-    ],
-    "diverging": 2,
-    "total": 29
+    ]
    },
    "proc": {
-    "host_lines": 27,
+    "host_lines": 28,
     "host_exit": 0,
     "host_signal": null,
-    "coal_lines": 27,
+    "coal_lines": 28,
     "coal_exit": 0,
     "coal_signal": 0,
     "divergences": [
-     {
-      "syscall": "wait4",
-      "kind": "wrong errno",
-      "host": "wait4(bad options): ECHILD",
-      "coal": "wait4(bad options): EINVAL"
-     },
-     {
-      "syscall": "execve",
-      "kind": "wrong errno",
-      "host": "execve(dir) errno: EACCES",
-      "coal": "execve(dir) errno: ENOENT"
-     },
      {
       "syscall": "execve",
       "kind": "wrong errno",
       "host": "execve(not executable) errno: EACCES",
       "coal": "execve(not executable) errno: ENOEXEC"
+     },
+     {
+      "syscall": "wait4",
+      "kind": "wrong errno",
+      "host": "wait4(bad options): ECHILD",
+      "coal": "wait4(bad options): EINVAL"
      }
-    ],
-    "diverging": 3,
-    "total": 27
+    ]
    },
    "random": {
     "host_lines": 26,
@@ -1189,9 +487,7 @@
     "coal_lines": 26,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 26
+    "divergences": []
    },
    "reg_chmod": {
     "host_lines": 15,
@@ -1200,9 +496,7 @@
     "coal_lines": 15,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 15
+    "divergences": []
    },
    "reg_cloexec": {
     "host_lines": 15,
@@ -1211,9 +505,7 @@
     "coal_lines": 15,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 15
+    "divergences": []
    },
    "reg_creds": {
     "host_lines": 6,
@@ -1222,9 +514,7 @@
     "coal_lines": 6,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 6
+    "divergences": []
    },
    "reg_fdflags": {
     "host_lines": 26,
@@ -1233,9 +523,7 @@
     "coal_lines": 26,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 26
+    "divergences": []
    },
    "reg_mmap_file": {
     "host_lines": 10,
@@ -1244,9 +532,7 @@
     "coal_lines": 10,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 10
+    "divergences": []
    },
    "reg_mmap_shared": {
     "host_lines": 4,
@@ -1255,9 +541,7 @@
     "coal_lines": 4,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 4
+    "divergences": []
    },
    "reg_procfs": {
     "host_lines": 7,
@@ -1266,20 +550,34 @@
     "coal_lines": 7,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 7
+    "divergences": []
    },
-   "reg_truncate": {
-    "host_lines": 25,
+   "reg_rlimit_cpu": {
+    "host_lines": 6,
     "host_exit": 0,
     "host_signal": null,
-    "coal_lines": 25,
+    "coal_lines": 6,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [],
-    "diverging": 0,
-    "total": 25
+    "divergences": []
+   },
+   "reg_sigreturn_regs": {
+    "host_lines": 3,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 3,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
+   },
+   "reg_truncate": {
+    "host_lines": 26,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 26,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
    },
    "rlimit": {
     "host_lines": 45,
@@ -1288,94 +586,7 @@
     "coal_lines": 45,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [
-     {
-      "syscall": "setrlimit",
-      "kind": "wrong semantics",
-      "host": "setrlimit(NOFILE 20): 0",
-      "coal": "setrlimit(NOFILE 20): EINVAL"
-     },
-     {
-      "syscall": "NOFILE",
-      "kind": "wrong semantics",
-      "host": "NOFILE now 20/20",
-      "coal": "NOFILE now INF/INF"
-     },
-     {
-      "syscall": "descriptors",
-      "kind": "wrong semantics",
-      "host": "descriptors opened beyond 0,1,2: 17",
-      "coal": "descriptors opened beyond 0,1,2: 29"
-     },
-     {
-      "syscall": "dup2",
-      "kind": "wrong semantics",
-      "host": "dup2(0, 25 beyond limit): EBADF",
-      "coal": "dup2(0, 25 beyond limit): 25"
-     },
-     {
-      "syscall": "fcntl",
-      "kind": "wrong errno",
-      "host": "fcntl(F_DUPFD, 30 beyond limit): EINVAL",
-      "coal": "fcntl(F_DUPFD, 30 beyond limit): EMFILE"
-     },
-     {
-      "syscall": "setrlimit",
-      "kind": "wrong errno",
-      "host": "setrlimit(NOFILE raise to 64 equal max? no, above max 20): EPERM",
-      "coal": "setrlimit(NOFILE raise to 64 equal max? no, above max 20): EINVAL"
-     },
-     {
-      "syscall": "setrlimit",
-      "kind": "wrong semantics",
-      "host": "setrlimit(lower both): 0",
-      "coal": "setrlimit(lower both): EINVAL"
-     },
-     {
-      "syscall": "prlimit64",
-      "kind": "wrong semantics",
-      "host": "prlimit64(self, FSIZE set+get): 0",
-      "coal": "prlimit64(self, FSIZE set+get): EINVAL"
-     },
-     {
-      "syscall": "FSIZE",
-      "kind": "wrong semantics",
-      "host": "FSIZE 1048576/1048576",
-      "coal": "FSIZE INF/INF"
-     },
-     {
-      "syscall": "write",
-      "kind": "wrong semantics",
-      "host": "write(crosses FSIZE): 5",
-      "coal": "write(crosses FSIZE): 10"
-     },
-     {
-      "syscall": "write",
-      "kind": "wrong semantics",
-      "host": "write(at FSIZE): EFBIG",
-      "coal": "write(at FSIZE): 1"
-     },
-     {
-      "syscall": "ftruncate",
-      "kind": "wrong semantics",
-      "host": "ftruncate(beyond FSIZE): EFBIG",
-      "coal": "ftruncate(beyond FSIZE): 0"
-     },
-     {
-      "syscall": "fstat",
-      "kind": "wrong semantics",
-      "host": "fstat(size capped): 0 type=file nlink=1 size=100 uid=0 gid=0",
-      "coal": "fstat(size capped): 0 type=file nlink=1 size=1000 uid=0 gid=0"
-     },
-     {
-      "syscall": "setrlimit",
-      "kind": "wrong errno",
-      "host": "setrlimit(FSIZE raise within max): EPERM",
-      "coal": "setrlimit(FSIZE raise within max): EINVAL"
-     }
-    ],
-    "diverging": 14,
-    "total": 45
+    "divergences": []
    },
    "signals": {
     "host_lines": 54,
@@ -1386,32 +597,30 @@
     "coal_signal": 0,
     "divergences": [
      {
+      "syscall": "pause interrupted with EINTR",
+      "kind": "wrong semantics",
+      "host": "pause interrupted with EINTR: 1",
+      "coal": "pause interrupted with EINTR: 0"
+     },
+     {
+      "syscall": "pending has USR1",
+      "kind": "wrong semantics",
+      "host": "pending has USR1: yes",
+      "coal": "pending has USR1: no"
+     },
+     {
       "syscall": "rt_sigpending",
       "kind": "missing syscall",
       "host": "rt_sigpending: 0",
       "coal": "rt_sigpending: ENOSYS"
      },
      {
-      "syscall": "pending",
-      "kind": "wrong semantics",
-      "host": "pending has USR1: yes",
-      "coal": "pending has USR1: no"
-     },
-     {
-      "syscall": "pause",
-      "kind": "wrong semantics",
-      "host": "pause interrupted with EINTR: 1",
-      "coal": "pause interrupted with EINTR: 0"
-     },
-     {
-      "syscall": "rt_sigsuspend",
+      "syscall": "rt_sigsuspend result bits",
       "kind": "wrong semantics",
       "host": "rt_sigsuspend result bits: 3",
       "coal": "rt_sigsuspend result bits: 0"
      }
-    ],
-    "diverging": 4,
-    "total": 54
+    ]
    },
    "time": {
     "host_lines": 39,
@@ -1422,22 +631,16 @@
     "coal_signal": 0,
     "divergences": [
      {
+      "syscall": "alarm",
+      "kind": "missing syscall",
+      "host": "alarm(0): 0",
+      "coal": "alarm(0): ENOSYS"
+     },
+     {
       "syscall": "clock_gettime",
       "kind": "wrong semantics",
       "host": "clock_gettime(BOOTTIME): 0",
       "coal": "clock_gettime(BOOTTIME): EINVAL"
-     },
-     {
-      "syscall": "clock_gettime",
-      "kind": "wrong semantics",
-      "host": "clock_gettime(PROCESS_CPUTIME): 0",
-      "coal": "clock_gettime(PROCESS_CPUTIME): EINVAL"
-     },
-     {
-      "syscall": "clock_gettime",
-      "kind": "wrong semantics",
-      "host": "clock_gettime(THREAD_CPUTIME): 0",
-      "coal": "clock_gettime(THREAD_CPUTIME): EINVAL"
      },
      {
       "syscall": "clock_gettime",
@@ -1448,38 +651,32 @@
      {
       "syscall": "clock_gettime",
       "kind": "wrong semantics",
+      "host": "clock_gettime(MONOTONIC_RAW): 0",
+      "coal": "clock_gettime(MONOTONIC_RAW): EINVAL"
+     },
+     {
+      "syscall": "clock_gettime",
+      "kind": "wrong semantics",
+      "host": "clock_gettime(PROCESS_CPUTIME): 0",
+      "coal": "clock_gettime(PROCESS_CPUTIME): EINVAL"
+     },
+     {
+      "syscall": "clock_gettime",
+      "kind": "wrong semantics",
       "host": "clock_gettime(REALTIME_COARSE): 0",
       "coal": "clock_gettime(REALTIME_COARSE): EINVAL"
      },
      {
       "syscall": "clock_gettime",
       "kind": "wrong semantics",
-      "host": "clock_gettime(MONOTONIC_RAW): 0",
-      "coal": "clock_gettime(MONOTONIC_RAW): EINVAL"
+      "host": "clock_gettime(THREAD_CPUTIME): 0",
+      "coal": "clock_gettime(THREAD_CPUTIME): EINVAL"
      },
      {
       "syscall": "clock_nanosleep",
       "kind": "wrong semantics",
       "host": "clock_nanosleep(CPUTIME self): 0",
       "coal": "clock_nanosleep(CPUTIME self): EINVAL"
-     },
-     {
-      "syscall": "getrusage",
-      "kind": "missing syscall",
-      "host": "getrusage(SELF): 0",
-      "coal": "getrusage(SELF): ENOSYS"
-     },
-     {
-      "syscall": "getrusage",
-      "kind": "missing syscall",
-      "host": "getrusage(CHILDREN): 0",
-      "coal": "getrusage(CHILDREN): ENOSYS"
-     },
-     {
-      "syscall": "getrusage",
-      "kind": "missing syscall",
-      "host": "getrusage(bad who): EINVAL",
-      "coal": "getrusage(bad who): ENOSYS"
      },
      {
       "syscall": "getitimer",
@@ -1494,757 +691,61 @@
       "coal": "getitimer(bad which): ENOSYS"
      },
      {
-      "syscall": "alarm",
+      "syscall": "getrusage",
       "kind": "missing syscall",
-      "host": "alarm(0): 0",
-      "coal": "alarm(0): ENOSYS"
+      "host": "getrusage(CHILDREN): 0",
+      "coal": "getrusage(CHILDREN): ENOSYS"
+     },
+     {
+      "syscall": "getrusage",
+      "kind": "missing syscall",
+      "host": "getrusage(SELF): 0",
+      "coal": "getrusage(SELF): ENOSYS"
+     },
+     {
+      "syscall": "getrusage",
+      "kind": "missing syscall",
+      "host": "getrusage(bad who): EINVAL",
+      "coal": "getrusage(bad who): ENOSYS"
      }
-    ],
-    "diverging": 13,
-    "total": 39
+    ]
    },
    "usock": {
     "host_lines": 63,
     "host_exit": 0,
     "host_signal": null,
-    "coal_lines": 62,
+    "coal_lines": 63,
     "coal_exit": 0,
     "coal_signal": 0,
-    "divergences": [
-     {
-      "syscall": "socketpair",
-      "kind": "wrong semantics",
-      "host": "socketpair(DGRAM): 0",
-      "coal": "socketpair(DGRAM): ESOCKTNOSUPPORT"
-     },
-     {
-      "syscall": "sendto",
-      "kind": "wrong semantics",
-      "host": "sendto(dgram 3 bytes): 3",
-      "coal": "sendto(dgram 3 bytes): EBADF"
-     },
-     {
-      "syscall": "sendto",
-      "kind": "wrong semantics",
-      "host": "sendto(dgram 2 bytes): 2",
-      "coal": "sendto(dgram 2 bytes): EBADF"
-     },
-     {
-      "syscall": "recvfrom",
-      "kind": "wrong semantics",
-      "host": "recvfrom(small buffer truncates): 2 \"ab\"",
-      "coal": "recvfrom(small buffer truncates): EBADF \"\""
-     },
-     {
-      "syscall": "recvfrom",
-      "kind": "wrong semantics",
-      "host": "recvfrom(next datagram): 2 \"de\"",
-      "coal": "recvfrom(next datagram): EBADF \"\""
-     },
-     {
-      "syscall": "recvfrom",
-      "kind": "wrong errno",
-      "host": "recvfrom(DONTWAIT empty): EAGAIN",
-      "coal": "recvfrom(DONTWAIT empty): EBADF"
-     },
-     {
-      "syscall": "socketpair",
-      "kind": "wrong errno",
-      "host": "socketpair(bad type): EINVAL",
-      "coal": "socketpair(bad type): ESOCKTNOSUPPORT"
-     },
-     {
-      "syscall": "socketpair",
-      "kind": "wrong semantics",
-      "host": "socketpair(SEQPACKET): 0",
-      "coal": "socketpair(SEQPACKET): ESOCKTNOSUPPORT"
-     },
-     {
-      "syscall": "socket",
-      "kind": "wrong errno",
-      "host": "socket(AF_UNIX bad protocol): EPROTONOSUPPORT",
-      "coal": "socket(AF_UNIX bad protocol): EAFNOSUPPORT"
-     },
-     {
-      "syscall": "socket",
-      "kind": "wrong semantics",
-      "host": "socket(STREAM): 3",
-      "coal": "socket(STREAM): EAFNOSUPPORT"
-     },
-     {
-      "syscall": "bind",
-      "kind": "wrong semantics",
-      "host": "bind: 0",
-      "coal": "bind: EBADF"
-     },
-     {
-      "syscall": "stat",
-      "kind": "wrong semantics",
-      "host": "stat(socket file): 0 type=sock nlink=1 size=0 uid=0 gid=0",
-      "coal": "stat(socket file): ENOENT"
-     },
-     {
-      "syscall": "bind",
-      "kind": "wrong errno",
-      "host": "bind(address in use): EADDRINUSE",
-      "coal": "bind(address in use): EBADF"
-     },
-     {
-      "syscall": "listen",
-      "kind": "wrong semantics",
-      "host": "listen: 0",
-      "coal": "listen: EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong semantics",
-      "host": "connect: 0",
-      "coal": "connect: EBADF"
-     },
-     {
-      "syscall": "accept",
-      "kind": "wrong semantics",
-      "host": "accept: 0",
-      "coal": "accept: EBADF"
-     },
-     {
-      "syscall": "write",
-      "kind": "wrong semantics",
-      "host": "write(client): 5",
-      "coal": "write(client): EBADF"
-     },
-     {
-      "syscall": "read",
-      "kind": "wrong semantics",
-      "host": "read(accepted): 5 \"hello\"",
-      "coal": "read(accepted): EBADF"
-     },
-     {
-      "syscall": "getsockname",
-      "kind": "wrong semantics",
-      "host": "getsockname(listener): 0 family=1 path=sock",
-      "coal": "getsockname(listener): EBADF family=0 path="
-     },
-     {
-      "syscall": "getpeername",
-      "kind": "wrong semantics",
-      "host": "getpeername(client): 0",
-      "coal": "getpeername(client): EBADF"
-     },
-     {
-      "syscall": "peer",
-      "kind": "wrong semantics",
-      "host": "peer path is sock: yes",
-      "coal": "peer path is sock: no"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(already connected): EISCONN",
-      "coal": "connect(already connected): EBADF"
-     },
-     {
-      "syscall": "getsockopt",
-      "kind": "wrong semantics",
-      "host": "getsockopt(SO_ERROR): 0",
-      "coal": "getsockopt(SO_ERROR): EBADF"
-     },
-     {
-      "syscall": "SO_ERROR",
-      "kind": "wrong semantics",
-      "host": "SO_ERROR value 0",
-      "coal": "SO_ERROR value -1"
-     },
-     {
-      "syscall": "getsockopt",
-      "kind": "wrong semantics",
-      "host": "getsockopt(SO_TYPE): 0",
-      "coal": "getsockopt(SO_TYPE): EBADF"
-     },
-     {
-      "syscall": "SO_TYPE",
-      "kind": "wrong semantics",
-      "host": "SO_TYPE is STREAM: yes",
-      "coal": "SO_TYPE is STREAM: no"
-     },
-     {
-      "syscall": "getsockopt",
-      "kind": "wrong errno",
-      "host": "getsockopt(bad level): EOPNOTSUPP",
-      "coal": "getsockopt(bad level): EBADF"
-     },
-     {
-      "syscall": "listen",
-      "kind": "wrong errno",
-      "host": "listen(on connected): EINVAL",
-      "coal": "listen(on connected): EBADF"
-     },
-     {
-      "syscall": "accept",
-      "kind": "wrong errno",
-      "host": "accept(none pending nonblock): EAGAIN",
-      "coal": "accept(none pending nonblock): EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(no such path): ENOENT",
-      "coal": "connect(no such path): EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(to regular file): ECONNREFUSED",
-      "coal": "connect(to regular file): EBADF"
-     },
-     {
-      "syscall": "bind",
-      "kind": "wrong errno",
-      "host": "bind(path is a file): EADDRINUSE",
-      "coal": "bind(path is a file): EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(bad addrlen): EINVAL",
-      "coal": "connect(bad addrlen): EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(bad family): EINVAL",
-      "coal": "connect(bad family): EBADF"
-     },
-     {
-      "syscall": "sendto",
-      "kind": "wrong errno",
-      "host": "sendto(unconnected stream): ENOTCONN",
-      "coal": "sendto(unconnected stream): EBADF"
-     },
-     {
-      "syscall": "close",
-      "kind": "wrong semantics",
-      "host": "close(listener): 0",
-      "coal": "close(listener): EBADF"
-     },
-     {
-      "syscall": "connect",
-      "kind": "wrong errno",
-      "host": "connect(after listener closed): ECONNREFUSED",
-      "coal": "connect(after listener closed): EBADF"
-     },
-     {
-      "syscall": "unlink",
-      "kind": "wrong semantics",
-      "host": "unlink(socket file): 0",
-      "coal": "unlink(socket file): ENOENT"
-     },
-     {
-      "syscall": "bind",
-      "kind": "wrong semantics",
-      "host": "bind(abstract dgram): 0",
-      "coal": "bind(abstract dgram): EBADF"
-     },
-     {
-      "syscall": "sendto",
-      "kind": "wrong semantics",
-      "host": "sendto(abstract): 5",
-      "coal": "sendto(abstract): EBADF"
-     },
-     {
-      "syscall": "recvfrom",
-      "kind": "wrong semantics",
-      "host": "recvfrom(abstract): 5 \"dgram\"",
-      "coal": "recvfrom(abstract): EBADF \"\""
-     },
-     {
-      "syscall": "sendmsg",
-      "kind": "wrong semantics",
-      "host": "sendmsg(SCM_RIGHTS): 1",
-      "coal": "sendmsg(SCM_RIGHTS): ENOTSOCK"
-     },
-     {
-      "syscall": "recvmsg",
-      "kind": "wrong semantics",
-      "host": "recvmsg(SCM_RIGHTS): 1",
-      "coal": "recvmsg(SCM_RIGHTS): ENOTSOCK"
-     },
-     {
-      "syscall": "received",
-      "kind": "wrong semantics",
-      "host": "received a descriptor: yes",
-      "coal": "received a descriptor: no"
-     },
-     {
-      "syscall": "read",
-      "kind": "missing line",
-      "host": "read(passed fd): 6 \"passed\"",
-      "coal": null
-     }
-    ],
-    "diverging": 45,
-    "total": 63
+    "divergences": []
+   },
+   "usock2": {
+    "host_lines": 65,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 65,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
+   },
+   "vfsat": {
+    "host_lines": 127,
+    "host_exit": 0,
+    "host_signal": null,
+    "coal_lines": 127,
+    "coal_exit": 0,
+    "coal_signal": 0,
+    "divergences": []
    }
   },
   "summary": {
    "by_kind": {
-    "wrong semantics": 134,
-    "wrong errno": 37,
-    "missing syscall": 77,
-    "missing line": 3
+    "missing syscall": 39,
+    "wrong semantics": 31,
+    "wrong errno": 4,
+    "missing line": 2
    },
    "by_syscall": {
-    "stat": {
-     "count": 32,
-     "kinds": {
-      "wrong semantics": 29,
-      "wrong errno": 3
-     },
-     "programs": [
-      "dirs",
-      "files",
-      "ids",
-      "path",
-      "pipes",
-      "usock"
-     ]
-    },
-    "write": {
-     "count": 6,
-     "kinds": {
-      "wrong semantics": 5,
-      "wrong errno": 1
-     },
-     "programs": [
-      "errno",
-      "isock",
-      "pipes",
-      "rlimit",
-      "usock"
-     ]
-    },
-    "open": {
-     "count": 12,
-     "kinds": {
-      "wrong errno": 5,
-      "wrong semantics": 7
-     },
-     "programs": [
-      "errno",
-      "ids",
-      "path",
-      "pipes"
-     ]
-    },
-    "read": {
-     "count": 5,
-     "kinds": {
-      "wrong semantics": 4,
-      "missing line": 1
-     },
-     "programs": [
-      "errno",
-      "pipes",
-      "usock"
-     ]
-    },
-    "fcntl": {
-     "count": 4,
-     "kinds": {
-      "wrong errno": 2,
-      "wrong semantics": 2
-     },
-     "programs": [
-      "errno",
-      "pipes",
-      "rlimit"
-     ]
-    },
-    "unlink": {
-     "count": 3,
-     "kinds": {
-      "wrong semantics": 3
-     },
-     "programs": [
-      "dirs",
-      "path",
-      "usock"
-     ]
-    },
-    "openat": {
-     "count": 9,
-     "kinds": {
-      "missing syscall": 9
-     },
-     "programs": [
-      "errno",
-      "path"
-     ]
-    },
-    "lstat": {
-     "count": 6,
-     "kinds": {
-      "wrong semantics": 6
-     },
-     "programs": [
-      "dirs",
-      "path"
-     ]
-    },
-    "rename": {
-     "count": 5,
-     "kinds": {
-      "wrong semantics": 4,
-      "wrong errno": 1
-     },
-     "programs": [
-      "files",
-      "path"
-     ]
-    },
-    "getsockopt": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 3,
-      "wrong errno": 1
-     },
-     "programs": [
-      "isock",
-      "usock"
-     ]
-    },
-    "newfstatat": {
-     "count": 4,
-     "kinds": {
-      "missing syscall": 3,
-      "wrong semantics": 1
-     },
-     "programs": [
-      "errno",
-      "path"
-     ]
-    },
-    "prctl": {
-     "count": 4,
-     "kinds": {
-      "missing syscall": 4
-     },
-     "programs": [
-      "errno",
-      "ids"
-     ]
-    },
-    "readlink": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 4
-     },
-     "programs": [
-      "dirs",
-      "ids"
-     ]
-    },
-    "symlink": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 3,
-      "wrong errno": 1
-     },
-     "programs": [
-      "dirs",
-      "path"
-     ]
-    },
-    "utimensat": {
-     "count": 4,
-     "kinds": {
-      "missing syscall": 4
-     },
-     "programs": [
-      "errno",
-      "path"
-     ]
-    },
-    "close": {
-     "count": 3,
-     "kinds": {
-      "wrong semantics": 3
-     },
-     "programs": [
-      "pipes",
-      "usock"
-     ]
-    },
-    "fchdir": {
-     "count": 3,
-     "kinds": {
-      "missing syscall": 3
-     },
-     "programs": [
-      "dirs",
-      "errno"
-     ]
-    },
-    "getcwd": {
-     "count": 3,
-     "kinds": {
-      "wrong semantics": 3
-     },
-     "programs": [
-      "dirs",
-      "path"
-     ]
-    },
-    "socket": {
-     "count": 3,
-     "kinds": {
-      "wrong errno": 2,
-      "wrong semantics": 1
-     },
-     "programs": [
-      "isock",
-      "usock"
-     ]
-    },
-    "faccessat": {
-     "count": 2,
-     "kinds": {
-      "missing syscall": 2
-     },
-     "programs": [
-      "errno",
-      "path"
-     ]
-    },
-    "connect": {
-     "count": 7,
-     "kinds": {
-      "wrong semantics": 1,
-      "wrong errno": 6
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "clock_gettime": {
-     "count": 6,
-     "kinds": {
-      "wrong semantics": 6
-     },
-     "programs": [
-      "time"
-     ]
-    },
-    "bind": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 2,
-      "wrong errno": 2
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "mmap": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 2,
-      "missing syscall": 1,
-      "missing line": 1
-     },
-     "programs": [
-      "mmap"
-     ]
-    },
-    "mremap": {
-     "count": 4,
-     "kinds": {
-      "missing syscall": 3,
-      "missing line": 1
-     },
-     "programs": [
-      "mmap"
-     ]
-    },
-    "recvfrom": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 3,
-      "wrong errno": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "sendto": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 3,
-      "wrong errno": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "setrlimit": {
-     "count": 4,
-     "kinds": {
-      "wrong semantics": 2,
-      "wrong errno": 2
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "getrusage": {
-     "count": 3,
-     "kinds": {
-      "missing syscall": 3
-     },
-     "programs": [
-      "time"
-     ]
-    },
-    "socketpair": {
-     "count": 3,
-     "kinds": {
-      "wrong semantics": 2,
-      "wrong errno": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "unlinkat": {
-     "count": 3,
-     "kinds": {
-      "missing syscall": 3
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "accept": {
-     "count": 2,
-     "kinds": {
-      "wrong semantics": 1,
-      "wrong errno": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "execve": {
-     "count": 2,
-     "kinds": {
-      "wrong errno": 2
-     },
-     "programs": [
-      "proc"
-     ]
-    },
-    "flock": {
-     "count": 2,
-     "kinds": {
-      "missing syscall": 2
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "getitimer": {
-     "count": 2,
-     "kinds": {
-      "missing syscall": 2
-     },
-     "programs": [
-      "time"
-     ]
-    },
-    "link": {
-     "count": 2,
-     "kinds": {
-      "wrong semantics": 1,
-      "wrong errno": 1
-     },
-     "programs": [
-      "files"
-     ]
-    },
-    "listen": {
-     "count": 2,
-     "kinds": {
-      "wrong semantics": 1,
-      "wrong errno": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "pread64": {
-     "count": 2,
-     "kinds": {
-      "wrong errno": 1,
-      "wrong semantics": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "FSIZE": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "NOFILE": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "SO_ACCEPTCONN": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "isock"
-     ]
-    },
-    "SO_ERROR": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "SO_TYPE": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "alarm": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "time"
-     ]
-    },
     "capget": {
      "count": 1,
      "kinds": {
@@ -2254,15 +755,6 @@
       "errno"
      ]
     },
-    "chdir": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
     "chroot": {
      "count": 1,
      "kinds": {
@@ -2270,51 +762,6 @@
      },
      "programs": [
       "errno"
-     ]
-    },
-    "clock_nanosleep": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "time"
-     ]
-    },
-    "copy_file_range": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "creat": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "descriptors": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "dup2": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
      ]
     },
     "epoll_create1": {
@@ -2335,51 +782,6 @@
       "errno"
      ]
     },
-    "fchmodat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "fchownat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "fstat": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "fsync": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "ftruncate": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
     "futex": {
      "count": 1,
      "kinds": {
@@ -2387,15 +789,6 @@
      },
      "programs": [
       "errno"
-     ]
-    },
-    "getcpu": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "ids"
      ]
     },
     "getdents": {
@@ -2407,42 +800,6 @@
       "errno"
      ]
     },
-    "getdents64": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "dirs"
-     ]
-    },
-    "getgroups": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "ids"
-     ]
-    },
-    "getpeername": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "getsockname": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
     "inotify_init1": {
      "count": 1,
      "kinds": {
@@ -2450,33 +807,6 @@
      },
      "programs": [
       "errno"
-     ]
-    },
-    "ioctl": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "linkat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "madvise": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "mmap"
      ]
     },
     "memfd_create": {
@@ -2488,31 +818,233 @@
       "errno"
      ]
     },
-    "mkdirat": {
+    "prctl": {
+     "count": 4,
+     "kinds": {
+      "missing syscall": 4
+     },
+     "programs": [
+      "errno",
+      "ids"
+     ]
+    },
+    "pread64": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "read": {
+     "count": 2,
+     "kinds": {
+      "wrong semantics": 2
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "rseq": {
      "count": 1,
      "kinds": {
       "missing syscall": 1
      },
      "programs": [
+      "errno"
+     ]
+    },
+    "sched_getaffinity": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "set_robust_list": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "sethostname": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "signalfd4": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "splice": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "timerfd_create": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "errno"
+     ]
+    },
+    "write": {
+     "count": 2,
+     "kinds": {
+      "wrong semantics": 1,
+      "wrong errno": 1
+     },
+     "programs": [
+      "errno",
+      "isock"
+     ]
+    },
+    "getcpu": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "getgroups": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "open": {
+     "count": 2,
+     "kinds": {
+      "wrong semantics": 2
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "readlink": {
+     "count": 2,
+     "kinds": {
+      "wrong semantics": 2
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "sched_get_priority_max": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "sched_getparam": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "sched_getscheduler": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "setgroups": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "ids"
+     ]
+    },
+    "stat": {
+     "count": 2,
+     "kinds": {
+      "wrong semantics": 2
+     },
+     "programs": [
+      "ids",
       "path"
      ]
     },
-    "mknod": {
+    "sysname=Linux machine=x86_64 release non-empty=yes version non-empty=yes": {
      "count": 1,
      "kinds": {
-      "missing syscall": 1
+      "wrong semantics": 1
      },
      "programs": [
-      "pipes"
+      "ids"
      ]
     },
-    "mknodat": {
+    "SO_ACCEPTCONN=1": {
      "count": 1,
      "kinds": {
-      "missing syscall": 1
+      "wrong semantics": 1
      },
      "programs": [
-      "path"
+      "isock"
+     ]
+    },
+    "getsockopt": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "isock"
+     ]
+    },
+    "socket": {
+     "count": 1,
+     "kinds": {
+      "wrong errno": 1
+     },
+     "programs": [
+      "isock"
+     ]
+    },
+    "madvise": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "mmap"
      ]
     },
     "mlock": {
@@ -2524,10 +1056,40 @@
       "mmap"
      ]
     },
+    "mmap": {
+     "count": 4,
+     "kinds": {
+      "wrong semantics": 2,
+      "missing syscall": 1,
+      "missing line": 1
+     },
+     "programs": [
+      "mmap"
+     ]
+    },
     "mprotect": {
      "count": 1,
      "kinds": {
       "wrong semantics": 1
+     },
+     "programs": [
+      "mmap"
+     ]
+    },
+    "mremap kept contents": {
+     "count": 1,
+     "kinds": {
+      "missing syscall": 1
+     },
+     "programs": [
+      "mmap"
+     ]
+    },
+    "mremap": {
+     "count": 3,
+     "kinds": {
+      "missing syscall": 2,
+      "missing line": 1
      },
      "programs": [
       "mmap"
@@ -2551,40 +1113,22 @@
       "mmap"
      ]
     },
-    "pause": {
+    "shared write reaches the file": {
      "count": 1,
      "kinds": {
       "wrong semantics": 1
      },
      "programs": [
-      "signals"
+      "mmap"
      ]
     },
-    "peer": {
-     "count": 1,
+    "fcntl": {
+     "count": 2,
      "kinds": {
-      "wrong semantics": 1
+      "wrong semantics": 2
      },
      "programs": [
-      "usock"
-     ]
-    },
-    "pending": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "signals"
-     ]
-    },
-    "poll": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "poll"
+      "pipes"
      ]
     },
     "ppoll": {
@@ -2596,67 +1140,40 @@
       "poll"
      ]
     },
-    "prlimit64": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "rlimit"
-     ]
-    },
-    "readlinkat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "received": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "recvmsg": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "usock"
-     ]
-    },
-    "renameat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "rmdir": {
+    "execve": {
      "count": 1,
      "kinds": {
       "wrong errno": 1
      },
      "programs": [
-      "dirs"
+      "proc"
      ]
     },
-    "rseq": {
+    "wait4": {
      "count": 1,
      "kinds": {
-      "missing syscall": 1
+      "wrong errno": 1
      },
      "programs": [
-      "errno"
+      "proc"
+     ]
+    },
+    "pause interrupted with EINTR": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "signals"
+     ]
+    },
+    "pending has USR1": {
+     "count": 1,
+     "kinds": {
+      "wrong semantics": 1
+     },
+     "programs": [
+      "signals"
      ]
     },
     "rt_sigpending": {
@@ -2668,7 +1185,7 @@
       "signals"
      ]
     },
-    "rt_sigsuspend": {
+    "rt_sigsuspend result bits": {
      "count": 1,
      "kinds": {
       "wrong semantics": 1
@@ -2677,174 +1194,52 @@
       "signals"
      ]
     },
-    "sched_get_priority_max": {
+    "alarm": {
      "count": 1,
      "kinds": {
       "missing syscall": 1
      },
      "programs": [
-      "ids"
+      "time"
      ]
     },
-    "sched_getaffinity": {
-     "count": 1,
+    "clock_gettime": {
+     "count": 6,
      "kinds": {
-      "missing syscall": 1
+      "wrong semantics": 6
      },
      "programs": [
-      "errno"
+      "time"
      ]
     },
-    "sched_getparam": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "ids"
-     ]
-    },
-    "sched_getscheduler": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "ids"
-     ]
-    },
-    "sendfile": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "sendmsg": {
+    "clock_nanosleep": {
      "count": 1,
      "kinds": {
       "wrong semantics": 1
      },
      "programs": [
-      "usock"
+      "time"
      ]
     },
-    "set_robust_list": {
-     "count": 1,
+    "getitimer": {
+     "count": 2,
      "kinds": {
-      "missing syscall": 1
+      "missing syscall": 2
      },
      "programs": [
-      "errno"
+      "time"
      ]
     },
-    "setgroups": {
-     "count": 1,
+    "getrusage": {
+     "count": 3,
      "kinds": {
-      "missing syscall": 1
+      "missing syscall": 3
      },
      "programs": [
-      "ids"
-     ]
-    },
-    "sethostname": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "shared": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "mmap"
-     ]
-    },
-    "signalfd4": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "splice": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "statx": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "symlinkat": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "path"
-     ]
-    },
-    "sysname": {
-     "count": 1,
-     "kinds": {
-      "wrong semantics": 1
-     },
-     "programs": [
-      "ids"
-     ]
-    },
-    "timerfd_create": {
-     "count": 1,
-     "kinds": {
-      "missing syscall": 1
-     },
-     "programs": [
-      "errno"
-     ]
-    },
-    "wait4": {
-     "count": 1,
-     "kinds": {
-      "wrong errno": 1
-     },
-     "programs": [
-      "proc"
+      "time"
      ]
     }
-   },
-   "programs_clean": [
-    "fd",
-    "random",
-    "reg_chmod",
-    "reg_cloexec",
-    "reg_creds",
-    "reg_fdflags",
-    "reg_mmap_file",
-    "reg_mmap_shared",
-    "reg_procfs",
-    "reg_truncate"
-   ],
-   "lines_total": 991,
-   "lines_diverging": 251
+   }
   }
  },
  "ltp": {
@@ -4972,8 +3367,8 @@
    "totals": {
     "tests": 645,
     "host_pass": 567,
-    "coal_pass_of_host_pass": 180,
-    "coal_pass": 180
+    "coal_pass_of_host_pass": 292,
+    "coal_pass": 292
    },
    "by_syscall": {
     "accept": {
@@ -5006,16 +3401,16 @@
     },
     "access": {
      "tests": 4,
-     "pass": 1,
-     "fail": 0,
-     "brok": 3,
+     "pass": 2,
+     "fail": 1,
+     "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 8,
-     "tfail": 0,
-     "tbrok": 3,
+     "tpass": 219,
+     "tfail": 4,
+     "tbrok": 1,
      "tconf": 0
     },
     "alarm": {
@@ -5048,17 +3443,17 @@
     },
     "bind": {
      "tests": 6,
-     "pass": 0,
+     "pass": 2,
      "fail": 1,
-     "brok": 2,
-     "conf": 3,
+     "brok": 3,
+     "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 9,
      "tfail": 1,
-     "tbrok": 2,
-     "tconf": 3
+     "tbrok": 3,
+     "tconf": 0
     },
     "brk": {
      "tests": 2,
@@ -5090,31 +3485,31 @@
     },
     "chmod": {
      "tests": 7,
-     "pass": 0,
+     "pass": 3,
      "fail": 0,
-     "brok": 6,
+     "brok": 3,
      "conf": 1,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 39,
      "tfail": 0,
-     "tbrok": 6,
+     "tbrok": 3,
      "tconf": 1
     },
     "chown": {
      "tests": 10,
-     "pass": 1,
+     "pass": 4,
      "fail": 0,
-     "brok": 8,
-     "conf": 1,
+     "brok": 2,
+     "conf": 4,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 1,
+     "tpass": 10,
      "tfail": 0,
-     "tbrok": 8,
-     "tconf": 1
+     "tbrok": 2,
+     "tconf": 4
     },
     "clock_getres": {
      "tests": 1,
@@ -5174,58 +3569,58 @@
     },
     "connect": {
      "tests": 3,
-     "pass": 1,
+     "pass": 2,
      "fail": 0,
      "brok": 1,
-     "conf": 1,
-     "crash": 0,
-     "timeout": 0,
-     "none": 0,
-     "tpass": 7,
-     "tfail": 0,
-     "tbrok": 1,
-     "tconf": 1
-    },
-    "creat": {
-     "tests": 9,
-     "pass": 2,
-     "fail": 1,
-     "brok": 6,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 7,
-     "tfail": 2,
-     "tbrok": 6,
+     "tpass": 9,
+     "tfail": 0,
+     "tbrok": 1,
+     "tconf": 0
+    },
+    "creat": {
+     "tests": 9,
+     "pass": 5,
+     "fail": 0,
+     "brok": 4,
+     "conf": 0,
+     "crash": 0,
+     "timeout": 0,
+     "none": 0,
+     "tpass": 19,
+     "tfail": 0,
+     "tbrok": 4,
      "tconf": 0
     },
     "dup": {
      "tests": 7,
-     "pass": 4,
+     "pass": 7,
      "fail": 0,
-     "brok": 2,
-     "conf": 0,
-     "crash": 0,
-     "timeout": 1,
-     "none": 0,
-     "tpass": 9,
-     "tfail": 0,
-     "tbrok": 2,
-     "tconf": 0
-    },
-    "dup2": {
-     "tests": 7,
-     "pass": 5,
-     "fail": 0,
-     "brok": 2,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 17,
+     "tpass": 12,
      "tfail": 0,
-     "tbrok": 2,
+     "tbrok": 0,
+     "tconf": 0
+    },
+    "dup2": {
+     "tests": 7,
+     "pass": 7,
+     "fail": 0,
+     "brok": 0,
+     "conf": 0,
+     "crash": 0,
+     "timeout": 0,
+     "none": 0,
+     "tpass": 22,
+     "tfail": 0,
+     "tbrok": 0,
      "tconf": 0
     },
     "dup3": {
@@ -5244,16 +3639,16 @@
     },
     "exit": {
      "tests": 2,
-     "pass": 1,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
      "tpass": 2,
      "tfail": 0,
-     "tbrok": 1,
+     "tbrok": 0,
      "tconf": 0
     },
     "exit_group": {
@@ -5272,86 +3667,86 @@
     },
     "fchdir": {
      "tests": 3,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 3,
+     "tpass": 3,
+     "tfail": 0,
      "tbrok": 0,
      "tconf": 0
     },
     "fchmod": {
      "tests": 6,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 3,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 15,
+     "tpass": 10,
+     "tfail": 0,
      "tbrok": 3,
      "tconf": 0
     },
     "fcntl": {
      "tests": 76,
-     "pass": 9,
-     "fail": 36,
-     "brok": 23,
-     "conf": 6,
+     "pass": 26,
+     "fail": 16,
+     "brok": 14,
+     "conf": 16,
      "crash": 0,
      "timeout": 0,
-     "none": 2,
-     "tpass": 38,
-     "tfail": 998,
-     "tbrok": 29,
-     "tconf": 6
+     "none": 4,
+     "tpass": 76,
+     "tfail": 74,
+     "tbrok": 20,
+     "tconf": 24
     },
     "fdatasync": {
      "tests": 3,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 2,
-     "tfail": 1,
+     "tpass": 3,
+     "tfail": 0,
      "tbrok": 1,
      "tconf": 0
     },
     "fork": {
      "tests": 11,
-     "pass": 6,
+     "pass": 7,
      "fail": 0,
-     "brok": 3,
+     "brok": 2,
      "conf": 2,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 9,
+     "tpass": 10,
      "tfail": 0,
-     "tbrok": 3,
+     "tbrok": 2,
      "tconf": 2
     },
     "fstat": {
      "tests": 4,
-     "pass": 2,
+     "pass": 4,
      "fail": 0,
-     "brok": 2,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 4,
+     "tpass": 16,
      "tfail": 0,
-     "tbrok": 2,
+     "tbrok": 0,
      "tconf": 0
     },
     "fstatfs": {
@@ -5370,16 +3765,16 @@
     },
     "fsync": {
      "tests": 4,
-     "pass": 1,
+     "pass": 2,
      "fail": 0,
-     "brok": 3,
+     "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 1,
+     "tpass": 6,
      "tfail": 0,
-     "tbrok": 3,
+     "tbrok": 2,
      "tconf": 0
     },
     "ftruncate": {
@@ -5412,16 +3807,16 @@
     },
     "getcwd": {
      "tests": 4,
-     "pass": 2,
+     "pass": 3,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 1,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 8,
+     "tpass": 9,
      "tfail": 0,
-     "tbrok": 1,
+     "tbrok": 0,
      "tconf": 1
     },
     "getdents": {
@@ -5503,8 +3898,8 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 3,
-     "tfail": 4,
+     "tpass": 6,
+     "tfail": 1,
      "tbrok": 0,
      "tconf": 0
     },
@@ -5580,16 +3975,16 @@
     },
     "getrandom": {
      "tests": 5,
-     "pass": 4,
+     "pass": 5,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 20,
+     "tpass": 21,
      "tfail": 0,
-     "tbrok": 1,
+     "tbrok": 0,
      "tconf": 1
     },
     "getrlimit": {
@@ -5652,15 +4047,15 @@
      "tests": 2,
      "pass": 0,
      "fail": 1,
-     "brok": 0,
-     "conf": 1,
+     "brok": 1,
+     "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 5,
+     "tpass": 6,
      "tfail": 4,
-     "tbrok": 0,
-     "tconf": 1
+     "tbrok": 1,
+     "tconf": 0
     },
     "gettid": {
      "tests": 2,
@@ -5720,16 +4115,16 @@
     },
     "link": {
      "tests": 4,
-     "pass": 0,
+     "pass": 3,
      "fail": 0,
-     "brok": 4,
+     "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 17,
      "tfail": 0,
-     "tbrok": 4,
+     "tbrok": 1,
      "tconf": 0
     },
     "listen": {
@@ -5748,30 +4143,30 @@
     },
     "lseek": {
      "tests": 4,
-     "pass": 2,
+     "pass": 3,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 1,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 6,
+     "tpass": 21,
      "tfail": 0,
-     "tbrok": 1,
+     "tbrok": 0,
      "tconf": 1
     },
     "lstat": {
      "tests": 6,
-     "pass": 0,
+     "pass": 4,
      "fail": 0,
-     "brok": 6,
+     "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 14,
      "tfail": 0,
-     "tbrok": 6,
+     "tbrok": 2,
      "tconf": 0
     },
     "madvise": {
@@ -5790,44 +4185,44 @@
     },
     "mkdir": {
      "tests": 5,
-     "pass": 0,
-     "fail": 1,
-     "brok": 4,
+     "pass": 3,
+     "fail": 0,
+     "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 1,
-     "tbrok": 4,
+     "tpass": 3,
+     "tfail": 0,
+     "tbrok": 2,
      "tconf": 0
     },
     "mkdirat": {
      "tests": 2,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 5,
+     "tpass": 5,
+     "tfail": 0,
      "tbrok": 1,
      "tconf": 0
     },
     "mknod": {
      "tests": 9,
-     "pass": 0,
-     "fail": 1,
-     "brok": 8,
+     "pass": 8,
+     "fail": 0,
+     "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 2,
-     "tbrok": 8,
+     "tpass": 23,
+     "tfail": 0,
+     "tbrok": 1,
      "tconf": 0
     },
     "mlock": {
@@ -5937,8 +4332,8 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 5,
-     "tfail": 7,
+     "tpass": 4,
+     "tfail": 8,
      "tbrok": 0,
      "tconf": 0
     },
@@ -5958,29 +4353,29 @@
     },
     "open": {
      "tests": 16,
-     "pass": 2,
-     "fail": 3,
-     "brok": 9,
-     "conf": 1,
-     "crash": 0,
-     "timeout": 0,
-     "none": 1,
-     "tpass": 11,
-     "tfail": 14,
-     "tbrok": 9,
-     "tconf": 1
-    },
-    "openat": {
-     "tests": 5,
-     "pass": 0,
-     "fail": 1,
+     "pass": 10,
+     "fail": 2,
      "brok": 2,
      "conf": 1,
      "crash": 0,
      "timeout": 0,
      "none": 1,
-     "tpass": 1,
-     "tfail": 4,
+     "tpass": 66,
+     "tfail": 7,
+     "tbrok": 2,
+     "tconf": 1
+    },
+    "openat": {
+     "tests": 5,
+     "pass": 1,
+     "fail": 0,
+     "brok": 2,
+     "conf": 1,
+     "crash": 0,
+     "timeout": 0,
+     "none": 1,
+     "tpass": 5,
+     "tfail": 0,
      "tbrok": 2,
      "tconf": 2
     },
@@ -6000,16 +4395,16 @@
     },
     "pipe": {
      "tests": 15,
-     "pass": 9,
+     "pass": 10,
      "fail": 0,
-     "brok": 6,
+     "brok": 5,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 80,
+     "tpass": 81,
      "tfail": 0,
-     "tbrok": 6,
+     "tbrok": 5,
      "tconf": 0
     },
     "pipe2": {
@@ -6035,8 +4430,8 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 13,
-     "tfail": 6,
+     "tpass": 12,
+     "tfail": 7,
      "tbrok": 0,
      "tconf": 0
     },
@@ -6070,29 +4465,29 @@
     },
     "pread": {
      "tests": 4,
-     "pass": 2,
-     "fail": 2,
+     "pass": 4,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 6,
-     "tfail": 2,
+     "tpass": 8,
+     "tfail": 0,
      "tbrok": 0,
      "tconf": 0
     },
     "preadv": {
      "tests": 6,
-     "pass": 0,
-     "fail": 4,
+     "pass": 2,
+     "fail": 2,
      "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 22,
+     "tpass": 14,
+     "tfail": 8,
      "tbrok": 2,
      "tconf": 0
     },
@@ -6105,8 +4500,8 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 10,
-     "tfail": 12,
+     "tpass": 8,
+     "tfail": 15,
      "tbrok": 0,
      "tconf": 0
     },
@@ -6126,44 +4521,44 @@
     },
     "pwritev": {
      "tests": 6,
-     "pass": 0,
-     "fail": 4,
+     "pass": 2,
+     "fail": 2,
      "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 20,
+     "tpass": 18,
+     "tfail": 2,
      "tbrok": 2,
      "tconf": 0
     },
     "read": {
      "tests": 4,
-     "pass": 3,
+     "pass": 4,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 7,
+     "tpass": 6,
      "tfail": 0,
-     "tbrok": 1,
-     "tconf": 0
+     "tbrok": 0,
+     "tconf": 2
     },
     "readlink": {
      "tests": 2,
-     "pass": 0,
-     "fail": 0,
-     "brok": 2,
+     "pass": 1,
+     "fail": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 0,
-     "tbrok": 2,
+     "tpass": 9,
+     "tfail": 1,
+     "tbrok": 0,
      "tconf": 0
     },
     "readv": {
@@ -6211,42 +4606,42 @@
     "recvmsg": {
      "tests": 3,
      "pass": 0,
-     "fail": 0,
+     "fail": 1,
      "brok": 0,
-     "conf": 3,
+     "conf": 2,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 0,
+     "tpass": 7,
+     "tfail": 3,
      "tbrok": 0,
-     "tconf": 3
+     "tconf": 2
     },
     "rename": {
      "tests": 14,
-     "pass": 1,
+     "pass": 2,
      "fail": 0,
-     "brok": 13,
+     "brok": 12,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 1,
+     "tpass": 2,
      "tfail": 0,
-     "tbrok": 14,
+     "tbrok": 13,
      "tconf": 0
     },
     "rmdir": {
      "tests": 3,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 1,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 1,
-     "tfail": 2,
+     "tpass": 3,
+     "tfail": 0,
      "tbrok": 1,
      "tconf": 0
     },
@@ -6308,17 +4703,17 @@
     },
     "select": {
      "tests": 4,
-     "pass": 2,
+     "pass": 3,
      "fail": 1,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 31,
+     "tpass": 55,
      "tfail": 20,
-     "tbrok": 1,
-     "tconf": 20
+     "tbrok": 0,
+     "tconf": 22
     },
     "send": {
      "tests": 2,
@@ -6420,15 +4815,15 @@
     },
     "setrlimit": {
      "tests": 6,
-     "pass": 2,
-     "fail": 2,
+     "pass": 4,
+     "fail": 0,
      "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 6,
-     "tfail": 4,
+     "tpass": 10,
+     "tfail": 0,
      "tbrok": 3,
      "tconf": 0
     },
@@ -6462,17 +4857,17 @@
     },
     "setuid": {
      "tests": 6,
-     "pass": 2,
+     "pass": 3,
      "fail": 0,
-     "brok": 2,
-     "conf": 2,
+     "brok": 0,
+     "conf": 3,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 2,
+     "tpass": 4,
      "tfail": 0,
-     "tbrok": 2,
-     "tconf": 2
+     "tbrok": 0,
+     "tconf": 3
     },
     "shutdown": {
      "tests": 2,
@@ -6581,8 +4976,8 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 11,
-     "tfail": 2,
+     "tpass": 12,
+     "tfail": 1,
      "tbrok": 0,
      "tconf": 0
     },
@@ -6595,51 +4990,51 @@
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 7,
-     "tfail": 7,
+     "tpass": 8,
+     "tfail": 6,
      "tbrok": 0,
      "tconf": 0
     },
     "stat": {
      "tests": 8,
-     "pass": 2,
-     "fail": 2,
-     "brok": 4,
-     "conf": 0,
-     "crash": 0,
-     "timeout": 0,
-     "none": 0,
-     "tpass": 20,
-     "tfail": 8,
-     "tbrok": 4,
-     "tconf": 0
-    },
-    "statfs": {
-     "tests": 6,
-     "pass": 0,
-     "fail": 2,
-     "brok": 4,
-     "conf": 0,
-     "crash": 0,
-     "timeout": 0,
-     "none": 0,
-     "tpass": 0,
-     "tfail": 2,
-     "tbrok": 4,
-     "tconf": 0
-    },
-    "symlink": {
-     "tests": 3,
-     "pass": 0,
-     "fail": 1,
+     "pass": 6,
+     "fail": 0,
      "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 2,
-     "tbrok": 3,
+     "tpass": 40,
+     "tfail": 0,
+     "tbrok": 2,
+     "tconf": 0
+    },
+    "statfs": {
+     "tests": 6,
+     "pass": 4,
+     "fail": 0,
+     "brok": 2,
+     "conf": 0,
+     "crash": 0,
+     "timeout": 0,
+     "none": 0,
+     "tpass": 14,
+     "tfail": 0,
+     "tbrok": 2,
+     "tconf": 0
+    },
+    "symlink": {
+     "tests": 3,
+     "pass": 2,
+     "fail": 0,
+     "brok": 1,
+     "conf": 0,
+     "crash": 0,
+     "timeout": 0,
+     "none": 0,
+     "tpass": 3,
+     "tfail": 0,
+     "tbrok": 2,
      "tconf": 0
     },
     "sysinfo": {
@@ -6714,29 +5109,29 @@
     },
     "truncate": {
      "tests": 4,
-     "pass": 2,
+     "pass": 4,
      "fail": 0,
-     "brok": 2,
-     "conf": 0,
-     "crash": 0,
-     "timeout": 0,
-     "none": 0,
-     "tpass": 4,
-     "tfail": 0,
-     "tbrok": 2,
-     "tconf": 0
-    },
-    "umask": {
-     "tests": 1,
-     "pass": 0,
-     "fail": 1,
      "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 511,
+     "tpass": 20,
+     "tfail": 0,
+     "tbrok": 0,
+     "tconf": 0
+    },
+    "umask": {
+     "tests": 1,
+     "pass": 1,
+     "fail": 0,
+     "brok": 0,
+     "conf": 0,
+     "crash": 0,
+     "timeout": 0,
+     "none": 0,
+     "tpass": 1,
+     "tfail": 0,
      "tbrok": 0,
      "tconf": 0
     },
@@ -6756,44 +5151,44 @@
     },
     "unlink": {
      "tests": 5,
-     "pass": 0,
+     "pass": 3,
      "fail": 0,
-     "brok": 5,
+     "brok": 2,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 12,
      "tfail": 0,
-     "tbrok": 5,
+     "tbrok": 2,
      "tconf": 0
     },
     "unlinkat": {
      "tests": 1,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
-     "tfail": 7,
+     "tpass": 7,
+     "tfail": 0,
      "tbrok": 0,
      "tconf": 0
     },
     "utime": {
      "tests": 7,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 7,
+     "brok": 6,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 0,
+     "tpass": 5,
      "tfail": 0,
-     "tbrok": 7,
+     "tbrok": 6,
      "tconf": 0
     },
     "utimes": {
@@ -6868,16 +5263,16 @@
     },
     "write": {
      "tests": 6,
-     "pass": 5,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "crash": 0,
      "timeout": 0,
      "none": 0,
-     "tpass": 9,
+     "tpass": 10,
      "tfail": 0,
-     "tbrok": 1,
+     "tbrok": 0,
      "tconf": 0
     },
     "writev": {
@@ -6898,12 +5293,22 @@
    "top_blockers": [
     {
      "reason": "TBROK: Failed to acquire device",
-     "tests": 53,
+     "tests": 40,
      "examples": [
-      "access/access04",
       "chdir/chdir01",
-      "chmod/chmod06",
-      "chown/chown04"
+      "creat/creat09",
+      "fdatasync/fdatasync03",
+      "fstatfs/fstatfs01"
+     ]
+    },
+    {
+     "reason": "TBROK: tst_checkpoint_wait(N, N) failed: ENOSYS (N)",
+     "tests": 18,
+     "examples": [
+      "fcntl/fcntl15",
+      "fcntl/fcntl15_64",
+      "fork/fork04",
+      "getsockopt/getsockopt02"
      ]
     },
     {
@@ -6917,73 +5322,23 @@
      ]
     },
     {
-     "reason": "TBROK: tst_checkpoint_wait(N, N) failed: ENOSYS (N)",
-     "tests": 15,
+     "reason": "TBROK: mount((null), mntpoint, tmpfs, N, N) failed: EBUSY (N)",
+     "tests": 11,
      "examples": [
-      "fork/fork04",
-      "pause/pause01",
-      "pause/pause02",
-      "pipe/pipe02"
-     ]
-    },
-    {
-     "reason": "TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (N)",
-     "tests": 6,
-     "examples": [
-      "chmod/chmod01",
-      "chmod/chmod03",
-      "chown/chown05",
-      "symlink/symlink04"
-     ]
-    },
-    {
-     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: fcntl(tfile_N, F_SETLEASE, F_WRLCK) Failed, errno=N : Invalid argument",
-     "tests": 6,
-     "examples": [
-      "fcntl/fcntl24",
-      "fcntl/fcntl24_64",
-      "fcntl/fcntl25",
-      "fcntl/fcntl25_64"
-     ]
-    },
-    {
-     "reason": "TBROK: malloc(N) failed: ENOMEM (N)",
-     "tests": 4,
-     "examples": [
-      "dup/dup03",
-      "dup2/dup205",
-      "fork/fork09",
-      "open/open04"
-     ]
-    },
-    {
-     "reason": "TBROK: fcntl(N,F_SETLK,...) failed: EINVAL (N)",
-     "tests": 4,
-     "examples": [
-      "fcntl/fcntl14",
-      "fcntl/fcntl14_64",
-      "fcntl/fcntl15",
-      "fcntl/fcntl15_64"
-     ]
-    },
-    {
-     "reason": "TBROK: chown(testdir,N,N) failed: EPERM (N)",
-     "tests": 4,
-     "examples": [
-      "mkdir/mkdir04",
-      "mknod/mknod03",
-      "mknod/mknod04",
-      "mknod/mknod05"
+      "access/access04",
+      "chmod/chmod06",
+      "chown/chown04",
+      "creat/creat06"
      ]
     },
     {
      "reason": "TBROK: mmap(N,N,PROT_READ | PROT_WRITE(N),N,N,N) failed: ENOSYS (N)",
-     "tests": 4,
+     "tests": 6,
      "examples": [
+      "madvise/madvise01",
       "mmap/mmap01",
       "mmap/mmap09",
-      "mremap/mremap01",
-      "munmap/munmap01"
+      "mremap/mremap01"
      ]
     },
     {
@@ -6996,21 +5351,21 @@
      ]
     },
     {
+     "reason": "TBROK: pthread_create(NxNfffffffcN,N,NxN,NxNfffffffcN) failed: EAGAIN/EWOULDBLOCK",
+     "tests": 3,
+     "examples": [
+      "bind/bind05",
+      "fcntl/fcntl36",
+      "fcntl/fcntl36_64"
+     ]
+    },
+    {
      "reason": "TBROK: mmap(N,N,PROT_READ(N),N,N,N) failed: ENOSYS (N)",
      "tests": 3,
      "examples": [
       "madvise/madvise02",
       "mmap/mmap02",
       "mprotect/mprotect05"
-     ]
-    },
-    {
-     "reason": "TBROK: mknod() failed: ENOSYS (N)",
-     "tests": 3,
-     "examples": [
-      "mknod/mknod06",
-      "read/read03",
-      "write/write04"
      ]
     },
     {
@@ -7039,63 +5394,7 @@
      ]
     },
     {
-     "reason": "TBROK: chown(dir_a,N,N) failed: EPERM (N)",
-     "tests": 2,
-     "examples": [
-      "creat/creat08",
-      "open/open10"
-     ]
-    },
-    {
-     "reason": "TBROK: waitpid(N,NxNfffffffcaN,N) failed: ECHILD (N)",
-     "tests": 2,
-     "examples": [
-      "exit/exit02",
-      "fcntl/fcntl29"
-     ]
-    },
-    {
-     "reason": "TFAIL: fchmod(fd, PERMS) failed: EPERM (N)",
-     "tests": 2,
-     "examples": [
-      "fchmod/fchmod03",
-      "fchmod/fchmod04"
-     ]
-    },
-    {
-     "reason": "TFAIL: fcntl(fcntlN_N, F_DUPFD, N) failed: EINVAL (N)",
-     "tests": 2,
-     "examples": [
-      "fcntl/fcntl02",
-      "fcntl/fcntl02_64"
-     ]
-    },
-    {
-     "reason": "TFAIL: fcntl(N, F_GETLK, &flocks) failed: EINVAL (N)",
-     "tests": 2,
-     "examples": [
-      "fcntl/fcntl05",
-      "fcntl/fcntl05_64"
-     ]
-    },
-    {
-     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: fcntl(./file_N, F_SETLK, &flocks) flocks.l_type = F_WRLCK Failed, errno=N : Invalid argument",
-     "tests": 2,
-     "examples": [
-      "fcntl/fcntl09",
-      "fcntl/fcntl09_64"
-     ]
-    },
-    {
-     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: fcntl(tfile_N, F_SETLKW, &flocks) flocks.l_type = F_WRLCK Failed, errno=N : Invalid argument",
-     "tests": 2,
-     "examples": [
-      "fcntl/fcntl10",
-      "fcntl/fcntl10_64"
-     ]
-    },
-    {
-     "reason": "TFAIL: fcntl(N, F_SETLK, flock) expected EFAULT: EINVAL (N)",
+     "reason": "TFAIL: fcntl(N, F_SETLK, flock) expected EINVAL: EBADF (N)",
      "tests": 2,
      "examples": [
       "fcntl/fcntl13",
@@ -7103,19 +5402,107 @@
      ]
     },
     {
-     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: didn't set first child's lock, errno: N",
+     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: fcntl(tfile_N, F_SETLEASE, F_RDLCK) Failed, errno=N : Invalid argument",
      "tests": 2,
      "examples": [
-      "fcntl/fcntl17",
-      "fcntl/fcntl17_64"
+      "fcntl/fcntl23",
+      "fcntl/fcntl23_64"
      ]
     },
     {
-     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: Test F_GETLK: for errno EFAULT FAILED",
+     "reason": "TFAIL: fcntl(fd, F_SETLEASE, F_RDLCK) expected EAGAIN/EWOULDBLOCK: EINVAL (N)",
      "tests": 2,
      "examples": [
-      "fcntl/fcntl18",
-      "fcntl/fcntl18_64"
+      "fcntl/fcntl27",
+      "fcntl/fcntl27_64"
+     ]
+    },
+    {
+     "reason": "TBROK: Failed to open FILE '/proc/sys/fs/pipe-max-size' for reading: ENOENT (N)",
+     "tests": 2,
+     "examples": [
+      "fcntl/fcntl30",
+      "fcntl/fcntl30_64"
+     ]
+    },
+    {
+     "reason": "fcntlN     N  TFAIL  :  fcntlN.c:N: fcntl get original f_owner_ex info failed: TEST_ERRNO=EINVAL(N): Invalid argument",
+     "tests": 2,
+     "examples": [
+      "fcntl/fcntl31",
+      "fcntl/fcntl31_64"
+     ]
+    },
+    {
+     "reason": "TBROK: pthread_create(NxNfffffffcNdN,N,NxN,N) failed: EAGAIN/EWOULDBLOCK",
+     "tests": 2,
+     "examples": [
+      "fcntl/fcntl34",
+      "fcntl/fcntl34_64"
+     ]
+    },
+    {
+     "reason": "TBROK: sched_getaffinity(): ENOSYS (N)",
+     "tests": 2,
+     "examples": [
+      "getcpu/getcpu01",
+      "nice/nice05"
+     ]
+    },
+    {
+     "reason": "TBROK: clock_getres(CLOCK_MONOTONIC_COARSE) failed: EINVAL (N)",
+     "tests": 2,
+     "examples": [
+      "getitimer/getitimer01",
+      "setitimer/setitimer01"
+     ]
+    },
+    {
+     "reason": "TBROK: mmap(N,N,PROT_WRITE(N),N,N,N) failed: ENOSYS (N)",
+     "tests": 2,
+     "examples": [
+      "mlock/mlock04",
+      "mmap/mmap21"
+     ]
+    },
+    {
+     "reason": "TFAIL: mmap() of mmapfile failed: ENOSYS (N)",
+     "tests": 2,
+     "examples": [
+      "mmap/mmap05",
+      "mmap/mmap13"
+     ]
+    },
+    {
+     "reason": "msyncN     N  TBROK  :  msyncN.c:N: mmap failed: errno=ENOSYS(N): Function not implemented",
+     "tests": 2,
+     "examples": [
+      "msync/msync01",
+      "msync/msync02"
+     ]
+    },
+    {
+     "reason": "TBROK: fcntl(N,F_GETPIPE_SZ,...) failed: EINVAL (N)",
+     "tests": 2,
+     "examples": [
+      "pipe/pipe12",
+      "pipe/pipe15"
+     ]
+    },
+    {
+     "reason": "TFAIL: preadv() failed unexpectedly, expected EINVAL: SUCCESS (N)",
+     "tests": 2,
+     "examples": [
+      "preadv/preadv02",
+      "preadv/preadv02_64"
+     ]
+    },
+    {
+     "reason": "TFAIL: pwritev() failed unexpectedly, expected EINVAL: SUCCESS (N)",
+     "tests": 2,
+     "examples": [
+      "pwritev/pwritev02",
+      "pwritev/pwritev02_64"
      ]
     }
    ]
@@ -7219,15 +5606,15 @@
    },
    "access/access01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 199,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "access01.c:272: TBROK: Failed to update the access/modification time on file 'accessfile_rwx': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7243,15 +5630,15 @@
    },
    "access/access02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 0,
-     "brok": 1,
+     "pass": 12,
+     "fail": 4,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "access02.c:169: TBROK: Failed to update the access/modification time on file 'file_f': ENOSYS (38)"
+     "first": "access02.c:129: TFAIL: execute file_x as root failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -7298,8 +5685,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -7459,15 +5846,15 @@
    },
    "bind/bind01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 7,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "bind01.c:100: TBROK: Failed to update the access/modification time on file 'dir_enotdir': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7507,15 +5894,15 @@
    },
    "bind/bind03": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
      "brok": 0,
-     "conf": 1,
+     "conf": 0,
      "warn": 1,
-     "first": "bind03.c:52: TCONF: socket(1, 1, 0) failed: EAFNOSUPPORT (97)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7531,15 +5918,15 @@
    },
    "bind/bind04": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "brok",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 0,
-     "conf": 1,
+     "brok": 1,
+     "conf": 0,
      "warn": 1,
-     "first": "bind04.c:121: TCONF: socket(1, 1, 0) failed: EAFNOSUPPORT (97)"
+     "first": "bind04.c:140: TBROK: pthread_create(0x7fffffffc868,0,0x4014f0,0x7fffffffc870) failed: EAGAIN/EWOULDBLOCK"
     },
     "host": {
      "verdict": "pass",
@@ -7555,15 +5942,15 @@
    },
    "bind/bind05": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "brok",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 0,
-     "conf": 1,
+     "brok": 1,
+     "conf": 0,
      "warn": 1,
-     "first": "bind05.c:136: TCONF: socket(1, 2, 0) failed: EAFNOSUPPORT (97)"
+     "first": "bind05.c:153: TBROK: pthread_create(0x7fffffffc868,0,0x401530,0x7fffffffc870) failed: EAGAIN/EWOULDBLOCK"
     },
     "host": {
      "verdict": "pass",
@@ -7723,15 +6110,15 @@
    },
    "chmod/chmod01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 32,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chmod01.c:63: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7747,15 +6134,15 @@
    },
    "chmod/chmod03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 4,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chmod03.c:65: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7802,8 +6189,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -7843,15 +6230,15 @@
    },
    "chmod/chmod08": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 3,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chmod08.c:24: TBROK: Failed to update the access/modification time on file 'myobject': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7939,15 +6326,15 @@
    },
    "chown/chown02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chown02.c:66: TBROK: Failed to chmod file 'testfile1': EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -7963,15 +6350,15 @@
    },
    "chown/chown02_16": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 1,
-     "first": "chown02.c:66: TBROK: Failed to chmod file 'testfile1': EPERM (1)"
+     "first": "/root/.cache/coal-difftest/ltp/testcases/kernel/syscalls/chown/../utils/compat_tst_16.h:153: TCONF: 16-bit version of chown() is not supported on your platform"
     },
     "host": {
      "verdict": "conf",
@@ -7987,15 +6374,15 @@
    },
    "chown/chown03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chown03.c:48: TBROK: chmod(chown03_testfile,106770) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8011,15 +6398,15 @@
    },
    "chown/chown03_16": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 1,
-     "first": "chown03.c:48: TBROK: chmod(chown03_testfile,106770) failed: EPERM (1)"
+     "first": "/root/.cache/coal-difftest/ltp/testcases/kernel/syscalls/chown/../utils/compat_tst_16.h:153: TCONF: 16-bit version of chown() is not supported on your platform"
     },
     "host": {
      "verdict": "conf",
@@ -8042,8 +6429,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -8066,8 +6453,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "conf",
@@ -8083,15 +6470,15 @@
    },
    "chown/chown05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "chown05.c:52: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8107,15 +6494,15 @@
    },
    "chown/chown05_16": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 1,
-     "first": "chown05.c:52: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": "/root/.cache/coal-difftest/ltp/testcases/kernel/syscalls/chown/../utils/compat_tst_16.h:153: TCONF: 16-bit version of chown() is not supported on your platform"
     },
     "host": {
      "verdict": "conf",
@@ -8467,15 +6854,15 @@
    },
    "connect/connect03": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
      "brok": 0,
-     "conf": 1,
+     "conf": 0,
      "warn": 1,
-     "first": "connect03.c:64: TCONF: socket(1, 1, 0) failed: EAFNOSUPPORT (97)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8539,15 +6926,15 @@
    },
    "creat/creat04": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 2,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "creat04.c:40: TFAIL: call succeeded unexpectedly"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8563,15 +6950,15 @@
    },
    "creat/creat05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "creat05.c:55: TBROK: creat(creat05_29,0666) failed: EMFILE (24)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8594,8 +6981,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -8659,15 +7046,15 @@
    },
    "creat/creat08": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 9,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "creat08.c:78: TBROK: chown(dir_a,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8755,15 +7142,15 @@
    },
    "dup/dup03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "dup03.c:31: TBROK: malloc(18446744073709551612) failed: ENOMEM (12)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8803,15 +7190,15 @@
    },
    "dup/dup05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "dup05.c:26: TBROK: mkfifo(dupfile, 0777) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8827,10 +7214,10 @@
    },
    "dup/dup06": {
     "coal": {
-     "verdict": "timeout",
-     "exit": 137,
-     "signal": 9,
-     "pass": 0,
+     "verdict": "pass",
+     "exit": 0,
+     "signal": null,
+     "pass": 1,
      "fail": 0,
      "brok": 0,
      "conf": 0,
@@ -8923,15 +7310,15 @@
    },
    "dup2/dup203": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 4,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "dup203.c:40: TBROK: creat(dup203.file0.445"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -8971,15 +7358,15 @@
    },
    "dup2/dup205": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "dup205.c:24: TBROK: malloc(18446744065119617060) failed: ENOMEM (12)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9115,15 +7502,15 @@
    },
    "exit/exit02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
      "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "tst_test.c:1947: TBROK: waitpid(4241548,0x7fffffffca70,0) failed: ECHILD (10)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9163,15 +7550,15 @@
    },
    "fchdir/fchdir01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchdir01.c:20: TFAIL: fchdir(fd) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9187,15 +7574,15 @@
    },
    "fchdir/fchdir02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchdir02.c:17: TFAIL: fchdir(bad_fd) expected EBADF: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9211,15 +7598,15 @@
    },
    "fchdir/fchdir03": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchdir03.c:38: TFAIL: fchdir() should fail with EACCES: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9235,15 +7622,15 @@
    },
    "fchmod/fchmod01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 11,
+     "pass": 8,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchmod01.c:37: TFAIL: testfile: Incorrect modes 0555, Expected 0000"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9283,15 +7670,15 @@
    },
    "fchmod/fchmod03": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 2,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchmod03.c:29: TFAIL: fchmod(fd, PERMS) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9307,15 +7694,15 @@
    },
    "fchmod/fchmod04": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 2,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fchmod04.c:29: TFAIL: fchmod(fd, PERMS) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9362,8 +7749,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -9386,7 +7773,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -9410,7 +7797,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -9427,15 +7814,15 @@
    },
    "fcntl/fcntl02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 5,
-     "fail": 1,
+     "pass": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl02.c:31: TFAIL: fcntl(fcntl02_592, F_DUPFD, 100) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9451,15 +7838,15 @@
    },
    "fcntl/fcntl02_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 5,
-     "fail": 1,
+     "pass": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl02.c:31: TFAIL: fcntl(fcntl02_598, F_DUPFD, 100) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9571,15 +7958,15 @@
    },
    "fcntl/fcntl05": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 4,
-     "fail": 2,
+     "pass": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl05.c:40: TFAIL: fcntl(3, F_GETLK, &flocks) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9595,15 +7982,15 @@
    },
    "fcntl/fcntl05_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 4,
-     "fail": 2,
+     "pass": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl05.c:40: TFAIL: fcntl(3, F_GETLK, &flocks) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9624,10 +8011,10 @@
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 2,
+     "brok": 4,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl07     1  TBROK  :  fcntl07.c:172: mkfifo(fifo, 0666) failed: errno=ENOSYS(38): Function not implemented"
+     "warn": 0,
+     "first": "fcntl07     1  TBROK  :  fcntl07.c:128: exec failed"
     },
     "host": {
      "verdict": "brok",
@@ -9648,10 +8035,10 @@
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 2,
+     "brok": 4,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl07     1  TBROK  :  fcntl07.c:172: mkfifo(fifo, 0666) failed: errno=ENOSYS(38): Function not implemented"
+     "warn": 0,
+     "first": "fcntl07     1  TBROK  :  fcntl07.c:128: exec failed"
     },
     "host": {
      "verdict": "brok",
@@ -9715,15 +8102,15 @@
    },
    "fcntl/fcntl09": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 4,
+     "pass": 4,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl09     1  TFAIL  :  fcntl09.c:163: fcntl(./file_661, F_SETLK, &flocks) flocks.l_type = F_WRLCK Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9739,15 +8126,15 @@
    },
    "fcntl/fcntl09_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 4,
+     "pass": 4,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl09     1  TFAIL  :  fcntl09.c:163: fcntl(./file_666, F_SETLK, &flocks) flocks.l_type = F_WRLCK Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9763,15 +8150,15 @@
    },
    "fcntl/fcntl10": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 4,
+     "pass": 4,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl10     1  TFAIL  :  fcntl10.c:163: fcntl(tfile_671, F_SETLKW, &flocks) flocks.l_type = F_WRLCK Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9787,15 +8174,15 @@
    },
    "fcntl/fcntl10_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 4,
+     "pass": 4,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl10     1  TFAIL  :  fcntl10.c:163: fcntl(tfile_676, F_SETLKW, &flocks) flocks.l_type = F_WRLCK Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9815,11 +8202,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 140,
+     "fail": 13,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl11     1  TFAIL  :  fcntl11.c:272: fcntl on file failed: errno=EINVAL(22): Invalid argument"
+     "warn": 0,
+     "first": "fcntl11     1  TFAIL  :  fcntl11.c:156: lock type is wrong should be F_WRLCK is F_RDLCK"
     },
     "host": {
      "verdict": "none",
@@ -9839,11 +8226,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 140,
+     "fail": 13,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl11     1  TFAIL  :  fcntl11.c:272: fcntl on file failed: errno=EINVAL(22): Invalid argument"
+     "warn": 0,
+     "first": "fcntl11     1  TFAIL  :  fcntl11.c:156: lock type is wrong should be F_WRLCK is F_RDLCK"
     },
     "host": {
      "verdict": "none",
@@ -9910,12 +8297,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 2,
-     "fail": 2,
+     "pass": 3,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl13.c:45: TFAIL: fcntl(1, F_SETLK, flock) expected EFAULT: EINVAL (22)"
+     "first": "fcntl13.c:45: TFAIL: fcntl(1, F_SETLK, flock) expected EINVAL: EBADF (9)"
     },
     "host": {
      "verdict": "pass",
@@ -9934,12 +8321,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 2,
-     "fail": 2,
+     "pass": 3,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl13.c:45: TFAIL: fcntl(1, F_SETLK, flock) expected EFAULT: EINVAL (22)"
+     "first": "fcntl13.c:45: TFAIL: fcntl(1, F_SETLK, flock) expected EINVAL: EBADF (9)"
     },
     "host": {
      "verdict": "pass",
@@ -9955,15 +8342,15 @@
    },
    "fcntl/fcntl14": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl14.c:117: TBROK: fcntl(3,F_SETLK,...) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -9979,15 +8366,15 @@
    },
    "fcntl/fcntl14_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl14.c:117: TBROK: fcntl(3,F_SETLK,...) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10007,11 +8394,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 0,
+     "fail": 2,
      "brok": 1,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl15.c:142: TBROK: fcntl(3,F_SETLK,...) failed: EINVAL (22)"
+     "first": "fcntl15.c:155: TBROK: tst_checkpoint_wait(0, 10000) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -10031,11 +8418,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 0,
+     "fail": 2,
      "brok": 1,
      "conf": 0,
      "warn": 1,
-     "first": "fcntl15.c:142: TBROK: fcntl(3,F_SETLK,...) failed: EINVAL (22)"
+     "first": "fcntl15.c:155: TBROK: tst_checkpoint_wait(0, 10000) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -10051,15 +8438,15 @@
    },
    "fcntl/fcntl16": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "none",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl16     1  TFAIL  :  fcntl16.c:453: First parent lock failed"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "none",
@@ -10075,15 +8462,15 @@
    },
    "fcntl/fcntl16_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "none",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl16     1  TFAIL  :  fcntl16.c:453: First parent lock failed"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "none",
@@ -10099,15 +8486,15 @@
    },
    "fcntl/fcntl17": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 9,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl17     1  TFAIL  :  fcntl17.c:489: didn't set first child's lock, errno: 25"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10123,15 +8510,15 @@
    },
    "fcntl/fcntl17_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 9,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl17     1  TFAIL  :  fcntl17.c:489: didn't set first child's lock, errno: 25"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10147,15 +8534,15 @@
    },
    "fcntl/fcntl18": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 2,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl18     1  TFAIL  :  fcntl18.c:85: Test F_GETLK: for errno EFAULT FAILED"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10171,15 +8558,15 @@
    },
    "fcntl/fcntl18_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 2,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl18     1  TFAIL  :  fcntl18.c:85: Test F_GETLK: for errno EFAULT FAILED"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10199,11 +8586,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 80,
+     "fail": 2,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl19     1  TFAIL  :  fcntl19.c:314: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl19     1  TFAIL  :  fcntl19.c:182: region starts in wrong place, should be10 is 18"
     },
     "host": {
      "verdict": "none",
@@ -10223,11 +8610,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 80,
+     "fail": 2,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl19     1  TFAIL  :  fcntl19.c:314: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl19     1  TFAIL  :  fcntl19.c:182: region starts in wrong place, should be10 is 18"
     },
     "host": {
      "verdict": "none",
@@ -10247,11 +8634,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 88,
+     "fail": 2,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl20     1  TFAIL  :  fcntl20.c:312: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl20     1  TFAIL  :  fcntl20.c:181: region starts in wrong place, should be10 is 18"
     },
     "host": {
      "verdict": "none",
@@ -10271,11 +8658,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 88,
+     "fail": 2,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl20     1  TFAIL  :  fcntl20.c:312: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl20     1  TFAIL  :  fcntl20.c:181: region starts in wrong place, should be10 is 18"
     },
     "host": {
      "verdict": "none",
@@ -10295,11 +8682,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 154,
+     "fail": 13,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl21     1  TFAIL  :  fcntl21.c:319: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl21     1  TFAIL  :  fcntl21.c:177: lock type is wrong should be F_RDLCK is F_WRLCK"
     },
     "host": {
      "verdict": "none",
@@ -10319,11 +8706,11 @@
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 154,
+     "fail": 13,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl21     1  TFAIL  :  fcntl21.c:319: fcntl on file failed, errno =22"
+     "warn": 0,
+     "first": "fcntl21     1  TFAIL  :  fcntl21.c:177: lock type is wrong should be F_RDLCK is F_WRLCK"
     },
     "host": {
      "verdict": "none",
@@ -10339,15 +8726,15 @@
    },
    "fcntl/fcntl22": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 2,
+     "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl22     1  TBROK  :  fcntl22.c:119: fcntl() failed: errno=EINVAL(22): Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10363,15 +8750,15 @@
    },
    "fcntl/fcntl22_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 2,
+     "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl22     1  TBROK  :  fcntl22.c:119: fcntl() failed: errno=EINVAL(22): Invalid argument"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10394,8 +8781,8 @@
      "fail": 1,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl23     1  TFAIL  :  fcntl23.c:140: fcntl(tfile_827, F_SETLEASE, F_RDLCK) Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": "fcntl23     1  TFAIL  :  fcntl23.c:140: fcntl(tfile_20656, F_SETLEASE, F_RDLCK) Failed, errno=22 : Invalid argument"
     },
     "host": {
      "verdict": "pass",
@@ -10418,8 +8805,8 @@
      "fail": 1,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "fcntl23     1  TFAIL  :  fcntl23.c:140: fcntl(tfile_832, F_SETLEASE, F_RDLCK) Failed, errno=22 : Invalid argument"
+     "warn": 0,
+     "first": "fcntl23     1  TFAIL  :  fcntl23.c:140: fcntl(tfile_20661, F_SETLEASE, F_RDLCK) Failed, errno=22 : Invalid argument"
     },
     "host": {
      "verdict": "pass",
@@ -10435,15 +8822,15 @@
    },
    "fcntl/fcntl24": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl24     1  TFAIL  :  fcntl24.c:150: fcntl(tfile_837, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl24     1  TCONF  :  fcntl24.c:125: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10459,15 +8846,15 @@
    },
    "fcntl/fcntl24_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl24     1  TFAIL  :  fcntl24.c:150: fcntl(tfile_842, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl24     1  TCONF  :  fcntl24.c:125: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10483,15 +8870,15 @@
    },
    "fcntl/fcntl25": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl25     1  TFAIL  :  fcntl25.c:151: fcntl(tfile_847, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl25     1  TCONF  :  fcntl25.c:126: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10507,15 +8894,15 @@
    },
    "fcntl/fcntl25_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl25     1  TFAIL  :  fcntl25.c:151: fcntl(tfile_852, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl25     1  TCONF  :  fcntl25.c:126: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10531,15 +8918,15 @@
    },
    "fcntl/fcntl26": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl26     1  TFAIL  :  fcntl26.c:151: fcntl(tfile_857, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl26     1  TCONF  :  fcntl26.c:126: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10555,15 +8942,15 @@
    },
    "fcntl/fcntl26_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
-     "fail": 1,
+     "fail": 0,
      "brok": 0,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl26     1  TFAIL  :  fcntl26.c:151: fcntl(tfile_862, F_SETLEASE, F_WRLCK) Failed, errno=22 : Invalid argument"
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl26     1  TCONF  :  fcntl26.c:126: Cannot do fcntl on a file on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10627,15 +9014,15 @@
    },
    "fcntl/fcntl29": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
      "pass": 3,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "tst_test.c:1947: TBROK: waitpid(4208928,0x7fffffffca70,0) failed: ECHILD (10)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -10771,15 +9158,15 @@
    },
    "fcntl/fcntl32": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 2,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl32     1  TBROK  :  fcntl32.c:96: Failed to chmod file 'file': errno=EPERM(1): Operation not permitted"
+     "brok": 0,
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl32     1  TCONF  :  fcntl32.c:88: Cannot do fcntl(F_SETLEASE, F_WRLCK) on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10795,15 +9182,15 @@
    },
    "fcntl/fcntl32_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 2,
-     "conf": 0,
-     "warn": 1,
-     "first": "fcntl32     1  TBROK  :  fcntl32.c:96: Failed to chmod file 'file': errno=EPERM(1): Operation not permitted"
+     "brok": 0,
+     "conf": 2,
+     "warn": 0,
+     "first": "fcntl32     1  TCONF  :  fcntl32.c:88: Cannot do fcntl(F_SETLEASE, F_WRLCK) on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -10819,15 +9206,15 @@
    },
    "fcntl/fcntl33": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 2,
-     "first": "fcntl33.c:81: TBROK: Failed to open FILE '/proc/sys/fs/lease-break-time' for reading: ENOENT (2)"
+     "first": "tst_test.c:1648: TCONF: tmpfs is not supported by the test"
     },
     "host": {
      "verdict": "pass",
@@ -10843,15 +9230,15 @@
    },
    "fcntl/fcntl33_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 2,
-     "first": "fcntl33.c:81: TBROK: Failed to open FILE '/proc/sys/fs/lease-break-time' for reading: ENOENT (2)"
+     "first": "tst_test.c:1648: TCONF: tmpfs is not supported by the test"
     },
     "host": {
      "verdict": "pass",
@@ -11210,7 +9597,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -11227,15 +9614,15 @@
    },
    "fdatasync/fdatasync02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 0,
-     "first": "fdatasync02    2  TFAIL  :  fdatasync02.c:135: Unexpected results for file descriptor to a special file ; returned 0 (expected -1), errno 0 (expected 22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -11419,15 +9806,15 @@
    },
    "fork/fork09": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fork09.c:85: TBROK: malloc(18446744073709551608) failed: ENOMEM (12)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -11539,15 +9926,15 @@
    },
    "fstat/fstat02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fstat02.c:48: TBROK: link(test_file,link_test_file) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -11563,15 +9950,15 @@
    },
    "fstat/fstat02_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "fstat02.c:48: TBROK: link(test_file,link_test_file) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -11779,15 +10166,15 @@
    },
    "fsync/fsync03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 5,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
-     "warn": 4,
-     "first": "fsync03.c:45: TBROK: mkfifo(fifo, 0644) failed: ENOSYS (38)"
+     "warn": 1,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -12067,15 +10454,15 @@
    },
    "getcwd/getcwd03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "getcwd03.c:85: TBROK: symlink(getcwd1.193,getcwd2.193) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -12502,12 +10889,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 3,
-     "fail": 4,
+     "pass": 6,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "getpeername01.c:90: TFAIL: getpeername(sockfd, tc->sockaddr, tc->addrlen) expected EINVAL: ENOTSOCK (88)"
+     "first": "getpeername01.c:90: TFAIL: getpeername(sockfd, tc->sockaddr, tc->addrlen) succeeded"
     },
     "host": {
      "verdict": "pass",
@@ -12787,15 +11174,15 @@
    },
    "getrandom/getrandom04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "getrandom04.c:22: TBROK: setrlimit(7,0x7fffffffc990) failed: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13123,15 +11510,15 @@
    },
    "getsockopt/getsockopt02": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "brok",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 0,
-     "conf": 1,
-     "warn": 2,
-     "first": "getsockopt02.c:25: TCONF: socket(1, 1, 0) failed: EAFNOSUPPORT (97)"
+     "brok": 1,
+     "conf": 0,
+     "warn": 1,
+     "first": "getsockopt02.c:35: TBROK: tst_checkpoint_wait(0, 10000) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -13395,7 +11782,7 @@
      "brok": 1,
      "conf": 0,
      "warn": 1,
-     "first": "kill05.c:89: TBROK: shmget(1627467459, 4096, 3b6) failed: ENOSYS (38)"
+     "first": "kill05.c:89: TBROK: shmget(1628110866, 4096, 3b6) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -13555,15 +11942,15 @@
    },
    "link/link02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "link02.c:46: TBROK: Failed to update the access/modification time on file 'oldpath': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13579,15 +11966,15 @@
    },
    "link/link04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 14,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "link04.c:112: TBROK: Failed to update the access/modification time on file 'regfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13603,15 +11990,15 @@
    },
    "link/link05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "link05.c:69: TBROK: Failed to update the access/modification time on file 'lkfile_403': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13634,8 +12021,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -13699,15 +12086,15 @@
    },
    "lseek/lseek02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 15,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "lseek02.c:76: TBROK: mkfifo(tfifo1, 0777) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13755,7 +12142,7 @@
      "brok": 0,
      "conf": 1,
      "warn": 1,
-     "first": "lseek11.c:108: TCONF: SEEK_DATA and SEEK_HOLE not implemented: EINVAL (22)"
+     "first": "lseek11.c:138: TCONF: filesystem maybe use generic_file_llseek(), not support real SEEK_DATA/SEEK_HOLE"
     },
     "host": {
      "verdict": "pass",
@@ -13771,15 +12158,15 @@
    },
    "lstat/lstat01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
-     "warn": 2,
-     "first": "lstat01.c:56: TBROK: Failed to update the access/modification time on file 'tst_file': ENOSYS (38)"
+     "warn": 1,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13795,15 +12182,15 @@
    },
    "lstat/lstat01_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
-     "warn": 2,
-     "first": "lstat01.c:56: TBROK: Failed to update the access/modification time on file 'tst_file': ENOSYS (38)"
+     "warn": 1,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13819,15 +12206,15 @@
    },
    "lstat/lstat02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "lstat02.c:95: TBROK: Failed to update the access/modification time on file 'test_dir/test_eacces': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13843,15 +12230,15 @@
    },
    "lstat/lstat02_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "lstat02.c:95: TBROK: Failed to update the access/modification time on file 'test_dir/test_eacces': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -13923,7 +12310,7 @@
      "brok": 1,
      "conf": 0,
      "warn": 5,
-     "first": "madvise01.c:67: TBROK: mount(tmp_madvise, tmp_madvise, tmpfs, 0, 0) failed: ENODEV (19)"
+     "first": "madvise01.c:78: TBROK: mmap(0,40960,PROT_READ | PROT_WRITE(3),1,3,0) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -14115,7 +12502,7 @@
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "madvise10.c:81: TFAIL: In PID 251, addr[1] = 0x01, expected[1] = 0x00"
+     "first": "madvise10.c:81: TFAIL: In PID 115, addr[1] = 0x01, expected[1] = 0x00"
     },
     "host": {
      "verdict": "pass",
@@ -14179,15 +12566,15 @@
    },
    "mkdir/mkdir02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mkdir02.c:58: TBROK: chmod(testdir1,2777) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14210,8 +12597,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -14227,15 +12614,15 @@
    },
    "mkdir/mkdir04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mkdir04.c:42: TBROK: chown(testdir,1,0) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14251,15 +12638,15 @@
    },
    "mkdir/mkdir05": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mkdir05.c:34: TFAIL: mkdir() FAILED to set owner ID as process's effective ID"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14299,15 +12686,15 @@
    },
    "mkdirat/mkdirat01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 5,
+     "pass": 5,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
-     "first": "mkdirat01    1  TFAIL  :  mkdirat01.c:70: mkdirat() returned -1, expected 0: TEST_ERRNO=ENOSYS(38): Function not implemented"
+     "warn": 0,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14330,8 +12717,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -14347,15 +12734,15 @@
    },
    "mknod/mknod01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
-     "brok": 1,
+     "pass": 7,
+     "fail": 0,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod01.c:37: TFAIL: mknod(PATH, 100777, 0) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14371,15 +12758,15 @@
    },
    "mknod/mknod02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod02.c:35: TBROK: chown(testdir,-1,65534) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14395,15 +12782,15 @@
    },
    "mknod/mknod03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod03.c:49: TBROK: chown(testdir,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14419,15 +12806,15 @@
    },
    "mknod/mknod04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod04.c:51: TBROK: chown(testdir,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14443,15 +12830,15 @@
    },
    "mknod/mknod05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod05.c:50: TBROK: chown(testdir,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14467,15 +12854,15 @@
    },
    "mknod/mknod06": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod06.c:48: TBROK: mknod() failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14498,8 +12885,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mnt, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -14515,15 +12902,15 @@
    },
    "mknod/mknod08": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod08.c:50: TBROK: chown(tempdir,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14539,15 +12926,15 @@
    },
    "mknod/mknod09": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mknod09.c:19: TFAIL: mknod(\"tnode\", S_IFMT, 0) expected EINVAL: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -14571,7 +12958,7 @@
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "mlock01.c:34: TFAIL: mlock(0x7f0000000440, 1) failed: ENOSYS (38)"
+     "first": "mlock01.c:34: TFAIL: mlock(0x7f0000001240, 1) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -15266,7 +13653,7 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "mprotect02    1  TBROK  :  ../../../../include/old/tso_safe_macros.h:175: mprotect02.c:89: mmap(0,27,1,1,3,0) failed: errno=ENOSYS(38): Function not implemented"
     },
     "host": {
@@ -15290,7 +13677,7 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "mprotect03    1  TBROK  :  mprotect03.c:90: mmap failed"
     },
     "host": {
@@ -15314,7 +13701,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -15483,7 +13870,7 @@
      "brok": 1,
      "conf": 0,
      "warn": 1,
-     "first": "mremap06.c:110: TBROK: fallocate() failed"
+     "first": "mremap06.c:113: TBROK: mmap(0,16384,PROT_READ | PROT_WRITE(3),1,3,0) failed: ENOSYS (38)"
     },
     "host": {
      "verdict": "pass",
@@ -15578,7 +13965,7 @@
      "fail": 0,
      "brok": 3,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "msync01     1  TBROK  :  msync01.c:186: mmap failed: errno=ENOSYS(38): Function not implemented"
     },
     "host": {
@@ -15602,7 +13989,7 @@
      "fail": 0,
      "brok": 3,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "msync02     1  TBROK  :  msync02.c:135: mmap failed: errno=ENOSYS(38): Function not implemented"
     },
     "host": {
@@ -15626,7 +14013,7 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "msync03     1  TBROK  :  ../../../../include/old/tso_safe_macros.h:175: msync03.c:123: mmap(0,4096,3,8193,3,0) failed: errno=ENOSYS(38): Function not implemented"
     },
     "host": {
@@ -15790,8 +14177,8 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 6,
+     "pass": 0,
+     "fail": 7,
      "brok": 0,
      "conf": 0,
      "warn": 1,
@@ -15819,7 +14206,7 @@
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "nanosleep02.c:65: TFAIL: nanosleep() remaining time 5001000us, expected 3994534us, diff 1006466us"
+     "first": "nanosleep02.c:65: TFAIL: nanosleep() remaining time 5001000us, expected 3997820us, diff 1003180us"
     },
     "host": {
      "verdict": "pass",
@@ -15979,15 +14366,15 @@
    },
    "open/open01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open01.c:54: TFAIL: sticky bit is cleared unexpectedly"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16003,15 +14390,15 @@
    },
    "open/open02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 0,
-     "brok": 1,
+     "pass": 1,
+     "fail": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open02.c:36: TBROK: Failed to update the access/modification time on file 'test_file2': ENOSYS (38)"
+     "first": "open02.c:47: TFAIL: open() unprivileged O_RDONLY | O_NOATIME succeeded"
     },
     "host": {
      "verdict": "pass",
@@ -16051,15 +14438,15 @@
    },
    "open/open04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open04.c:32: TBROK: malloc(18446744073709551600) failed: ENOMEM (12)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16075,15 +14462,15 @@
    },
    "open/open06": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open06.c:20: TBROK: mkfifo(tmpfile, 0644) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16099,15 +14486,15 @@
    },
    "open/open07": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 5,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open07.c:45: TBROK: symlink(testfile,symfile1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16123,15 +14510,15 @@
    },
    "open/open08": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 5,
-     "fail": 1,
+     "pass": 6,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open08.c:50: TFAIL: O_WRONLY succeeded"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16171,15 +14558,15 @@
    },
    "open/open10": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 9,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open10.c:76: TBROK: chown(dir_a,65534,1) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16195,15 +14582,15 @@
    },
    "open/open11": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 28,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open11.c:295: TBROK: Failed to update the access/modification time on file 't_reg_empty': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16270,12 +14657,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 2,
-     "fail": 12,
+     "pass": 8,
+     "fail": 6,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open13.c:76: TFAIL: read() on original FD succeeded"
+     "first": "open13.c:76: TFAIL: fchmod() on original FD expected EBADF: ENOENT (2)"
     },
     "host": {
      "verdict": "fail",
@@ -16315,15 +14702,15 @@
    },
    "open/open15": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "open15.c:36: TBROK: Failed to update the access/modification time on file 'myfile.txt': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16363,15 +14750,15 @@
    },
    "openat/openat01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 4,
+     "pass": 5,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "openat01.c:69: TFAIL: openat(*tc->dir_fd, tc->pathname, O_RDWR, 0600) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -16442,7 +14829,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 2,
-     "warn": 1,
+     "warn": 0,
      "first": "openat03    1  TCONF  :  openat03.c:56: O_TMPFILE not supported"
     },
     "host": {
@@ -16651,15 +15038,15 @@
    },
    "pipe/pipe06": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pipe06.c:29: TBROK: pipe({29,30}) failed: EMFILE (24)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17014,8 +15401,8 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 6,
+     "pass": 0,
+     "fail": 7,
      "brok": 0,
      "conf": 0,
      "warn": 1,
@@ -17395,15 +15782,15 @@
    },
    "pread/pread02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 2,
-     "fail": 1,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pread02.c:42: TFAIL: pread(6, 1024, 0) file descriptor is a directory expected EISDIR: ESPIPE (29)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17419,15 +15806,15 @@
    },
    "pread/pread02_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 2,
-     "fail": 1,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pread02.c:42: TFAIL: pread(6, 1024, 0) file descriptor is a directory expected EISDIR: ESPIPE (29)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17443,15 +15830,15 @@
    },
    "preadv/preadv01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "preadv01.c:53: TFAIL: Preadv(2) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17467,15 +15854,15 @@
    },
    "preadv/preadv01_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "preadv01.c:53: TFAIL: Preadv(2) failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17494,12 +15881,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 8,
+     "pass": 4,
+     "fail": 4,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "preadv02.c:81: TFAIL: preadv() failed unexpectedly, expected EINVAL: ENOSYS (38)"
+     "first": "preadv02.c:81: TFAIL: preadv() failed unexpectedly, expected EINVAL: SUCCESS (0)"
     },
     "host": {
      "verdict": "pass",
@@ -17518,12 +15905,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 8,
+     "pass": 4,
+     "fail": 4,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "preadv02.c:81: TFAIL: preadv() failed unexpectedly, expected EINVAL: ENOSYS (38)"
+     "first": "preadv02.c:81: TFAIL: preadv() failed unexpectedly, expected EINVAL: SUCCESS (0)"
     },
     "host": {
      "verdict": "pass",
@@ -17590,12 +15977,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 6,
+     "pass": 0,
+     "fail": 8,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "tst_timer_test.c:315: TFAIL: pselect() slept for too long"
+     "first": "tst_timer_test.c:293: TFAIL: pselect() woken up early 1 times range: [934,934]"
     },
     "host": {
      "verdict": "pass",
@@ -17614,8 +16001,8 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 6,
+     "pass": 0,
+     "fail": 7,
      "brok": 0,
      "conf": 0,
      "warn": 1,
@@ -17923,15 +16310,15 @@
    },
    "pwritev/pwritev01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pwritev01.c:55: TFAIL: pwritev() failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17947,15 +16334,15 @@
    },
    "pwritev/pwritev01_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 3,
+     "pass": 3,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pwritev01.c:55: TFAIL: pwritev() failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -17974,12 +16361,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 7,
+     "pass": 6,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pwritev02.c:77: TFAIL: pwritev() failed unexpectedly, expected EINVAL: ENOSYS (38)"
+     "first": "pwritev02.c:77: TFAIL: pwritev() failed unexpectedly, expected EINVAL: SUCCESS (0)"
     },
     "host": {
      "verdict": "pass",
@@ -17998,12 +16385,12 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 7,
+     "pass": 6,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "pwritev02.c:77: TFAIL: pwritev() failed unexpectedly, expected EINVAL: ENOSYS (38)"
+     "first": "pwritev02.c:77: TFAIL: pwritev() failed unexpectedly, expected EINVAL: SUCCESS (0)"
     },
     "host": {
      "verdict": "pass",
@@ -18094,12 +16481,12 @@
      "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 5,
+     "pass": 3,
      "fail": 0,
      "brok": 0,
-     "conf": 0,
+     "conf": 2,
      "warn": 1,
-     "first": ""
+     "first": "read02.c:65: TCONF: O_DIRECT not supported on tmpfs filesystem"
     },
     "host": {
      "verdict": "pass",
@@ -18115,15 +16502,15 @@
    },
    "read/read03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
-     "warn": 3,
-     "first": "read03.c:32: TBROK: mknod() failed: ENOSYS (38)"
+     "warn": 1,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -18163,15 +16550,15 @@
    },
    "readlink/readlink01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "readlink01.c:80: TBROK: symlink(test_file,slink_file) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -18187,15 +16574,15 @@
    },
    "readlink/readlink03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 0,
-     "brok": 1,
+     "pass": 7,
+     "fail": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "readlink03.c:94: TBROK: Failed to update the access/modification time on file 'test_dir_1/test_file_1': ENOSYS (38)"
+     "first": "readlink03.c:66: TFAIL: readlink() sueeeeded unexpectedly"
     },
     "host": {
      "verdict": "fail",
@@ -18307,15 +16694,15 @@
    },
    "recvmsg/recvmsg01": {
     "coal": {
-     "verdict": "conf",
+     "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 0,
+     "pass": 7,
+     "fail": 3,
      "brok": 0,
-     "conf": 1,
+     "conf": 0,
      "warn": 1,
-     "first": "recvmsg01.c:365: TCONF: socket(1, 1, 0) failed: EAFNOSUPPORT (97)"
+     "first": "recvmsg01.c:239: TFAIL: invalid socket length: expected -1, returned 0: SUCCESS (0)"
     },
     "host": {
      "verdict": "pass",
@@ -18547,15 +16934,15 @@
    },
    "rename/rename09": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "rename09.c:41: TBROK: Failed to update the access/modification time on file 'srcdir/file': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -18602,7 +16989,7 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 2,
+     "warn": 1,
      "first": "rename11    1  TBROK  :  tst_device.c:452: Failed to acquire device"
     },
     "host": {
@@ -18674,7 +17061,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -18746,8 +17133,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -18763,15 +17150,15 @@
    },
    "rmdir/rmdir03": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 2,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "rmdir03.c:49: TFAIL: rmdir() succeeded unexpectedly"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -18818,7 +17205,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -18842,7 +17229,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -18890,7 +17277,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -19003,15 +17390,15 @@
    },
    "select/select01": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 24,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
-     "warn": 2,
-     "first": "select01.c:106: TBROK: mkfifo(tmpfile2, 0666) failed: ENOSYS (38)"
+     "brok": 0,
+     "conf": 2,
+     "warn": 1,
+     "first": "select_var.h:83: TCONF: __NR_pselect6 time64 variant not supported"
     },
     "host": {
      "verdict": "pass",
@@ -19154,7 +17541,7 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": "sendmsg01    1  TBROK  :  sendmsg01.c:544: ip/ifconfig failed to bring up loop back device"
     },
     "host": {
@@ -19515,7 +17902,7 @@
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "setpgid02.c:52: TFAIL: setpgid(68, -1) succeeded"
+     "first": "setpgid02.c:52: TFAIL: setpgid(40, -1) succeeded"
     },
     "host": {
      "verdict": "pass",
@@ -19630,12 +18017,12 @@
      "verdict": "brok",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 2,
+     "pass": 3,
+     "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
-     "first": "setrlimit01    1  TFAIL  :  setrlimit01.c:96: setrlimit failed to set RLIMIT_NOFILE, errno = 22"
+     "warn": 0,
+     "first": "setrlimit01    4  TBROK  :  setrlimit01.c:75: setrlimit failed to reset RLIMIT_NPROC, errno = 1"
     },
     "host": {
      "verdict": "brok",
@@ -19651,15 +18038,15 @@
    },
    "setrlimit/setrlimit02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "setrlimit02.c:40: TFAIL: setrlimit() should fail with EPERM got: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -19675,15 +18062,15 @@
    },
    "setrlimit/setrlimit03": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 1,
-     "fail": 1,
+     "pass": 2,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "setrlimit03.c:51: TFAIL: setrlimit() should fail with EPERM, got: EINVAL (22)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20155,15 +18542,15 @@
    },
    "setuid/setuid04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "setuid04.c:64: TBROK: Failed to update the access/modification time on file 'setuid04_testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20179,15 +18566,15 @@
    },
    "setuid/setuid04_16": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "conf",
      "exit": 0,
      "signal": null,
      "pass": 0,
      "fail": 0,
-     "brok": 1,
-     "conf": 0,
+     "brok": 0,
+     "conf": 1,
      "warn": 1,
-     "first": "setuid04.c:64: TBROK: Failed to update the access/modification time on file 'setuid04_testfile': ENOSYS (38)"
+     "first": "/root/.cache/coal-difftest/ltp/testcases/kernel/syscalls/setuid/../utils/compat_tst_16.h:84: TCONF: 16-bit version of setuid() is not supported on your platform"
     },
     "host": {
      "verdict": "conf",
@@ -20590,8 +18977,8 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 7,
-     "fail": 2,
+     "pass": 8,
+     "fail": 1,
      "brok": 0,
      "conf": 0,
      "warn": 1,
@@ -20638,8 +19025,8 @@
      "verdict": "fail",
      "exit": 0,
      "signal": null,
-     "pass": 3,
-     "fail": 7,
+     "pass": 4,
+     "fail": 6,
      "brok": 0,
      "conf": 0,
      "warn": 1,
@@ -20683,15 +19070,15 @@
    },
    "stat/stat01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 8,
-     "fail": 4,
+     "pass": 12,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "stat01.c:43: TFAIL: stat_buf.st_uid (0) != user_id (65534)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20707,15 +19094,15 @@
    },
    "stat/stat01_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 8,
-     "fail": 4,
+     "pass": 12,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "stat01.c:43: TFAIL: stat_buf.st_uid (0) != user_id (65534)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20779,15 +19166,15 @@
    },
    "stat/stat03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "stat03.c:58: TBROK: Failed to update the access/modification time on file 'tst_eaccesdir/tst': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20803,15 +19190,15 @@
    },
    "stat/stat03_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "stat03.c:58: TBROK: Failed to update the access/modification time on file 'tst_eaccesdir/tst': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20923,15 +19310,15 @@
    },
    "statfs/statfs02": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "statfs02.c:86: TBROK: symlink(statfs_symlink,statfs_symlink_2) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20947,15 +19334,15 @@
    },
    "statfs/statfs02_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "statfs02.c:86: TBROK: symlink(statfs_symlink,statfs_symlink_2) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20971,15 +19358,15 @@
    },
    "statfs/statfs03": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "statfs03.c:36: TFAIL: statfs(TEMP_DIR2, &buf) succeeded"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -20995,15 +19382,15 @@
    },
    "statfs/statfs03_64": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 1,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "statfs03.c:36: TFAIL: statfs(TEMP_DIR2, &buf) succeeded"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21019,15 +19406,15 @@
    },
    "symlink/symlink02": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 2,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "symlink02.c:18: TFAIL: symlink(tfile_28, st_28) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21050,8 +19437,8 @@
      "fail": 0,
      "brok": 2,
      "conf": 0,
-     "warn": 1,
-     "first": "symlink03    1  TBROK  :  symlink03.c:294: symlink(tfile_2,sfile_2) failed: errno=EPERM(1): Operation not permitted"
+     "warn": 0,
+     "first": "symlink03    1  TBROK  :  tst_tmpdir.c:270: tst_tmpdir: mkdtemp(/tmp/ltpwork/tmp/LTP_symXXXXXX) failed: errno=EACCES(13): Permission denied"
     },
     "host": {
      "verdict": "brok",
@@ -21062,20 +19449,20 @@
      "brok": 2,
      "conf": 0,
      "warn": 0,
-     "first": "symlink03    1  TBROK  :  tst_tmpdir.c:270: tst_tmpdir: mkdtemp(/tmp/ltp-host-ypraijdm/LTP_symXXXXXX) failed: errno=EACCES(13): Permission denied"
+     "first": "symlink03    1  TBROK  :  tst_tmpdir.c:270: tst_tmpdir: mkdtemp(/tmp/ltp-host-e60zpol8/LTP_symXXXXXX) failed: errno=EACCES(13): Permission denied"
     }
    },
    "symlink/symlink04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "symlink04.c:33: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21171,7 +19558,7 @@
      "brok": 1,
      "conf": 0,
      "warn": 2,
-     "first": "tgkill01.c:54: TBROK: pthread_create(0x7f0000000860,0,0x401430,0x7f0000000860) failed: EAGAIN/EWOULDBLOCK"
+     "first": "tgkill01.c:54: TBROK: pthread_create(0x7f0000001860,0,0x401430,0x7f0000001860) failed: EAGAIN/EWOULDBLOCK"
     },
     "host": {
      "verdict": "pass",
@@ -21403,15 +19790,15 @@
    },
    "truncate/truncate03": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 8,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "truncate03.c:88: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21427,15 +19814,15 @@
    },
    "truncate/truncate03_64": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 8,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "truncate03.c:88: TBROK: Failed to update the access/modification time on file 'testfile': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21451,15 +19838,15 @@
    },
    "umask/umask01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 511,
+     "pass": 1,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "umask01.c:49: TFAIL: File mode got 755, expected 777"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21547,15 +19934,15 @@
    },
    "unlink/unlink05": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 2,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "unlink05.c:23: TBROK: Failed to update the access/modification time on file 'tfile_77': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21571,15 +19958,15 @@
    },
    "unlink/unlink07": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 6,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "unlink07.c:51: TBROK: Failed to update the access/modification time on file 'file': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21595,15 +19982,15 @@
    },
    "unlink/unlink08": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 4,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "unlink08.c:62: TBROK: Failed to update the access/modification time on file 'unwrite_dir/file': ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21650,8 +20037,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), erofs, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -21667,15 +20054,15 @@
    },
    "unlinkat/unlinkat01": {
     "coal": {
-     "verdict": "fail",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
-     "fail": 7,
+     "pass": 7,
+     "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 2,
-     "first": "unlinkat01.c:80: TFAIL: unlinkat() failed: ENOSYS (38)"
+     "warn": 1,
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21818,8 +20205,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -21835,15 +20222,15 @@
    },
    "utime/utime07": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 5,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "utime07.c:27: TBROK: symlink(/tmp/ltpwork/tmp/LTP_utilnlIao,my_symlink0) failed: EPERM (1)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -21866,8 +20253,8 @@
      "fail": 0,
      "brok": 1,
      "conf": 0,
-     "warn": 2,
-     "first": "tst_device.c:452: TBROK: Failed to acquire device"
+     "warn": 1,
+     "first": "tst_test.c:1208: TBROK: mount((null), mntpoint, tmpfs, 33, 0) failed: EBUSY (16)"
     },
     "host": {
      "verdict": "pass",
@@ -22387,15 +20774,15 @@
    },
    "write/write04": {
     "coal": {
-     "verdict": "brok",
+     "verdict": "pass",
      "exit": 0,
      "signal": null,
-     "pass": 0,
+     "pass": 1,
      "fail": 0,
-     "brok": 1,
+     "brok": 0,
      "conf": 0,
      "warn": 1,
-     "first": "write04.c:40: TBROK: mknod() failed: ENOSYS (38)"
+     "first": ""
     },
     "host": {
      "verdict": "pass",
@@ -22490,7 +20877,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -22538,7 +20925,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -22562,7 +20949,7 @@
      "fail": 0,
      "brok": 0,
      "conf": 0,
-     "warn": 1,
+     "warn": 0,
      "first": ""
     },
     "host": {
@@ -22605,45 +20992,8 @@
  },
  "fuzz": {
   "seeds_run": 40,
-  "clean_seeds": 36,
-  "guest_runs": 65,
-  "cases": [
-   {
-    "seed": 3,
-    "signature": "ftruncate:EINVAL:EBADF",
-    "script": [
-     "ftruncate 3 -1"
-    ],
-    "host": "ftruncate 3 -1: EINVAL",
-    "coal": "ftruncate 3 -1: EBADF"
-   },
-   {
-    "seed": 15,
-    "signature": "rename:EBUSY:ENOENT",
-    "script": [
-     "rename p1 ."
-    ],
-    "host": "rename p1 .: EBUSY",
-    "coal": "rename p1 .: ENOENT"
-   },
-   {
-    "seed": 24,
-    "signature": "rename:ENOENT:EINVAL",
-    "script": [
-     "rename . d0/p1"
-    ],
-    "host": "rename . d0/p1: ENOENT",
-    "coal": "rename . d0/p1: EINVAL"
-   },
-   {
-    "seed": 27,
-    "signature": "rename:EBUSY:EINVAL",
-    "script": [
-     "rename . d1"
-    ],
-    "host": "rename . d1: EBUSY",
-    "coal": "rename . d1: EINVAL"
-   }
-  ]
+  "clean_seeds": 40,
+  "guest_runs": 40,
+  "cases": []
  }
 }

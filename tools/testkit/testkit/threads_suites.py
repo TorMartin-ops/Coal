@@ -27,7 +27,7 @@ def tests():
     out = []
     for prog in PROGRAMS:
         for libc in LIBCS:
-            path = "/tmp/thr/%s_%s" % (prog, libc)
+            path = "/thr/%s_%s" % (prog, libc)
             files = Files(lambda p=prog, l=libc, g=path: {g: _build(p, l)})
             out.append(Test("threads", "%s_%s" % (prog, libc), guest=GuestSpec(argv=[path], files=files, budget_s=300),
                             deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),

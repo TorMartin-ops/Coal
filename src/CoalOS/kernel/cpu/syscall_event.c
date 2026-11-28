@@ -18,7 +18,7 @@
 struct itimerspec { struct linux_timespec interval, value; };
 
 static long finish(long fd, int flags) {
-    if (fd >= 0 && (flags & FD_CLOEXEC_FL)) sys_fd_set_cloexec((int)fd, true);
+    if (fd >= 0 && (flags & FD_CLOEXEC_FL)) sys_set_cloexec((int)fd, true);
     return fd;
 }
 

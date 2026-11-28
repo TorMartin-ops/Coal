@@ -60,17 +60,23 @@ long sc_clone3(uintptr_t uargs, size_t size) {
 }
 
 long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
-    char kpath[PATH_MAX_SYS];
+    char *kpath = kmalloc(PATH_MAX_SYS);
     struct exec_args args;
+    struct kstat st;
     isr_frame_t *regs = user_regs();
+    long err;
 
-    long err = user_path(path, kpath, sizeof(kpath));
-    if (err) return err;
-    err = exec_args_copy(argv, envp, &args);
-    if (err) return err;
+    if (!kpath) return -ENOMEM;
+    err = copy_path_from_user((const char *)path, kpath, PATH_MAX_SYS);
+    if (!err) err = vfs_stat_at(NULL, kpath, LOOKUP_FOLLOW, &st);
+    if (!err) err = S_ISDIR(st.st_mode) ? -EACCES : !S_ISREG(st.st_mode) ? -EACCES : 0;
+    if (!err) err = vfs_access_at(NULL, kpath, MAY_EXEC, LOOKUP_FOLLOW, true);
+    if (!err) err = exec_args_copy(argv, envp, &args);
+    if (err) { kfree(kpath); return err; }
 
     err = process_execve(kpath, (const char *const *)args.argv, (const char *const *)args.envp, regs);
     exec_args_free(&args);
+    kfree(kpath);
     if (err == 0) {
         proc_exec_reset(get_current_process());
         return regs->rax;               /* the new image's initial rax */
@@ -81,8 +87,7 @@ long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
 void proc_exec_reset(pcb_t *p) {
     for (int sig = 1; sig <= NSIG; sig++)           /* handlers do not survive execve, ignored signals stay ignored */
         if (p->sighand->act[sig].handler != SIG_IGN) p->sighand->act[sig] = (struct sigact){0};
-    for (int fd = 0; fd < MAX_FD; fd++)
-        if (sys_fd_cloexec(fd)) sc_close(fd);
+    sys_close_on_exec();
     p->sigaltstack_sp = p->sigaltstack_size = 0;
 }
 

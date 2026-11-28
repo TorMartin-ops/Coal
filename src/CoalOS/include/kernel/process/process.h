@@ -15,13 +15,13 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/process/signal.h>
 #include <kernel/drivers/wait.h>
+#include <kernel/fs/vfs/vfs.h>
+#include <kernel/fs/vfs/sys_file.h>
 
 struct mm_struct;
-struct sys_file;
 
 #define NSIG 64
 
-#define MAX_FD              256
 #define KSTACK_PAGES        4
 #define PROCESS_KSTACK_SIZE (KSTACK_PAGES * PAGE_SIZE)
 
@@ -33,19 +33,11 @@ struct sys_file;
 /* waitpid options */
 #define WNOHANG 1
 
-#define CWD_MAX 256
-
 struct sigact { uintptr_t handler; uint64_t flags; uintptr_t restorer; uint64_t mask; };    /* = struct linux_sigaction */
 
 /* State a thread shares with others through clone flags. Each is reference counted: the last put frees it. */
-struct files {                        /* CLONE_FILES */
-    int      refs;
-    spinlock_t lock;
-    uint32_t cloexec[MAX_FD / 32];    /* bit n of word n/32: descriptor n is closed by execve */
-    struct sys_file *fd[MAX_FD];
-};
 struct sighand { int refs; struct sigact act[NSIG + 1]; };    /* CLONE_SIGHAND, indexed by signal number */
-struct fs_info { int refs; uint32_t umask; char cwd[CWD_MAX]; };    /* CLONE_FS */
+struct fs_info { int refs; uint32_t umask; struct path cwd; };    /* CLONE_FS */
 
 struct pcb;
 
@@ -116,11 +108,11 @@ typedef struct pcb {
     bool     no_new_privs;
 
     struct fs_info *fs;
-    struct files   *files;
+    struct files_struct *files;       /* descriptor table, shared by tasks created with CLONE_FILES */
+    char     name[16];                /* PR_SET_NAME; the basename of the executable at exec */
     struct mm_struct *mm;
     void    *page_directory_phys;     /* PML4, physical; NULL for kernel tasks: they run on any directory */
 
-    char     name[16];                /* PR_SET_NAME; the basename of the executable at exec */
 
     void    *kernel_stack_vaddr_top;
 } pcb_t;
@@ -222,8 +214,6 @@ int process_kill(int pid, int sig);
 int process_kill_from(int pid, int sig, uint32_t from);
 
 /* Reference counted state shared through clone flags. */
-struct files *files_alloc(void);
-void files_put(struct files *f);
 void sighand_put(struct sighand *h);
 void fs_put(struct fs_info *fs);
 

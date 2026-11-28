@@ -1,0 +1,328 @@
+/**
+ * @file dcache.c
+ * @brief Inodes and dentries: allocation, reference counting, the name hash and the unused-dentry cache.
+ *
+ * A dentry with no references stays findable on an LRU list (unless its file system asks otherwise), so a
+ * path of a slow file system is looked up once, not once per open. A dentry holds a reference on its parent;
+ * only leaves can therefore be unused, and freeing one may free a chain of parents.
+ */
+#include "vfs_internal.h"
+#include <kernel/drivers/timer/clock.h>
+#include <kernel/memory/kmalloc.h>
+#include <kernel/lib/string.h>
+
+#define HASH_SIZE 512u
+#define LRU_MAX   1024u
+
+spinlock_t dcache_lock;
+static struct dentry *hash_tab[HASH_SIZE];
+static struct dentry *lru_head, *lru_tail;
+static unsigned lru_count;
+static uint64_t seq_counter;
+
+void ktime_now(struct ktime *t) {
+    uint64_t ns = clock_realtime_ns();
+
+    t->sec = (int64_t)(ns / 1000000000u);
+    t->nsec = (int64_t)(ns % 1000000000u);
+}
+
+/* ---- inodes ----------------------------------------------------------------- */
+
+struct inode *inode_alloc(struct super_block *sb, const struct inode_ops *ops, uint32_t mode) {
+    struct inode *i = kmalloc(sizeof(*i));
+
+    if (!i) return NULL;
+    memset(i, 0, sizeof(*i));
+    i->refs = 1;
+    i->sb = sb;
+    i->ops = ops;
+    i->mode = mode;
+    i->nlink = 1;
+    i->ino = __atomic_add_fetch(&sb->next_ino, 1, __ATOMIC_RELAXED);
+    ktime_now(&i->atime);
+    i->mtime = i->ctime = i->atime;
+    return i;
+}
+
+void iput(struct inode *i) {
+    if (!i || __atomic_sub_fetch(&i->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+    if (i->ops && i->ops->evict) i->ops->evict(i);
+    kfree(i);
+}
+
+void inode_getattr(const struct inode *i, struct kstat *st) {
+    st->st_dev = i->sb->dev;
+    st->st_ino = i->ino;
+    st->st_mode = i->mode;
+    st->st_nlink = i->nlink;
+    st->st_uid = i->uid;
+    st->st_gid = i->gid;
+    st->st_rdev = i->rdev;
+    st->st_size = i->size;
+    st->st_blksize = 4096;
+    st->st_blocks = (i->size + 511) / 512;
+    st->st_atime = i->atime.sec;  st->st_atime_nsec = i->atime.nsec;
+    st->st_mtime = i->mtime.sec;  st->st_mtime_nsec = i->mtime.nsec;
+    st->st_ctime = i->ctime.sec;  st->st_ctime_nsec = i->ctime.nsec;
+}
+
+void inode_touch(struct inode *i, bool mtime) {
+    struct ktime now;
+
+    ktime_now(&now);
+    if (mtime) i->mtime = now;
+    i->ctime = now;
+}
+
+/* ---- dentries ----------------------------------------------------------------- */
+
+static uint32_t name_hash(const struct dentry *parent, const char *name, size_t len) {
+    uint32_t h = (uint32_t)((uintptr_t)parent >> 4) * 2654435761u;
+
+    while (len--) h = (h ^ (uint8_t)*name++) * 16777619u;
+    return h;
+}
+
+static void lru_remove(struct dentry *d) {
+    if (d->lru_prev) d->lru_prev->lru_next = d->lru_next; else lru_head = d->lru_next;
+    if (d->lru_next) d->lru_next->lru_prev = d->lru_prev; else lru_tail = d->lru_prev;
+    d->lru_next = d->lru_prev = NULL;
+    d->flags &= ~D_LRU;
+    lru_count--;
+}
+
+/* Takes d out of the hash, its parent's child list and the LRU. */
+static void unhash_locked(struct dentry *d) {
+    if (d->flags & D_LRU) lru_remove(d);
+    if (!(d->flags & D_HASHED)) return;
+    for (struct dentry **pp = &hash_tab[d->hash % HASH_SIZE]; *pp; pp = &(*pp)->hnext)
+        if (*pp == d) { *pp = d->hnext; break; }
+    d->hnext = NULL;
+    struct dentry *p = d->parent;
+    if (d->sib_prev) d->sib_prev->sib_next = d->sib_next; else p->child = d->sib_next;
+    if (d->sib_next) d->sib_next->sib_prev = d->sib_prev; else p->child_tail = d->sib_prev;
+    d->sib_next = d->sib_prev = NULL;
+    d->flags &= ~D_HASHED;
+}
+
+static void hash_locked(struct dentry *d) {
+    struct dentry *p = d->parent;
+
+    d->hash = name_hash(p, d->name, strlen(d->name));
+    d->hnext = hash_tab[d->hash % HASH_SIZE];
+    hash_tab[d->hash % HASH_SIZE] = d;
+    d->seq = ++seq_counter;
+    d->sib_prev = p->child_tail;
+    d->sib_next = NULL;
+    if (p->child_tail) p->child_tail->sib_next = d; else p->child = d;
+    p->child_tail = d;
+    d->flags |= D_HASHED;
+}
+
+struct dentry *d_alloc(struct dentry *parent, const char *name, size_t len) {
+    struct dentry *d = kmalloc(sizeof(*d));
+    char *n = kmalloc(len + 1);
+
+    if (!d || !n) { kfree(d); kfree(n); return NULL; }
+    memset(d, 0, sizeof(*d));
+    memcpy(n, name, len);
+    n[len] = '\0';
+    d->name = n;
+    d->refs = 1;
+    d->parent = parent;
+    if (parent) {
+        uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+        parent->refs++;
+        spinlock_release_irqrestore(&dcache_lock, fl);
+        d->sb = parent->sb;
+    }
+    return d;
+}
+
+void d_instantiate(struct dentry *d, struct inode *i, bool pin) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    d->inode = i;
+    if (!d->sb) d->sb = i->sb;
+    if (d->parent) hash_locked(d);
+    if (pin) { d->flags |= D_PIN; d->refs++; }
+    spinlock_release_irqrestore(&dcache_lock, fl);
+}
+
+struct dentry *dget(struct dentry *d) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    if (d->flags & D_LRU) lru_remove(d);
+    d->refs++;
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    return d;
+}
+
+static void dentry_free(struct dentry *d) {
+    iput(d->inode);
+    kfree(d->name);
+    kfree(d);
+}
+
+void dput(struct dentry *d) {
+    while (d) {
+        struct dentry *victim = NULL;
+        uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+        if (--d->refs > 0) { spinlock_release_irqrestore(&dcache_lock, fl); return; }
+        if ((d->flags & D_HASHED) && !(d->sb->flags & SB_NOCACHE) && d->inode) {
+            d->lru_prev = lru_tail;
+            d->lru_next = NULL;
+            if (lru_tail) lru_tail->lru_next = d; else lru_head = d;
+            lru_tail = d;
+            d->flags |= D_LRU;
+            if (++lru_count > LRU_MAX) { victim = lru_head; unhash_locked(victim); }
+        } else {
+            unhash_locked(d);
+            victim = d;
+        }
+        spinlock_release_irqrestore(&dcache_lock, fl);
+        if (!victim) return;
+        d = victim->parent;
+        dentry_free(victim);
+    }
+}
+
+void d_delete(struct dentry *d) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    unhash_locked(d);
+    if (d->flags & D_PIN) { d->flags &= ~D_PIN; d->refs--; }       /* the caller still holds its own */
+    spinlock_release_irqrestore(&dcache_lock, fl);
+}
+
+struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len) {
+    uint32_t h = name_hash(parent, name, len);
+    struct dentry *d;
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    for (d = hash_tab[h % HASH_SIZE]; d; d = d->hnext) {
+        if (d->hash == h && d->parent == parent && strlen(d->name) == len && !memcmp(d->name, name, len)) {
+            if (d->flags & D_LRU) lru_remove(d);
+            d->refs++;
+            break;
+        }
+    }
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    return d;
+}
+
+/* Re-parents d under np with the given name. name may be NULL to keep it. Caller holds the rename lock. */
+static void rehash_as(struct dentry *d, struct dentry *np, char *name) {
+    struct dentry *old = d->parent;
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    unhash_locked(d);
+    if (np != old) np->refs++;
+    d->parent = np;
+    if (name) { char *o = d->name; d->name = name; name = o; }
+    hash_locked(d);
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    if (np != old) dput(old);
+    kfree(name);
+}
+
+void d_move(struct dentry *d, struct dentry *np, const char *name) {
+    size_t len = strlen(name);
+    char *n = kmalloc(len + 1);
+
+    if (!n) return;                                     /* the old name stays: the entry still resolves */
+    memcpy(n, name, len + 1);
+    rehash_as(d, np, n);
+}
+
+void d_exchange(struct dentry *a, struct dentry *b) {
+    struct dentry *pa = a->parent, *pb = b->parent;
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+    char *na = a->name, *nb = b->name;
+
+    unhash_locked(a);
+    unhash_locked(b);
+    a->parent = pb;
+    b->parent = pa;
+    a->name = nb;
+    b->name = na;
+    hash_locked(a);
+    hash_locked(b);
+    if (pa != pb) { pa->refs++; pb->refs++; }           /* each child now holds the other parent ... */
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    if (pa != pb) { dput(pa); dput(pb); }               /* ... and gives up its old one: net zero */
+}
+
+/* Frees every unused dentry of sb (unmount). */
+void dcache_purge_sb(struct super_block *sb) {
+    for (;;) {
+        struct dentry *d, *parent;
+        uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+        for (d = lru_head; d && d->sb != sb; d = d->lru_next) { }
+        if (d) unhash_locked(d);
+        spinlock_release_irqrestore(&dcache_lock, fl);
+        if (!d) return;
+        parent = d->parent;
+        dentry_free(d);
+        dput(parent);
+    }
+}
+
+/* Absolute path of p, built from the end of buf. -ENOENT if a component has been removed. */
+int d_path(const struct path *p, char *buf, size_t size) {
+    struct mount *m = p->mnt;
+    struct dentry *d = p->dentry;
+    size_t pos = size;
+    int rc = 0;
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    if (pos) buf[--pos] = '\0';
+    for (;;) {
+        if (d == m->root) {
+            if (!m->parent) break;
+            d = m->mountpoint;
+            m = m->parent;
+            continue;
+        }
+        if (!(d->flags & D_HASHED)) { rc = -ENOENT; break; }
+        size_t len = strlen(d->name);
+        if (pos < len + 1) { rc = -ERANGE; break; }
+        pos -= len;
+        memcpy(buf + pos, d->name, len);
+        buf[--pos] = '/';
+        d = d->parent;
+    }
+    if (rc == 0 && pos == size - 1) {
+        if (pos == 0) rc = -ERANGE; else buf[--pos] = '/';
+    }
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    if (rc) return rc;
+    memmove(buf, buf + pos, size - pos);
+    return (int)(size - pos);
+}
+
+void path_get(const struct path *p) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    p->mnt->refs++;
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    dget(p->dentry);
+}
+
+void mnt_put(struct mount *m) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    m->refs--;
+    spinlock_release_irqrestore(&dcache_lock, fl);
+}
+
+void path_put(struct path *p) {
+    if (!p->mnt) return;
+    dput(p->dentry);
+    mnt_put(p->mnt);
+    p->mnt = NULL;
+    p->dentry = NULL;
+}

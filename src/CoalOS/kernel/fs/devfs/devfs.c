@@ -32,7 +32,9 @@ int devfs_register_char(const char *name, const devfs_char_ops_t *ops) {
 
 /* ---- Driver --------------------------------------------------------------- */
 
-static void *devfs_mount(const char *device) { return nodes; }
+static struct devfs_node shm_node = { "shm", NULL };     /* an empty directory: the mount point of /dev/shm */
+
+static void *devfs_mount(const char *device, const char *opts) { return nodes; }
 static int devfs_unmount(void *fs) { return 0; }
 
 static int devfs_open(void *fs, const char *path, int flags, mode_t mode, vnode_t *v) {
@@ -40,6 +42,12 @@ static int devfs_open(void *fs, const char *path, int flags, mode_t mode, vnode_
     if (!*path) {
         if ((flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
         v->data = NULL;
+        v->type = S_IFDIR;
+        return 0;
+    }
+    if (strcmp(path, "shm") == 0) {
+        if ((flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
+        v->data = &shm_node;
         v->type = S_IFDIR;
         return 0;
     }
@@ -80,11 +88,15 @@ static uint32_t devfs_poll(vnode_t *v) {
 }
 
 static int devfs_readdir(vnode_t *dir, off_t *pos, struct vfs_dirent *out) {
-    if (*pos >= 2 + node_count) return 0;
+    if (*pos >= 2 + node_count + (dir->data ? 0 : 1) || (dir->data && *pos >= 2)) return 0;
     if (*pos < 2) {
         strcpy(out->name, *pos == 0 ? "." : "..");
         out->type = DT_DIR;
         out->ino = 1;
+    } else if (*pos - 2 == node_count) {
+        strcpy(out->name, "shm");
+        out->type = DT_DIR;
+        out->ino = 1000;
     } else {
         strcpy(out->name, nodes[*pos - 2].name);
         out->type = DT_CHR;
@@ -96,10 +108,10 @@ static int devfs_readdir(vnode_t *dir, off_t *pos, struct vfs_dirent *out) {
 
 static int devfs_getattr(vnode_t *v, struct kstat *st) {
     const devfs_char_ops_t *o = ops_of(v);
-    st->st_mode = o ? S_IFCHR | 0666 : S_IFDIR | 0755;
     st->st_nlink = o ? 1 : 2;
     st->st_rdev = o ? o->rdev : 0;
-    st->st_ino = o ? (uint64_t)((struct devfs_node *)v->data - nodes) + 2 : 1;
+    st->st_ino = o ? (uint64_t)((struct devfs_node *)v->data - nodes) + 2 : v->data ? 1000 : 1;
+    st->st_mode = o ? S_IFCHR | 0666 : S_IFDIR | (v->data ? 01777 : 0755);
     st->st_blksize = 1024;
     st->st_atime = st->st_mtime = st->st_ctime = vfs_time();
     return 0;
@@ -108,6 +120,7 @@ static int devfs_getattr(vnode_t *v, struct kstat *st) {
 static vfs_driver_t devfs_driver = {
     .fs_name = "devfs",
     .magic = 0x1373,                                /* DEVFS_SUPER_MAGIC */
+    .sb_flags = SB_PERMISSIVE,
     .mount = devfs_mount,
     .unmount = devfs_unmount,
     .open = devfs_open,
@@ -187,4 +200,16 @@ int devfs_init(void) {
     if (rc == 0) rc = devfs_register_char("ttyS0", &ttyS0_ops);
     if (rc == 0) rc = devfs_register_char("ttyS1", &ttyS1_ops);
     return rc;
+}
+
+/* A character device by number, for device nodes made with mknod. */
+int devfs_open_rdev(uint32_t rdev, vnode_t *v) {
+    for (int i = 0; i < node_count; i++) {
+        if (nodes[i].ops->rdev != rdev) continue;
+        v->data = &nodes[i];
+        v->type = S_IFCHR;
+        v->fs_driver = &devfs_driver;
+        return 0;
+    }
+    return -ENXIO;
 }

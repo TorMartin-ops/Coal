@@ -59,7 +59,7 @@ static ssize_t eventfd_read(vnode_t *v, off_t pos, void *buf, size_t len) {
     if (len < 8) return -EINVAL;
     uintptr_t f = spinlock_acquire_irqsave(&e->lock);
     while (!e->count && !rc)
-        rc = e->nonblock ? -EAGAIN : drv_wait_locked(&e->wait, &e->lock, f);
+        rc = e->nonblock ? -EAGAIN : drv_wait_locked(&e->wait, &e->lock);
     if (e->count) {
         uint64_t n = e->semaphore ? 1 : e->count;
         e->count -= n;
@@ -83,7 +83,7 @@ static ssize_t eventfd_write(vnode_t *v, off_t pos, const void *buf, size_t len)
     uintptr_t f = spinlock_acquire_irqsave(&e->lock);
     while (e->count > ~0ull - 1 - n && rc == 8)         /* the sum must stay below 2^64 - 1 */
         if (e->nonblock) rc = -EAGAIN;
-        else if (drv_wait_locked(&e->wait, &e->lock, f)) rc = -EINTR;
+        else if (drv_wait_locked(&e->wait, &e->lock)) rc = -EINTR;
     if (rc == 8) {
         e->count += n;
         drv_wake_all(&e->wait);
@@ -172,7 +172,7 @@ static ssize_t timerfd_read(vnode_t *v, off_t pos, void *buf, size_t len) {
     if (len < 8) return -EINVAL;
     uintptr_t f = spinlock_acquire_irqsave(&t->lock);
     while (!t->count && !rc)
-        rc = t->nonblock ? -EAGAIN : drv_wait_locked(&t->wait, &t->lock, f);
+        rc = t->nonblock ? -EAGAIN : drv_wait_locked(&t->wait, &t->lock);
     if (t->count) {
         memcpy(buf, &t->count, 8);
         t->count = 0;

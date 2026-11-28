@@ -23,9 +23,9 @@ typedef struct drv_waitq {
  *  and returns -EINTR itself. Before the scheduler runs it halts until the next interrupt. */
 int drv_wait(drv_waitq_t *q);
 
-/** drv_wait() for a caller that holds `lock` (taken with spinlock_acquire_irqsave(), which returned `flags`): the lock is dropped
- *  while sleeping and held again on return, interrupts stay off throughout. Returns 0 or -EINTR as drv_wait() does. */
-int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock, uintptr_t flags);
+/** Sleeps on q with `lock` held (taken with spinlock_acquire_irqsave, so interrupts are off). The lock is dropped while
+ *  asleep and held again on return; interrupts stay off. Returns like drv_wait(). */
+int drv_wait_locked(drv_waitq_t *q, spinlock_t *lock);
 
 /** Like drv_wait(), but returns after ms milliseconds at the latest. IRQs disabled. */
 int drv_wait_timeout(drv_waitq_t *q, uint32_t ms);
