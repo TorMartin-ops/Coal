@@ -106,7 +106,6 @@ madvise/madvise03
 madvise/madvise08
 madvise/madvise10
 madvise/madvise12
-mkdir/mkdir02
 mkdir/mkdir03
 mkdir/mkdir09
 mkdirat/mkdirat02
