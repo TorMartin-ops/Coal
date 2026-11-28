@@ -214,7 +214,27 @@ def sockets():
     a.close()
     b.close()
 
-    # AF_UNIX: socketpair only; named AF_UNIX sockets are not implemented (docs/syscalls.md)
+    path = "/tmp/py.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(2)
+
+    def echo_once(s):
+        c, _ = s.accept()
+        c.sendall(c.recv(100).upper())
+        c.close()
+
+    t = threading.Thread(target=echo_once, args=(srv,))
+    t.start()
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(path)
+    c.sendall(b"unix echo")
+    check(c.recv(100) == b"UNIX ECHO", "AF_UNIX named stream")
+    c.close()
+    t.join()
+    srv.close()
+    os.unlink(path)
+
     a, b = socket.socketpair()
     check(a.getsockname() == "" or a.family == socket.AF_UNIX, "socketpair family")
     payload = bytes(range(256)) * 400
