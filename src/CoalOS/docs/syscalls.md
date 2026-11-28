@@ -133,7 +133,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 262 | newfstatat | `sc_newfstatat` | AT_FDCWD and absolute paths |
 | 263 | unlinkat | `sc_unlinkat` | AT_REMOVEDIR |
 | 264 | renameat | `sc_renameat` |  |
-| 265 | linkat | `sc_linkat` | tmpfs only; an empty old path (AT_EMPTY_PATH) gives ENOENT |
+| 265 | linkat | `sc_linkat` | tmpfs only; AT_EMPTY_PATH links the descriptor's file (root only, else ENOENT) |
 | 266 | symlinkat | `sc_symlinkat` | tmpfs only |
 | 267 | readlinkat | `sc_readlinkat` | an empty path reads an O_PATH symlink descriptor |
 | 268 | fchmodat | `sc_fchmodat` |  |
