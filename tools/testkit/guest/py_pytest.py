@@ -40,6 +40,21 @@ os.chdir("/tmp/proj")
 sys.path.insert(0, "/tmp/proj")
 import pytest  # noqa: E402
 
-rc = pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir=/tmp/proj", "tests"])
-print("py_pytest: %d passed, %d failed" % (6 if rc == 0 else 0, 0 if rc == 0 else 1), flush=True)
-sys.exit(int(rc))
+
+
+class Count:
+    """Own reporting: pytest's summary line carries wall time, which is not deterministic."""
+    passed = failed = 0
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" or (report.when == "setup" and report.outcome != "passed"):
+            if report.passed:
+                Count.passed += 1
+            else:
+                Count.failed += 1
+                print("FAIL: " + report.nodeid + "\n" + str(report.longrepr), flush=True)
+
+
+rc = pytest.main(["-p", "no:terminal", "-p", "no:cacheprovider", "--rootdir=/tmp/proj", "tests"], plugins=[Count()])
+print("py_pytest: %d passed, %d failed" % (Count.passed, Count.failed), flush=True)
+sys.exit(int(rc) if Count.failed or rc else 0)
