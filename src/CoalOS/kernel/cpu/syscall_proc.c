@@ -9,6 +9,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 #include <kernel/drivers/timer/clock.h>
+#include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/timer.h>
 
 #define WUNTRACED   2
@@ -386,7 +387,8 @@ long sc_getrusage(int who, uintptr_t uru) {
 
 static uint64_t itimer_left_ns(tgroup_t *tg) {
     if (!timer_pending(&tg->itimer_real)) return 0;
-    int32_t ms = (int32_t)(tg->itimer_real.expires - (uint32_t)(clock_monotonic_ns() / 1000000ull));
+    /* timer_add() counts from the next whole millisecond, so the elapsed time is measured the same way */
+    int32_t ms = (int32_t)(tg->itimer_real.expires - (uint32_t)((clock_ns() + 999999ull) / 1000000ull));
     return ms > 0 ? (uint64_t)ms * 1000000ull : 1000000ull;
 }
 
