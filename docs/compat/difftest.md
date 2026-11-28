@@ -293,4 +293,4 @@ All 40 seeds are clean on this kernel: the rename of `.`, `rmdir .` and `link` d
 2. Block devices for LTP (`Failed to acquire device`, loop and mkfs) and `/proc/config.gz`: the two largest remaining LTP blockers.
 3. Links, owners and modes on the FAT root, or a writable root: the last `path` and `ids` divergences.
 4. alarm/setitimer/getitimer with SIGALRM, `ppoll`, `getrusage`, more clock ids, `mlock`/`msync`/`mremap`, shared file mappings.
-5. Leases (`F_SETLEASE`), `O_TMPFILE`, collection of in-flight AF_UNIX descriptor cycles.
+5. Leases (`F_SETLEASE`), `O_TMPFILE`.

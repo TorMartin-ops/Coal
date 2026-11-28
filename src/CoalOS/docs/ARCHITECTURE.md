@@ -155,7 +155,10 @@ reports 0644/0755 from the read-only attribute.
   freed after the lock is dropped.
 - Lifetime: a socket is reference counted by the descriptor, by its peer, and by the accept queue of a listener.
   Descriptors in flight (`SCM_RIGHTS`) hold a reference to the open file, so a socket sent over a socket stays
-  alive until received or the receiver closes. A cycle of sockets that carry each other is not collected.
+  alive until received or the receiver closes. A cycle of sockets that carry each other (or a socket sent over itself) is found by a collector (`unix_gc`) that
+  runs when a descriptor closes while messages carrying descriptors are queued: a socket whose open file is held only by
+  queued messages is a candidate, sockets reachable from a descriptor or a listener are live, and the queues of the rest are
+  dropped.
 - Control messages: `SCM_RIGHTS`, `SCM_CREDENTIALS` (a non-root sender may only pass its own pid, uid and gid), `SO_PASSCRED`, `SO_PEERCRED` (recorded at `connect`/`socketpair`).
 
 ## Drivers

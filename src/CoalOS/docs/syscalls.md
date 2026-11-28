@@ -187,7 +187,7 @@ Behaviour worth knowing:
   `shutdown`. A datagram larger than the send buffer gives `EMSGSIZE`. A pathname socket is an `S_IFSOCK` inode on a tmpfs (or
   an unlinkable name), so `bind` on an existing name gives `EADDRINUSE` and `connect` to a non-socket `ECONNREFUSED`.
   Descriptors in flight count as references, so a socket that is only in flight stays alive; a cycle of
-  sockets carried by each other is not collected.
+  sockets carried by each other is freed when a descriptor closes.
 - `rmdir` and `rename` over an open directory follow Linux: the open descriptor then sees an
   empty directory with `st_nlink` 0.
 - `select` and `pselect6` accept descriptors below 32 (`EBADF` above) and report only read,

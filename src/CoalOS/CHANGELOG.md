@@ -16,8 +16,8 @@
   with deadlock detection.
 - AF_UNIX: stream, dgram and seqpacket sockets with pathname and abstract names, `socketpair`, `SCM_RIGHTS`,
   `SCM_CREDENTIALS`, `SO_PASSCRED`, `SO_PEERCRED`, `MSG_PEEK`/`MSG_TRUNC`/`MSG_CTRUNC`, `EMSGSIZE`, and
-  `poll` support. `socketpair` is no longer a pair of pipes. Known gap: sockets that only carry each other in
-  flight are never freed.
+  `poll` support. `socketpair` is no longer a pair of pipes. Sockets that only carry each other in flight
+  are collected when a descriptor closes. `linkat` accepts `AT_EMPTY_PATH`.
 - Test kit: `/tmp` is tmpfs, so the conformance, difftest and fuzz suites stage their files under `/conf`,
   `/dt` and `/fz`. New corpus programs `vfsat`, `locks`, `perm` and `usock2`; the conformance cases
   `files/symlink`, `files/hard_link` and `files/chmod_exec_bit` pass.
