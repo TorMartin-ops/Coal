@@ -27,6 +27,7 @@
   `/proc/<pid>/task`, `set_tid_address`, `set_robust_list`/`get_robust_list` with owner-died handling at
   thread exit, `CLONE_CHILD_CLEARTID` wake-ups, `CLONE_VFORK`, `sched_getaffinity`/`sched_setaffinity` for the
   single CPU, `rseq` answers `ENOSYS`. Descriptor table, handlers and cwd are shared by reference count.
+- `MAP_GROWSDOWN` mappings grow on fault like the stack, keeping a 1 MiB gap to the mapping below; `RLIMIT_CORE` is stored.
 - `futex` (`WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, private and
   shared, absolute and relative timeouts).
 - `epoll` (`epoll_create`, `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `epoll_pwait2`), `eventfd`,

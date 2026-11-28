@@ -21,6 +21,7 @@ static int slot(uint32_t resource) {
     case RLIMIT_AS:    return RL_AS;
     case RLIMIT_FSIZE: return RL_FSIZE;
     case RLIMIT_NOFILE: return RL_NOFILE;
+    case RLIMIT_CORE:  return RL_CORE;                  /* stored only: Coal writes no core files */
     default:           return -1;
     }
 }
@@ -38,6 +39,7 @@ static uint32_t cpu_deadline(const tgroup_t *p, uint32_t used_ms) {
 void rlimit_init(tgroup_t *p) {
     for (int i = 0; i < RL_COUNT; i++) p->rlim[i] = (struct rlim){ RLIM_INFINITY, RLIM_INFINITY };
     p->rlim[RL_NOFILE] = (struct rlim){ 1024, 4096 };
+    p->rlim[RL_CORE] = (struct rlim){ 0, RLIM_INFINITY };
     p->cpu_ms = p->cpu_ns_rem = 0;
     p->cpu_next = NEVER;
 }

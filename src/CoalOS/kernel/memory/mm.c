@@ -341,6 +341,8 @@ intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_f
 
 /* --- Faults ------------------------------------------------------------------- */
 
+#define STACK_GUARD_GAP (256ul * PAGE_SIZE)
+
 /* Grow the stack VMA just above addr down to cover it. */
 static vma_struct_t *grow_stack(mm_struct_t *mm, uintptr_t addr) {
     vma_struct_t *v = rbtree_find_first_above(mm->vma_tree.root, addr);
@@ -348,6 +350,8 @@ static vma_struct_t *grow_stack(mm_struct_t *mm, uintptr_t addr) {
     if (!v || !(v->vm_flags & VM_GROWS_DOWN) || low < USER_SPACE_MIN ||
         v->vm_end - low > MM_STACK_MAX)
         return NULL;
+    uintptr_t gap = low > STACK_GUARD_GAP ? low - STACK_GUARD_GAP : 0;
+    if (rbtree_find_overlap(mm->vma_tree.root, gap, low)) return NULL;     /* like Linux: keep a gap below a growing stack */
     v->vm_start = low;      /* no VMA lies between addr and v, so tree order is unchanged */
     return v;
 }

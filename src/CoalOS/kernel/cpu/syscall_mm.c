@@ -41,6 +41,7 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
     if (file && (off < 0 || (off & (PAGE_SIZE - 1)))) return -EINVAL;
     len = PAGE_ALIGN_UP(len);
     if (flags & MAP_SHARED) vm |= VM_SHARED;
+    if (flags & MAP_GROWSDOWN) vm |= VM_GROWS_DOWN;
 
     if (!rlimit_vm_allowed(get_current_process(), len)) return -ENOMEM;
     mm_struct_t *mm = get_current_process()->mm;

@@ -25,12 +25,13 @@ struct tgroup;
 
 #define RLIMIT_CPU    0
 #define RLIMIT_FSIZE  1
+#define RLIMIT_CORE   4
 #define RLIMIT_NPROC  6
 #define RLIMIT_NOFILE 7
 #define RLIMIT_AS     9
 #define RLIMIT_NLIMITS 16
 
-enum { RL_CPU, RL_NPROC, RL_AS, RL_FSIZE, RL_NOFILE, RL_COUNT };        /* index into tgroup.rlim */
+enum { RL_CPU, RL_NPROC, RL_AS, RL_FSIZE, RL_NOFILE, RL_CORE, RL_COUNT };        /* index into tgroup.rlim */
 #define RL_HIT(r) (1u << (r))
 
 struct rlim { uint64_t cur, max; };
