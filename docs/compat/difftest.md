@@ -194,7 +194,7 @@ Verdicts in Coal after: 292 pass, 97 fail, 184 brok, 59 conf, 6 timeout, 7 no re
 
 ## Syscall corpus
 
-28 programs (20 area programs, 8 regression programs), 1354 trace lines, 76 diverging (6%). Each `reg_*` program is a divergence that existed on the base commit and is now clean. Divergences are counted from `tools/testkit/baselines/difftest_known_divergences.txt`; a program with no row below has none.
+30 programs (20 area programs, 10 regression programs), 1369 trace lines, 76 diverging (6%). Each `reg_*` program is a divergence that existed on the base commit and is now clean. Divergences are counted from `tools/testkit/baselines/difftest_known_divergences.txt`; a program with no row below has none.
 
 ### Per program
 
@@ -221,13 +221,15 @@ Verdicts in Coal after: 292 pass, 97 fail, 184 brok, 59 conf, 6 timeout, 7 no re
 | reg_mmap_file | 10 | 0 | 0 | 0 | 0 | 0 |
 | reg_mmap_shared | 4 | 0 | 0 | 0 | 0 | 0 |
 | reg_procfs | 7 | 0 | 0 | 0 | 0 | 0 |
+| reg_rlimit_cpu | 6 | 0 | 0 | 0 | 0 | 0 |
+| reg_sigreturn_regs | 3 | 0 | 0 | 0 | 0 | 0 |
 | reg_truncate | 26 | 0 | 0 | 0 | 0 | 0 |
 | rlimit | 45 | 0 | 0 | 0 | 0 | 0 |
 | signals | 54 | 4 | 1 | 0 | 3 | 0 |
 | time | 39 | 13 | 6 | 0 | 7 | 0 |
 | usock | 63 | 0 | 0 | 0 | 0 | 0 |
 | usock2 | 65 | 0 | 0 | 0 | 0 | 0 |
-| vfsat | 121 | 0 | 0 | 0 | 0 | 0 |
+| vfsat | 127 | 0 | 0 | 0 | 0 | 0 |
 
 ### Per syscall (top 30 of 54)
 
