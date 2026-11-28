@@ -65,6 +65,7 @@ class GuestSpec:
     cmdline: list = field(default_factory=list)
     accel: str = "tcg"             # tcg (deterministic) | kvm (fast, not repeatable)
     files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto a private copy of the disk image
+    image: object = None           # optional function(base disk path) -> path of the disk image to boot instead
 
 
 @dataclass
@@ -182,6 +183,8 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
 
     The guest enforces spec.budget_s in guest time. The host watchdog (wall_s, default generous and scaled by host
     load) only catches a guest that stopped making progress at all, such as a hung kernel without timers."""
+    if spec.image:
+        disk = spec.image(disk)         # built before the slot is taken: it is host work, not a guest
     own_slot = slot is None
     slot = slot or slots.acquire("guest")
     created = workdir is None

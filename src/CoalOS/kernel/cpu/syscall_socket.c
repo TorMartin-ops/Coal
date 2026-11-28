@@ -216,7 +216,11 @@ static long name_of(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, bool peer) {
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) return r;
+    if (!s) {
+        if (r != -ENOTSOCK || !is_socketpair(fd)) return r;
+        const uint8_t unnamed[2] = { AF_UNIX, 0 };          /* a socketpair end has no address */
+        return put_raw_addr(uaddr, ulen, unnamed, sizeof(unnamed));
+    }
     if (s->ops) {
         uint8_t raw[RAW_ADDR_MAX];
         size_t rlen;
@@ -328,7 +332,7 @@ long sc_setsockopt(uint32_t fd, int level, int name, uintptr_t uval, uint32_t le
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) return r;
+    if (!s) return r == -ENOTSOCK && is_socketpair(fd) ? 0 : r;     /* options of a socketpair end are accepted and ignored */
     if (len > OPT_MAX) r = -EINVAL;
     else if (len && copy_from_user(val, (const void *)uval, len) != 0) r = -EFAULT;
     else r = sock_setopt(s, (int)level, (int)name, val, len);
@@ -344,7 +348,22 @@ long sc_getsockopt(uint32_t fd, int level, int name, uintptr_t uval, uintptr_t u
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
 
-    if (!s) return r;
+    if (!s) {
+        int v;
+
+        if (r != -ENOTSOCK || !is_socketpair(fd)) return r;
+        if (level != SOL_SOCKET) return -ENOPROTOOPT;
+        switch (name) {
+        case SO_TYPE: v = SOCK_STREAM; break;
+        case SO_ERROR: v = 0; break;
+        case SO_RCVBUF: case SO_SNDBUF: v = 212992; break;
+        default: return -ENOPROTOOPT;
+        }
+        if (copy_from_user(&len, (const void *)ulen, sizeof(len)) != 0) return -EFAULT;
+        len = MIN(len, (uint32_t)sizeof(v));
+        if (copy_to_user((void *)uval, &v, len) != 0 || copy_to_user((void *)ulen, &len, sizeof(len)) != 0) return -EFAULT;
+        return 0;
+    }
     if (copy_from_user(&len, (const void *)ulen, sizeof(len)) != 0) r = -EFAULT;
     else {
         n = len < OPT_MAX ? len : OPT_MAX;
