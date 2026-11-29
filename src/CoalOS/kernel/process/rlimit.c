@@ -39,7 +39,6 @@ static uint32_t cpu_deadline(const tgroup_t *p, uint32_t used_ms) {
 void rlimit_init(tgroup_t *p) {
     for (int i = 0; i < RL_COUNT; i++) p->rlim[i] = (struct rlim){ RLIM_INFINITY, RLIM_INFINITY };
     p->rlim[RL_NOFILE] = (struct rlim){ 1024, 4096 };
-    p->rlim[RL_CORE] = (struct rlim){ 0, RLIM_INFINITY };
     p->cpu_ms = p->cpu_ns_rem = 0;
     p->cpu_next = NEVER;
 }
