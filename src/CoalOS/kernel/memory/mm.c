@@ -207,10 +207,13 @@ int remove_vma_range(mm_struct_t *mm, uintptr_t start, size_t length) {
             v->vm_start = end;
         }
     }
+    /* The pages go in the same critical section: once the range is free in the VMA tree another thread may map it
+     * again, and must not find the old pages (or have its new ones unmapped by us). */
+    int rc = paging_unmap_range(mm->pgd_phys, start, end - start) ? -EINVAL : 0;
     spinlock_release_irqrestore(&mm->lock, flags);
 
     kfree(spare);
-    return paging_unmap_range(mm->pgd_phys, start, end - start) ? -EINVAL : 0;
+    return rc;
 }
 
 /* Splits v at addr (inside it): v keeps the lower part, `upper` becomes the higher one. */
@@ -256,21 +259,22 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
             a = v->vm_end;
         }
     }
+    if (!rc) {
+        /* Present pages get the new rights; copy-on-write pages stay read-only so that the write fault copies. */
+        for (uintptr_t a = start; a < end; a += PAGE_SIZE) {
+            pte_t *pte = paging_pte(mm->pgd_phys, a, false);
+            if (!pte || !(*pte & PAGE_PRESENT))
+                continue;
+            uint64_t keep = *pte & (PAGING_ADDR_MASK | PAGE_ACCESSED | PAGE_DIRTY | PAGE_COW);
+            *pte = keep | ((*pte & PAGE_COW) ? prot & ~PAGE_RW : prot);
+            paging_invalidate_page((void *)a);
+        }
+    }
     spinlock_release_irqrestore(&mm->lock, flags);
     kfree(spare[0]);
     kfree(spare[1]);
     if (rc)
         return rc;
-
-    /* Present pages get the new rights; copy-on-write pages stay read-only so that the write fault copies. */
-    for (uintptr_t a = start; a < end; a += PAGE_SIZE) {
-        pte_t *pte = paging_pte(mm->pgd_phys, a, false);
-        if (!pte || !(*pte & PAGE_PRESENT))
-            continue;
-        uint64_t keep = *pte & (PAGING_ADDR_MASK | PAGE_ACCESSED | PAGE_DIRTY | PAGE_COW);
-        *pte = keep | ((*pte & PAGE_COW) ? prot & ~PAGE_RW : prot);
-        paging_invalidate_page((void *)a);
-    }
     return 0;
 }
 
@@ -409,35 +413,40 @@ static int resolve(mm_struct_t *mm, uint64_t prot, uintptr_t page, bool write, u
     return VM_FAULT_OK;
 }
 
-/* resolve(); if memory is short the OOM killer frees some and the allocation is tried again. */
-static int resolve_or_kill(mm_struct_t *mm, uint64_t prot, uintptr_t page, bool write, uintptr_t around) {
-    int r;
-
-    for (int i = 0; (r = resolve(mm, prot, page, write, around)) == VM_FAULT_OOM && i < OOM_RETRIES && oom_make_room(); i++) { }
-    return r;
-}
-
 static bool vma_allows(const vma_struct_t *v, bool write, bool fetch) {
     if (fetch) return (v->vm_flags & VM_EXEC) && !(v->vm_flags & VM_FILEBACKED);   /* a fetch from a no-exec page would fault forever */
     return !(v->vm_flags & VM_FILEBACKED) &&
            (write ? (v->vm_flags & VM_WRITE) : (v->vm_flags & (VM_READ | VM_EXEC | VM_WRITE)));
 }
 
+/* Makes the page of addr usable. The VMA check and the page-table update happen under mm->lock: the kernel is preemptible
+ * and a thread sharing the mm may fault the same page, so an unlocked demand-zero or COW fix could replace a page that
+ * the other thread has already written to, or map memory that a concurrent munmap has just removed.
+ * If memory is short the OOM killer frees some (outside the lock) and the fault is tried again from the lookup. */
+static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, bool neighbours) {
+    int r;
+
+    for (int i = 0;; i++) {
+        uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+        vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
+        if (!v)
+            v = grow_stack(mm, addr);
+        if (!v || !vma_allows(v, write, fetch)) {
+            spinlock_release_irqrestore(&mm->lock, flags);
+            return VM_FAULT_SEGV;
+        }
+        r = resolve(mm, v->page_prot, PAGE_ALIGN_DOWN(addr), write,
+                    neighbours && !(v->vm_flags & VM_GROWS_DOWN) ? v->vm_end : 0);
+        spinlock_release_irqrestore(&mm->lock, flags);
+        if (r != VM_FAULT_OOM || i >= OOM_RETRIES || !oom_make_room())
+            return r;
+    }
+}
+
 int mm_fault(mm_struct_t *mm, uintptr_t addr, uint32_t error_code) {
     if (addr >= USER_SPACE_MAX)
         return VM_FAULT_SEGV;
-    bool write = error_code & PAGE_FAULT_WRITE, fetch = error_code & PAGE_FAULT_INSTR;
-
-    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
-    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
-    if (!v)
-        v = grow_stack(mm, addr);
-    bool ok = v && vma_allows(v, write, fetch);
-    uint64_t prot = ok ? v->page_prot : 0;
-    uintptr_t around = ok && !(v->vm_flags & VM_GROWS_DOWN) ? v->vm_end : 0;
-    spinlock_release_irqrestore(&mm->lock, flags);
-
-    return ok ? resolve_or_kill(mm, prot, PAGE_ALIGN_DOWN(addr), write, around) : VM_FAULT_SEGV;
+    return fault_page(mm, addr, error_code & PAGE_FAULT_WRITE, error_code & PAGE_FAULT_INSTR, true);
 }
 
 bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool populate) {
@@ -452,7 +461,6 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, a);
         bool ok = v && vma_allows(v, write, false);
         uintptr_t seg_end = ok ? (v->vm_end < end ? v->vm_end : end) : 0;
-        uint64_t prot = ok ? v->page_prot : 0;
         spinlock_release_irqrestore(&mm->lock, flags);
         if (!ok)
             return false;
@@ -461,7 +469,7 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
             for (uintptr_t p = PAGE_ALIGN_DOWN(a); p < seg_end; p += PAGE_SIZE) {
                 pte_t *pte = paging_pte(mm->pgd_phys, p, false);
                 if ((!pte || !(*pte & PAGE_PRESENT) || (write && !(*pte & PAGE_RW))) &&
-                    resolve_or_kill(mm, prot, p, write, 0) != VM_FAULT_OK)
+                    fault_page(mm, p, write, false, false) != VM_FAULT_OK)
                     return false;
             }
         }
@@ -521,5 +529,8 @@ uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr) {
 }
 
 int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length) {
-    return paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    int rc = paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return rc;
 }
