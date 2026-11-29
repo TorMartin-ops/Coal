@@ -125,8 +125,9 @@ def main(argv=None):
     if needs_build:
         try:
             if args.no_build:
-                k, d = (os.path.join(build_dir, n) for n in ("kernel.bin", "disk.pristine.img"))
-                b = buildmod.Build(build_dir, k, d, os.path.join(build_dir, "disk.img"), qemu.sha256_file(k), qemu.sha256_file(d))
+                k, d, f = (os.path.join(build_dir, n) for n in ("kernel.bin", "disk.pristine.img", "disk-fat.pristine.img"))
+                b = buildmod.Build(build_dir, k, d, f, os.path.join(build_dir, "disk.img"), qemu.sha256_file(k),
+                                   qemu.sha256_file(d), qemu.sha256_file(f))
             else:
                 print("building into %s ..." % build_dir, file=sys.stderr)
                 b = buildmod.build(repo, build_dir, os.path.join(out_dir, "build.log"))
@@ -134,7 +135,7 @@ def main(argv=None):
             print("build failed: %s" % e, file=sys.stderr)
             return 3
     else:
-        b = buildmod.Build(build_dir, "", "", "", "", "")
+        b = buildmod.Build(build_dir, "", "", "", "", "", "")
     ctx = runner.Context(repo, b, out_dir, [args.seed + i for i in range(args.seeds)], args.repeat, args.accel,
                          repro=not args.no_repro and args.accel == "tcg")
     jobs = args.jobs or slots.slot_count()

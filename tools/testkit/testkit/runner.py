@@ -19,6 +19,8 @@ DEVICES = {
     "cmake": lambda: shutil.which("cmake") is not None,
     "gcc": lambda: shutil.which("gcc") is not None,
     "musl-gcc": lambda: shutil.which("musl-gcc") is not None,
+    "e2fsprogs": lambda: all(shutil.which(t) or shutil.which(t, path="/usr/sbin:/sbin:/usr/local/sbin")
+                             for t in ("mke2fs", "e2fsck", "debugfs", "dumpe2fs")),
     "mtools": lambda: shutil.which("mcopy") is not None,
     "vhost-device-vsock": lambda: bool(os.environ.get("COAL_VHOST_DEVICE_VSOCK") or shutil.which("vhost-device-vsock")),
 }
@@ -126,7 +128,7 @@ def execute_guest(test, ctx, seed):
     if ctx.accel != "tcg":
         spec = type(spec)(**{**spec.__dict__, "accel": ctx.accel})
     lease = ctx.lease()
-    res = qemu.run_guest(spec, ctx.build.kernel, ctx.build.disk, seed, shift=ctx.shift, slot=lease.get())
+    res = qemu.run_guest(spec, ctx.build.kernel, ctx.build.disk_for(spec.fs), seed, shift=ctx.shift, slot=lease.get())
     lease.tick()
     verdict, detail = res.verdict, res.detail
     if verdict == PASS:

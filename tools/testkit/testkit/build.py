@@ -1,7 +1,6 @@
 """Builds Coal OS once per coaltest invocation and fingerprints what the tests run."""
 import contextlib
 import os
-import shutil
 import subprocess
 from dataclasses import dataclass
 
@@ -18,10 +17,15 @@ class BuildError(Exception):
 class Build:
     dir: str
     kernel: str
-    disk: str                      # pristine: guest tests only read it (QEMU snapshot)
+    disk: str                      # pristine ext2 root: every guest run works on a private copy of it
+    fat_disk: str                  # pristine FAT16 root, for the FAT suite
     work_disk: str                 # the one coal-mcp and the gateway write to; reset before each host-driven test
     kernel_sha: str
     disk_sha: str
+    fat_sha: str = ""
+
+    def disk_for(self, fs):
+        return self.fat_disk if fs == "fat" else self.disk
 
     def reset_disk(self):
         subprocess.run(["cp", "--sparse=always", self.disk, self.work_disk], check=True)
@@ -40,6 +44,8 @@ def build(repo, build_dir, log):
             if subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT).returncode:
                 raise BuildError("%s failed; see %s" % (" ".join(cmd[:2]), log))
     kernel, disk = (os.path.join(build_dir, n) for n in ("kernel.bin", "disk.img"))
-    pristine = os.path.join(build_dir, "disk.pristine.img")
-    shutil.copyfile(disk, pristine)
-    return Build(build_dir, kernel, pristine, disk, qemu.sha256_file(kernel), qemu.sha256_file(pristine))
+    pristine, fat = (os.path.join(build_dir, n) for n in ("disk.pristine.img", "disk-fat.pristine.img"))
+    subprocess.run(["cp", "--sparse=always", disk, pristine], check=True)         # 256 MiB, nearly all holes
+    subprocess.run(["cp", "--sparse=always", os.path.join(build_dir, "disk-fat.img"), fat], check=True)
+    return Build(build_dir, kernel, pristine, fat, disk, qemu.sha256_file(kernel), qemu.sha256_file(pristine),
+                 qemu.sha256_file(fat))

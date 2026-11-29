@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import load, slots
+from . import ext2img, load, slots
 
 DEFAULT_SHIFT = 6                  # 64 ns per instruction: the highest resolution that QEMU can record and replay
 BASE_ICOUNT = "shift=%d,sleep=off,align=off"
@@ -59,12 +59,14 @@ class GuestSpec:
     """What to boot and what to run in it."""
     argv: list                     # program and arguments run by init (coal.test=)
     memory_mb: int = 128
-    profile: str = "ide"           # ide | virtio | microvm
+    profile: str = "virtio"        # virtio | ide | microvm
+    fs: str = "ext2"               # root file system: ext2 | fat (the FAT image is the pristine one of Build.fat_disk)
+    fsck: bool = True              # ext2: the image must pass e2fsck -fn and be marked clean after the guest powered off
     net: bool = False
     budget_s: int = 120            # guest seconds
     cmdline: list = field(default_factory=list)
     accel: str = "tcg"             # tcg (deterministic) | kvm (fast, not repeatable)
-    files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto a private copy of the disk image
+    files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto the private copy of the disk image
 
 
 @dataclass
@@ -78,7 +80,8 @@ class GuestResult:
     qemu_argv: list = field(default_factory=list)
     workdir: str = ""
     shift: int = DEFAULT_SHIFT
-    disk: str = ""                 # the image QEMU was given (a private copy when the spec injects files)
+    disk: str = ""                 # the image QEMU was given (a private copy; kept with keep=True or when it failed e2fsck)
+    fsck: str = ""                 # what e2fsck found on that image, empty when it is consistent or not checked
 
     @property
     def guest_insn(self):
@@ -90,9 +93,12 @@ class GuestResult:
         return hashlib.sha256(normalize(self.serial).encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def with_files(disk, files, out):
+def with_files(disk, files, out, fs="ext2"):
     """A private copy of the disk image with `files` (guest path -> bytes) added; the original is never touched."""
     subprocess.run(["cp", "--sparse=always", disk, out], check=True)
+    if fs == "ext2":
+        ext2img.inject(out, files)
+        return out
     dirs = sorted({os.path.dirname(p) for p in files if os.path.dirname(p) not in ("", "/")})
     for d in dirs:
         subprocess.run(["mmd", "-i", out, "::" + d], stderr=subprocess.DEVNULL)      # exists already: fine
@@ -106,21 +112,24 @@ def with_files(disk, files, out):
 
 
 def kernel_cmdline(spec, seed):
-    words = ["root=%s" % ("hda" if spec.profile == "ide" else "vda"), "coal.seed=%d" % seed,
+    words = ["root=%s" % ("hda" if spec.profile == "ide" else "vda")] + (["rootfstype=fat"] if spec.fs == "fat" else []) + [
+             "coal.seed=%d" % seed,
              "coal.budget=%d" % spec.budget_s, "coal.test=" + ",".join(spec.argv)] + list(spec.cmdline)
     if spec.profile == "microvm":
         words.append("virtio_mmio.device=512@0xfeb02e00:28")
     return words
 
 
-def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, gdb=False):
+def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, gdb=False, persist=False):
     """QEMU argument vector (without the binary). `mode` is run, record or replay.
 
-    The disk is always attached through blkreplay on a snapshot overlay, in every mode, so the device topology of a
-    recorded run is the topology of the run it reproduces. record/replay needs sleep=on; QEMU hangs with sleep=off."""
+    The disk is always attached through blkreplay, in every mode, so the device topology of a recorded run is the
+    topology of the run it reproduces. Recordings use a snapshot overlay, so a replay starts from the same disk; with
+    `persist` the image is the run's private copy and keeps what the guest wrote. record/replay needs sleep=on; QEMU
+    hangs with sleep=off."""
     cmdline = kernel_cmdline(spec, seed)
     machine = ["-machine", "pc"]
-    drive = ["-drive", "file=%s,if=none,snapshot=on,id=img-direct,format=raw" % disk,
+    drive = ["-drive", "file=%s,if=none,%sid=img-direct,format=raw" % (disk, "" if persist else "snapshot=on,"),
              "-drive", "driver=blkreplay,if=none,image=img-direct,id=img"]
     if spec.profile == "ide":
         drive += ["-device", "ide-hd,drive=img,bus=ide.0,unit=0"]
@@ -187,9 +196,10 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     created = workdir is None
     workdir = workdir or tempfile.mkdtemp(prefix="coal-tk-")
     os.makedirs(workdir, exist_ok=True)
-    if spec.files:
-        disk = with_files(disk, spec.files, os.path.join(workdir, "root.img"))
-    args = build_args(spec, kernel, disk, workdir, seed, mode, rrfile, shift)
+    persist = mode == "run"
+    if spec.files or persist:
+        disk = with_files(disk, spec.files, os.path.join(workdir, "root.img"), spec.fs)
+    args = build_args(spec, kernel, disk, workdir, seed, mode, rrfile, shift, persist=persist)
     binary = qemu_binary()
     if binary is None:
         slot.release()
@@ -227,6 +237,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
                     deadline - t0, load.scale())
                 break
     finally:
+        exited = proc.poll() is not None           # powered off by the guest: its file system was shut down
         _stop(proc)
         errlog.close()
         with _live_lock:
@@ -252,6 +263,11 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             verdict = "FAIL"
             detail = "exit %s signal %s" % (m.group(1), m.group(2))
     res = GuestResult(verdict, detail, int(m.group(1)) if m else None, text, guest_ns, host_s, args, workdir, shift, disk)
+    if persist and spec.fs == "ext2" and spec.fsck and exited and verdict in ("PASS", "FAIL"):
+        res.fsck = ext2img.check(disk) or ""
+        if res.fsck:
+            res.verdict, res.detail = "FAIL", res.fsck
+            keep = True                            # the damaged image stays for inspection
     if created and not keep:
         res.workdir = ""
         shutil.rmtree(workdir, ignore_errors=True)

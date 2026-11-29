@@ -30,9 +30,10 @@ def oom_rounds(text):
     return None if n == 20 else "the OOM killer logged %d lines, expected 20" % n
 
 
-def guest(name, argv, expect=None, memory=128, profile="ide", budget=120, cost=1.0, tags=(), **kw):
-    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget),
-                deterministic=kw.pop("deterministic", True), cost_s=cost, tags=("guest",) + tuple(tags), needs=("qemu",),
+def guest(name, argv, expect=None, memory=128, profile="virtio", budget=120, cost=1.0, tags=(), fs="ext2", **kw):
+    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget, fs=fs),
+                deterministic=kw.pop("deterministic", True), cost_s=cost, tags=("guest",) + tuple(tags),
+                needs=("qemu", "e2fsprogs") if fs == "ext2" else ("qemu", "mtools"),
                 expect=expect, count=kw.pop("count", CHECKS), **kw)
 
 
@@ -50,6 +51,9 @@ def guest_tests():
         guest("libc_test", ["/usr/bin/libc_test"], expect=r"libc_test: .* 0 failed|atexit handler ran", count=None),
         guest("fault_test", ["/usr/bin/fault_test"], expect=r"fault_test: \d+ checks, 0 failed"),
         guest("fs_stress", ["/usr/bin/fs_stress", "quick"], expect=r"fs_stress: \d+ checks, 0 failed", cost=2),
+        guest("fs_stress_ext2", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
+              tags=("ext2",)),
+        guest("ext2_test", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=3, tags=("ext2",)),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),
         guest("kernel_test_oom", ["/usr/bin/kernel_test", "oom"], expect=r"kernel_test: \d+ checks, 0 failed",
               cost=5, budget=600, check=oom_rounds,
@@ -64,11 +68,11 @@ def guest_tests():
 
 def virtio_tests():
     out = []
-    for prof, tag, mem in (("virtio", "virtio", 128), ("microvm", "microvm", 256)):
+    for prof, fs, tag, mem in (("ide", "ext2", "ata", 128), ("ide", "fat", "fat", 128), ("microvm", "ext2", "microvm", 256)):
         for name, argv, expect in (("hello", ["/usr/bin/hello"], r"Hello, Coal OS!"),
                                    ("syscall_test", ["/usr/bin/syscall_test"], r"48 checks, 0 failed"),
                                    ("fs_stress", ["/usr/bin/fs_stress", "quick"], r"fs_stress: \d+ checks, 0 failed")):
-            out.append(guest(name, argv, expect=expect, memory=mem, profile=prof, cost=3 if prof == "microvm" else 1.5,
+            out.append(guest(name, argv, expect=expect, memory=mem, profile=prof, fs=fs, cost=3 if prof == "microvm" else 1.5,
                              tags=(tag,), count=None if name == "hello" else CHECKS))
     return out
 
@@ -159,8 +163,11 @@ def all_suites():
          Suite("guest", "user-space test programs run by init under QEMU, deterministic (icount, fixed seed)",
                ("guest", "deterministic"), (SRC + "/kernel", SRC + "/userspace", SRC + "/include", SRC + "/boot",
                                             SRC + "/CMakeLists.txt"), guest_tests()),
-         Suite("virtio", "the same programs on a virtio-blk root", ("guest", "virtio", "deterministic"),
-               (SRC + "/kernel/drivers/virtio", SRC + "/kernel/drivers/pci.c"), [t for t in virtio_tests() if t.guest.profile == "virtio"]),
+         Suite("ata", "the same programs on an ext2 root behind the ATA controller", ("guest", "ata", "deterministic"),
+               (SRC + "/kernel/drivers/storage", SRC + "/kernel/fs/ext2"),
+               [t for t in virtio_tests() if t.guest.profile == "ide" and t.guest.fs == "ext2"]),
+         Suite("fat", "the same programs on a FAT16 root (rootfstype=fat): the FAT driver's smoke suite", ("guest", "fat", "deterministic"),
+               (SRC + "/kernel/fs/fat", SRC + "/kernel/fs/vfs"), [t for t in virtio_tests() if t.guest.fs == "fat"]),
          Suite("microvm", "the same programs on QEMU's microvm machine with virtio-mmio",
                ("guest", "microvm", "deterministic"), (SRC + "/kernel/drivers/virtio", SRC + "/kernel/drivers/timer"),
                [t for t in virtio_tests() if t.guest.profile == "microvm"]),
