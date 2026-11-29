@@ -47,6 +47,14 @@ class Image(unittest.TestCase):
         self.assertRegex(out, r"Block size:\s+1024")
         self.assertRegex(out, r"Inode size:\s+128")
 
+    def test_injected_program_is_executable(self):
+        img = self.build("a.img")
+        ext2img.inject(img, {"/dt/prog": b"\x7fELF....", "/dt/data": b"text"})
+        out = subprocess.run(["debugfs", "-R", "stat /dt/prog", img], capture_output=True, text=True).stdout
+        self.assertIn("Mode:  0755", out)
+        out = subprocess.run(["debugfs", "-R", "stat /dt/data", img], capture_output=True, text=True).stdout
+        self.assertIn("Mode:  0644", out)
+
     def test_inject_keeps_it_consistent(self):
         img = self.build("a.img")
         ext2img.inject(img, {"/etc/new/file": b"hello"})

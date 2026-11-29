@@ -36,5 +36,7 @@ def inject(image, files):
             host = os.path.join(d, str(i))
             with open(host, "wb") as f:
                 f.write(data)
+            if data.startswith((b"\x7fELF", b"#!")):
+                os.chmod(host, 0o755)                       # programs and scripts stay executable
             paths[guest] = host
         mkext2().inject(image, paths)

@@ -95,10 +95,14 @@ def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=
         else:
             shutil.copytree(tree, stage, symlinks=True)
         entries = walk(stage)
+        keep_exec = not os.path.isfile(tree)                 # a FAT image has no mode bits; a directory tree does
         for rel, is_dir in entries:
             full = os.path.join(stage, rel)
             if not os.path.islink(full):
-                os.chmod(full, mode_for(rel, is_dir))
+                mode = mode_for(rel, is_dir)
+                if keep_exec and not is_dir and os.stat(full).st_mode & 0o111:
+                    mode = 0o755
+                os.chmod(full, mode)
         if os.path.exists(out):
             os.unlink(out)
         with open(out, "wb") as f:
@@ -136,7 +140,8 @@ def inject(image, files):
                 lines.append("mkdir " + d)
         lines.append("rm " + guest)
         lines.append("write %s %s" % (files[guest], guest))
-        lines.append("sif %s mode 0100%o" % (guest, mode_for(guest.strip("/"), False)))
+        mode = 0o755 if os.stat(files[guest]).st_mode & 0o111 else mode_for(guest.strip("/"), False)
+        lines.append("sif %s mode 0100%o" % (guest, mode))
         lines.append("sif %s uid 0" % guest)
         lines.append("sif %s gid 0" % guest)
     r = debugfs(image, "\n".join(lines) + "\n")
