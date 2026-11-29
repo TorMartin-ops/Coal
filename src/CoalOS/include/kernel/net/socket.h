@@ -124,7 +124,7 @@ int  sock_install(struct sock *s, int flags);              /* new descriptor; fr
 void sock_free(struct sock *s);
 
 /* Internal hooks for the protocol code */
-struct sock *sock_find_listener(uint16_t port);
+struct sock *sock_find_listener(uint16_t port, uint32_t dst);
 void sock_wake(struct sock *s);
 
 void sock_queue_dgram(struct sock *s, uint32_t src, uint16_t sport, const void *data, size_t len);

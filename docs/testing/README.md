@@ -44,10 +44,11 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | Suite | What | Deterministic |
 | --- | --- | --- |
 | `unit` | host-only: gateway codec, HTTP, agentd on a pty, MCP server, fuzzing, conformance corpus on this host, syscall numbers, the kit's own tests | verdict (frames: output too) |
-| `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
 | `ata` | `hello`, `syscall_test`, `fs_stress` on an ext2 root behind the ATA controller | verdict and output |
 | `fat` | the same on a FAT16 root (`rootfstype=fat`): the FAT driver's smoke suite | verdict and output |
 | `ext2` | `fuzz_host`: the ext2 driver in a user-space harness against the host file system on mke2fs images (1/2/4 KiB blocks, 128/256 byte inodes), then `e2fsck -fn`. `crash_host`, `crash_qemu`: power-cut suite, see below | `fuzz_host`, `crash_host`: verdict and output; `crash_qemu`: verdict |
+| `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `sec_test` (one case per security finding; `sec_test NAME` runs one), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
+| `virtio` | `hello`, `syscall_test`, `fs_stress` on a virtio-blk root | verdict and output |
 | `microvm` | the same on `-M microvm` with virtio-mmio | verdict and output |
 | `gateway` | agent protocol and agentd against the real kernel over COM2, virtio console, vsock | verdict only |
 | `smoke` | coal-mcp end to end (build, boot, commands, files, jobs, snapshots, network) | verdict only |

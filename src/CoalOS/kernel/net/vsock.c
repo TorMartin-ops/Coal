@@ -134,7 +134,8 @@ static void vs_free(vsock_t *v) {
 }
 
 static bool vs_alloc_rx(vsock_t *v) {
-    v->rx = kmalloc(RX_SIZE);
+    if (!v->rx) v->rx = kmalloc(RX_SIZE);              /* a retried connect must not orphan the earlier ring */
+    v->rx_head = v->rx_tail = 0;
     return v->rx != NULL;
 }
 
@@ -316,6 +317,9 @@ static int vs_connect(struct sock *s, const void *addr, size_t len) {
         if (v->state == VS_CONNECTING) send_op(v, VSOCK_OP_RST, 0);
         v->state = VS_NEW;
         v->err = 0;
+        kfree(v->rx);                                /* the ring is only needed once connected */
+        v->rx = NULL;
+        v->rx_head = v->rx_tail = 0;
     }
     local_irq_restore(irq);
     return rc;

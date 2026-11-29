@@ -117,7 +117,7 @@ void process_init_user_frame(isr_frame_t *f, uintptr_t entry, uintptr_t sp) {
 
 /* A number is free when no thread has it as its id and no group (zombies too) has it as its tgid. */
 static uint32_t alloc_pid_locked(void) {
-    for (;;) {
+    for (unsigned tries = 0; tries < 32768; tries++) {      /* one full lap of the number space, then give up */
         uint32_t pid = g_next_pid++;
         if (g_next_pid > 32767) g_next_pid = 2;
         pcb_t *p = g_all;
@@ -126,6 +126,7 @@ static uint32_t alloc_pid_locked(void) {
         while (g && g->tgid != pid) g = g->all_next;
         if (!p && !g) return pid;
     }
+    return 0;                                               /* every number is taken: the caller fails with EAGAIN */
 }
 
 pcb_t *process_find(uint32_t tid) {
@@ -217,10 +218,11 @@ static tgroup_t *tg_new(void) {
 
 /** Gives p its id and links it in: as the first thread of the new group tg, or as one more thread of an existing group.
  *  parent is the group that will wait for a new group (NULL: nobody). */
-static void pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group) {
+static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group) {
     uintptr_t flags = tasklist_lock();
 
     p->pid = alloc_pid_locked();
+    if (!p->pid) { tasklist_unlock(flags); return false; }
     p->tg = tg;
     p->all_next = g_all;
     g_all = p;
@@ -245,6 +247,7 @@ static void pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group
     }
     tg->nr_live++;
     tasklist_unlock(flags);
+    return true;
 }
 
 /** Final release of a thread that has fully stopped running. */
@@ -292,7 +295,7 @@ pcb_t *create_user_process(const char *path) {
     files_init_std(p->files);
     process_init_user_frame(user_regs_of(p), img.entry, img.sp);
     process_set_entry_frame(p);
-    pcb_publish(p, tg, NULL, true);
+    if (!pcb_publish(p, tg, NULL, true)) goto fail;
     return p;
 fail:
     if (p) { sighand_put(p->sighand); files_put(p->files); fs_put(p->fs); kstack_free_pages(p); kfree(p); }
@@ -310,7 +313,7 @@ pcb_t *process_spawn_kernel(const char *name, void (*entry)(void)) {
     p->fs = fs_dup(NULL);
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->task.context = scheduler_make_context(p->kernel_stack_vaddr_top, entry, 0x202);
-    pcb_publish(p, tg, NULL, true);
+    if (!pcb_publish(p, tg, NULL, true)) { sighand_put(p->sighand); files_put(p->files); fs_put(p->fs); kstack_free_pages(p); kfree(p); kfree(tg); return NULL; }
     scheduler_add_task(p);
     return p;
 }
@@ -340,6 +343,7 @@ static long clone_check(const struct clone_args *a) {
     if ((fl & CLONE_SIGHAND) && !(fl & CLONE_VM)) return -EINVAL;
     if ((fl & CLONE_THREAD) && (fl & CLONE_PARENT)) return -EINVAL;
     if (a->exit_signal > NSIG) return -EINVAL;
+    if ((fl & CLONE_SETTLS) && a->tls >= USER_SPACE_MAX) return -EPERM;       /* a non-canonical FS base faults when it is loaded */
     if ((fl & CLONE_PARENT_SETTID) && !access_ok(VERIFY_WRITE, (void *)a->parent_tid, 4)) return -EFAULT;
     if ((fl & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && !access_ok(VERIFY_WRITE, (void *)a->child_tid, 4)) return -EFAULT;
     return 0;
@@ -402,8 +406,12 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
     tasklist_unlock(irq);
     if (dying) { err = -EAGAIN; goto fail; }
     if (fl & CLONE_VFORK) { child->vfork_parent = parent; parent->vfork_pending = true; }
-    pcb_publish(child, (fl & CLONE_THREAD) ? parent->tg : tg, (fl & CLONE_PARENT) ? parent->tg->parent : parent->tg,
-                !(fl & CLONE_THREAD));
+    if (!pcb_publish(child, (fl & CLONE_THREAD) ? parent->tg : tg, (fl & CLONE_PARENT) ? parent->tg->parent : parent->tg,
+                     !(fl & CLONE_THREAD))) {
+        if (fl & CLONE_VFORK) child->vfork_parent = NULL;
+        err = -EAGAIN;
+        goto fail;
+    }
     {
         int32_t tid = (int32_t)child->pid;
         if (fl & CLONE_PARENT_SETTID) copy_to_user((void *)a->parent_tid, &tid, sizeof(tid));
@@ -524,7 +532,7 @@ static bool wait_matches(const tgroup_t *me, const tgroup_t *c, int pid) {
     if (pid > 0) return c->tgid == (uint32_t)pid;
     if (pid == -1) return true;
     if (pid == 0) return c->pgid == me->pgid;
-    return c->pgid == (uint32_t)-pid;
+    return c->pgid == 0u - (uint32_t)pid;
 }
 
 int process_waitpid(int pid, int *status, int options) {
@@ -610,21 +618,33 @@ int process_de_thread(pcb_t *me) {
 
 /* ---- sessions and groups --------------------------------------------------- */
 
+/* A process that leads a group cannot start a session: the group and the session would share an id. */
 int process_setsid(pcb_t *p) {
     tgroup_t *tg = p->tg;
-    int rc;
+    int rc = 0;
 
     uintptr_t flags = tasklist_lock();
-    if (tg->pgid == tg->tgid && tg->sid == tg->tgid) rc = -EPERM;      /* already a leader */
-    else rc = (int)(tg->sid = tg->pgid = tg->tgid);
+    for (tgroup_t *g = tg_all(); g; g = g->all_next)
+        if (g->pgid == tg->tgid) { rc = -EPERM; break; }
+    if (!rc) rc = (int)(tg->sid = tg->pgid = tg->tgid);
     tasklist_unlock(flags);
     return rc;
 }
 
-int process_setpgid(tgroup_t *tg, uint32_t pgid) {
-    if (!pgid) pgid = tg->tgid;
-    if (tg->sid == tg->tgid && tg->tgid != pgid) return -EPERM;      /* session leaders keep their group */
-    tg->pgid = pgid;
+/* setpgid(2) with the tasklist lock held: `me` moves t (itself or a child that has not run execve) into group pgid. */
+int process_setpgid(tgroup_t *me, tgroup_t *t, uint32_t pgid) {
+    if (t != me) {
+        if (t->sid != me->sid) return -EPERM;
+        if (t->execed) return -EACCES;
+    }
+    if (t->sid == t->tgid) return -EPERM;                           /* a session leader keeps its group */
+    if (pgid != t->tgid) {                                          /* an existing group of the same session */
+        tgroup_t *g = tg_all();
+
+        while (g && g->pgid != pgid) g = g->all_next;
+        if (!g || g->sid != me->sid) return -EPERM;
+    }
+    t->pgid = pgid;
     return 0;
 }
 

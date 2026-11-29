@@ -29,3 +29,23 @@ A finding is a sanitizer report, a kernel panic, or a hang (no answer from the e
 symbolised). The signature is a hash of the report kind, the normalised message and the top non-internal stack
 frames. `OUT/crashes/SIG/` holds `report.txt`, `prog.json`, `prog.txt`, and after minimisation `min.json`, `min.txt`
 and `repro.c`, a small C program that runs the calls.
+
+## Security generators and seeds
+
+Three kinds of input go beyond random arguments, because the bugs they find sit behind structure a random byte string
+rarely has:
+
+- `forged_sigreturn` is a pseudo call (number `0xF001`, handled in `fuzz_executor.c`, written as inline assembly in
+  reproducers). It points the stack pointer behind a `struct rt_sigframe` that `SigFrame` in `syscalls.py` builds from
+  hostile values: non-canonical and kernel RIP and RSP, kernel and null selectors, RFLAGS with IOPL, NT, VM and
+  every bit, an FXSAVE image with reserved MXCSR bits, a misaligned or wild `fpstate`. The kernel must end the child
+  with `SIGSEGV` or return to user mode; a kernel fault is a finding.
+- `sendmsg` and `recvmsg` take their message header from `MsgHdr`: control buffers with `SCM_RIGHTS` (existing and
+  absent descriptors, lengths that wrap or are short), `SCM_CREDENTIALS` with other ids, several messages in a row and
+  a `controllen` that is too small, too large or enormous.
+- `arch_prctl` takes non-canonical, kernel and boundary addresses for the FS and GS bases.
+
+`tools/fuzz/seeds.py` writes the hand-made programs for these (27 files named `corpus/sec_*.json`: one per forged
+frame case, per control message defect, a `SCM_RIGHTS` chain and the base values) and is deterministic; run it again
+after changing a generator. The committed corpus is the starting point of the fixed-seed `fuzz/seeded_5min` run.
+

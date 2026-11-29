@@ -112,6 +112,9 @@ class Prog:
             if c["name"] in ("fork", "vfork", "clone"):
                 out.append("    r[%d] = fork(); if (r[%d] == 0) { *(volatile char *)ARENA = 1; _exit(0); } "
                            "if (r[%d] > 0) waitpid(r[%d], 0, 0);" % (i, i, i, i))
+            elif c["name"] == "forged_sigreturn":
+                out.append("    __asm__ volatile(\"mov %%0, %%%%rsp\\n add $8, %%%%rsp\\n mov $15, %%%%eax\\n syscall\" :: \"r\"(%s) : \"rax\", \"memory\"); "
+                           "/* the forged frame */" % vals[0])
             else:
                 out.append("    r[%d] = __sc6(%d, %s); /* %s */" % (i, c["nr"], ", ".join("(long)(%s)" % v for v in vals), c["name"]))
         out += ["    return 0;", "}", ""]

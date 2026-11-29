@@ -42,5 +42,6 @@ uint8_t pci_find_cap(const pci_dev_t *d, uint8_t id, uint8_t from);
 
 /** Physical base address of memory BAR `index`, following 64-bit pairs; false for an I/O or absent BAR. */
 bool pci_bar_base(const pci_dev_t *d, unsigned index, uint64_t *base);
+bool pci_bar_size(const pci_dev_t *d, unsigned index, uint64_t *size);
 
 #endif

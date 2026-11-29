@@ -135,9 +135,11 @@ def run(machine, only=None, out=None, build_dir=None, host_only=False):
     build(names, bin_dir)
     if not host_only:
         machine.run("mkdir -p %s" % GUEST_DIR)
-        gone = machine.put_tree(bin_dir, GUEST_DIR, names) if hasattr(machine, "put_tree") else names
-        for n in gone:
-            machine.put(os.path.join(bin_dir, n), "%s/%s" % (GUEST_DIR, n))
+        if hasattr(machine, "put_tree"):
+            machine.put_tree(bin_dir, GUEST_DIR, names)         # raises on a lost file; no second path hides the cause
+        else:
+            for n in names:
+                machine.put(os.path.join(bin_dir, n), "%s/%s" % (GUEST_DIR, n))
     res = {"programs": {}}
     for n in names:
         exe = os.path.join(bin_dir, n)

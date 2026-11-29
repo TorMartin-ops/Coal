@@ -32,6 +32,15 @@ struct vring_used {
     struct vring_used_elem ring[];      /* num entries, then avail_event */
 };
 
+/* What the driver knows about a descriptor, kept out of the ring: the device can write anywhere in shared memory. */
+struct vq_slot {
+    void *cookie;
+    uint32_t in_len;                    /* bytes the device may write into the chain headed here */
+    uint16_t next;                      /* free list, or the next descriptor of the chain */
+    uint16_t chain;                     /* descriptors in the chain headed here */
+    bool     busy;                      /* handed to the device and not completed yet */
+};
+
 struct virtqueue {
     virtio_device_t *vdev;
     unsigned index, num;                /* num is a power of two */
@@ -44,7 +53,9 @@ struct virtqueue {
     volatile struct vring_desc  *desc;
     volatile struct vring_avail *avail;
     volatile struct vring_used  *used;
-    void **cookie;                      /* per head descriptor */
+    struct vq_slot *slot;               /* per descriptor */
+    uint16_t nbusy;                     /* chains with the device */
+    bool     broken;
 
     uint16_t free_head, nfree;
     uint16_t avail_idx;                 /* next avail slot (shadow of avail->idx) */

@@ -94,6 +94,8 @@ static void respond(unsigned status, unsigned detail, const struct result_page *
     if (rp && rp->done) write_full(rp->res, rp->done * sizeof(long));
 }
 
+#define FORGED_SIGRETURN_NR 0xF001      /* pseudo call, see tools/fuzz/syscalls.py */
+
 struct call {
     unsigned short nr;
     unsigned char nargs;
@@ -126,6 +128,12 @@ static void run_calls(const struct call *calls, unsigned ncalls, struct result_p
             }
             if (p > 0) waitpid(p, NULL, 0);
             r = p;
+        } else if (c->nr == FORGED_SIGRETURN_NR) {
+            /* rt_sigreturn with the stack pointer behind a frame the program wrote: the kernel must end this child
+             * (SIGSEGV) or return to user mode with sane state; it must never fault in the kernel. */
+            unsigned long frame = a[0];
+            __asm__ volatile("mov %0, %%rsp\n add $8, %%rsp\n mov $15, %%eax\n syscall" :: "r"(frame) : "rax", "memory");
+            r = 0;
         } else {
             r = __sc6(c->nr, (long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5]);
         }

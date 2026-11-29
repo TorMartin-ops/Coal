@@ -8,6 +8,7 @@
  */
 #define LOG_MODULE "dhcp"
 
+#include <kernel/lib/random.h>
 #include <kernel/net/net.h>
 #include <kernel/core/log.h>
 #include <kernel/lib/string.h>
@@ -139,7 +140,7 @@ static void configure(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns, uin
 }
 
 void dhcp_start(void) {
-    xid = net_now() * 2654435761u ^ ((uint32_t)net_if.mac[4] << 8 | net_if.mac[5]);
+    random_bytes(&xid, sizeof(xid));                    /* unpredictable: an off-path host must not be able to answer */
     state = SELECTING;
     tries = 1;
     retry_at = net_now() + RETRY_MS;

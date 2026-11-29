@@ -16,7 +16,12 @@
 #define FCW_DEFAULT   0x037F
 #define MXCSR_DEFAULT 0x1F80
 
+#define MXCSR_OFFSET      24
+#define MXCSR_MASK_OFFSET 28
+#define MXCSR_MASK_LEGACY 0xFFBF            /* what FXSAVE reports as zero: the CPU predates the field */
+
 static pcb_t *fpu_owner;
+static uint32_t mxcsr_mask = MXCSR_MASK_LEGACY;        /* MXCSR bits the CPU implements; FXRSTOR faults on any other */
 
 static uint8_t fpu_init_image[FPU_AREA_SIZE] __attribute__((aligned(16)));   /* the state of a new process */
 
@@ -26,6 +31,7 @@ static uint8_t *area_of(pcb_t *p) {
     if (!p->fpu) {
         p->fpu_raw = kmalloc(FPU_AREA_SIZE + 16);
         if (!p->fpu_raw) return NULL;
+        memset(p->fpu_raw, 0, FPU_AREA_SIZE + 16);    /* FXSAVE leaves bytes untouched: stale heap must not reach a signal frame */
         p->fpu = (uint8_t *)(((uintptr_t)p->fpu_raw + 15) & ~(uintptr_t)15);
     }
     return p->fpu;
@@ -52,6 +58,14 @@ static void device_not_available(isr_frame_t *frame) {
 void fpu_init(void) {
     write_cr4(read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
     write_cr0((read_cr0() & ~CR0_EM) | CR0_MP);
+    {
+        uint8_t probe[FPU_AREA_SIZE] __attribute__((aligned(16)));
+
+        memset(probe, 0, sizeof(probe));
+        asm volatile("clts");
+        store(probe);
+        if (*(uint32_t *)(probe + MXCSR_MASK_OFFSET)) mxcsr_mask = *(uint32_t *)(probe + MXCSR_MASK_OFFSET);
+    }
     *(uint16_t *)fpu_init_image = FCW_DEFAULT;
     *(uint32_t *)(fpu_init_image + 24) = MXCSR_DEFAULT;
     set_ts();
@@ -75,14 +89,17 @@ bool fpu_save_current(void) {
     return cur->fpu_valid;
 }
 
-void fpu_restore_current(const uint8_t *area) {
+bool fpu_restore_current(const uint8_t *area) {
     pcb_t *cur = get_current_process();
-    uint8_t *a = area_of(cur);
+    uint8_t *a;
 
-    if (!a) return;
+    if (*(const uint32_t *)(area + MXCSR_OFFSET) & ~mxcsr_mask) return false;   /* FXRSTOR would raise #GP in the kernel */
+    a = area_of(cur);
+    if (!a) return true;
     memcpy(a, area, FPU_AREA_SIZE);
     cur->fpu_valid = true;
     if (fpu_owner == cur) load(a);
+    return true;
 }
 
 const uint8_t *fpu_area(const pcb_t *p) { return p->fpu; }

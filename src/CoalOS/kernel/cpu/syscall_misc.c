@@ -133,8 +133,11 @@ long sc_clock_nanosleep(uint32_t clk, uint32_t flags, uintptr_t ureq, uintptr_t 
     if (rc) return rc;
     if (flags & TIMER_ABSTIME) {
         int64_t now = (int64_t)(clk == CLOCK_REALTIME ? clock_realtime_ns() : clock_monotonic_ns());
-        int64_t left = req.tv_sec * (int64_t)NSEC_PER_SEC + req.tv_nsec - now;
+        int64_t abs_ns, left;
 
+        if (__builtin_mul_overflow(req.tv_sec, (int64_t)NSEC_PER_SEC, &abs_ns) ||
+            __builtin_add_overflow(abs_ns, req.tv_nsec, &abs_ns)) abs_ns = INT64_MAX;       /* saturate: sleep "forever" */
+        left = abs_ns - now;
         if (left <= 0) return 0;
         req = (struct linux_timespec){ left / (int64_t)NSEC_PER_SEC, left % (int64_t)NSEC_PER_SEC };
         urem = 0;                                       /* an absolute sleep reports no remainder */
@@ -281,6 +284,10 @@ long sc_getrandom(uintptr_t ubuf, size_t len, uint32_t flags) {
         random_bytes(kbuf, n);
         if (copy_to_user((char *)ubuf + done, kbuf, n) != 0) return done ? (long)done : -EFAULT;
         done += n;
+        if (!(done & 0xfff) && done < len) {            /* a huge request must neither starve others nor ignore a signal */
+            if (signal_pending()) return (long)done;
+            yield();
+        }
     }
     return done;
 }
@@ -312,8 +319,15 @@ long sc_sysinfo(uintptr_t uinfo) {
 // reboot, syslog
 //============================================================================
 
+/* chroot, settimeofday, clock_settime, sethostname and setdomainname are not implemented. The privilege check still
+ * comes first, so an unprivileged caller gets the answer Linux gives (EPERM) and root learns the truth. */
+long sc_root_only(void) {
+    return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;
+}
+
 long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     (void)magic2;
+    if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
     if (magic1 != LINUX_REBOOT_MAGIC1) return -EINVAL;
 
     switch (cmd) {
@@ -332,13 +346,17 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     }
 }
 
-long sc_syslog(int type, uintptr_t ubuf, size_t len) {
+/* The kernel log is the superuser's, as with kernel.dmesg_restrict=1: every action, before the type is looked at. */
+long sc_syslog(int type, uintptr_t ubuf, int len) {
+    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (type == SYSLOG_ACTION_CLOSE || type == SYSLOG_ACTION_OPEN) return 0;
     if (type == SYSLOG_ACTION_SIZE_BUFFER) return KLOG_RING_SIZE;
     if (type == SYSLOG_ACTION_CLEAR) { klog_ring_clear(); return 0; }
     if (type != SYSLOG_ACTION_READ_ALL && type != SYSLOG_ACTION_READ_CLEAR) return -EINVAL;
+    if (len < 0) return -EINVAL;
 
     size_t size = klog_ring_size();
-    if (len < size) size = len;
+    if ((size_t)len < size) size = (size_t)len;
     char *kbuf = kmalloc(size ? size : 1);
     if (!kbuf) return -ENOMEM;
 

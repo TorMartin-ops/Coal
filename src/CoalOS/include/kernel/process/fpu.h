@@ -15,8 +15,9 @@ void fpu_init(void);
 void fpu_task_switch(const pcb_t *next);
 /** Copies the live state of the current process into its save area; false if it never used the FPU. */
 bool fpu_save_current(void);
-/** Loads the current process's FPU state from area (a signal handler returning). */
-void fpu_restore_current(const uint8_t *area);
+/** Loads the current process's FPU state from area (a signal handler returning); false, and nothing loaded, if the
+ *  image is one the CPU would refuse (MXCSR bits it does not implement). */
+bool fpu_restore_current(const uint8_t *area);
 /** The save area of p (FPU_AREA_SIZE bytes), valid after fpu_save_current() returned true. */
 const uint8_t *fpu_area(const pcb_t *p);
 /** fork: the child starts with a copy of the parent's FPU state. */

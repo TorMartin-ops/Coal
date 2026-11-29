@@ -38,7 +38,7 @@ static void service(virtio_device_t *d) {
     uint32_t cause = d->ops->ack_irq(d);
 
     if ((cause & VIRTIO_IRQ_CONFIG) && d->driver && d->driver->config_changed) d->driver->config_changed(d);
-    if (!(cause & VIRTIO_IRQ_VRING)) return;
+    if (d->failed || !(cause & VIRTIO_IRQ_VRING)) return;
     for (unsigned i = 0; i < d->nvqs; i++) {
         virtqueue_t *vq = d->vqs[i];
         if (vq && vq->cb && vq_pending(vq)) vq->cb(vq);
@@ -107,6 +107,17 @@ static bool negotiate(virtio_device_t *d, const virtio_driver_t *drv) {
         return false;
     }
     return true;
+}
+
+void virtio_device_fail(virtio_device_t *d, const char *why) {
+    if (d->failed) return;
+    d->failed = true;
+    LOG_ERROR("%s: %s: the device is reset and no longer used", d->driver ? d->driver->name : "virtio", why);
+    for (unsigned i = 0; i < d->nvqs; i++)
+        if (d->vqs[i]) d->vqs[i]->broken = true;
+    reset(d);
+    d->ops->set_status(d, VIRTIO_STATUS_FAILED);
+    if (d->driver && d->driver->failed) d->driver->failed(d);
 }
 
 void virtio_device_ready(virtio_device_t *d) {

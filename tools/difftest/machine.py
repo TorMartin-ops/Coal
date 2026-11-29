@@ -12,7 +12,9 @@ import functools
 import http.server
 import os
 import sys
+import tempfile
 import threading
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness"))
 from mcpclient import McpClient  # noqa: E402
@@ -38,6 +40,10 @@ def slot():
         s.release()
 
 
+class UploadError(RuntimeError):
+    """A guest upload did not complete; the message holds the evidence."""
+
+
 class GatewayMachine:
     def __init__(self, build_dir, memory_mb=256):
         self.client = McpClient(build_dir, memory_mb=memory_mb, name="difftest")
@@ -60,35 +66,70 @@ class GatewayMachine:
 
     def put_tree(self, host_dir, guest_dir, rel_paths):
         """Copy many files: the guest fetches them from a short-lived HTTP server on the host (QEMU's gateway
-        10.0.2.2); about seven times faster than coal_write_file. Returns the paths that did not arrive."""
-        class Quiet(http.server.SimpleHTTPRequestHandler):
+        10.0.2.2); about seven times faster than coal_write_file. A file that does not arrive is an error, never
+        retried: UploadError carries the guest's wget status and messages, the host server's request log and the
+        guest's network state, so the cause can be found instead of hidden."""
+        log, errors, lock = [], [], threading.Lock()
+
+        class Logged(http.server.SimpleHTTPRequestHandler):
+            def log_request(self, code="-", size="-"):
+                with lock:
+                    log.append("%s %s %s -> %s %s" % (time.strftime("%H:%M:%S"), self.client_address[0], self.path, code, size))
+
             def log_message(self, *a):
                 pass
-        srv = http.server.ThreadingHTTPServer(("0.0.0.0", 0), functools.partial(Quiet, directory=host_dir))
+
+            def handle(self):
+                try:
+                    super().handle()
+                except Exception as e:                       # a reset or broken pipe from the guest side
+                    with lock:
+                        errors.append("%s %s: %r" % (time.strftime("%H:%M:%S"), self.client_address[0], e))
+                    raise
+
+        srv = http.server.ThreadingHTTPServer(("0.0.0.0", 0), functools.partial(Logged, directory=host_dir))
+        srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         port = srv.server_address[1]
         missing = []
         try:
             for i in range(0, len(rel_paths), 16):
                 todo = rel_paths[i:i + 16]
-                for attempt in range(3):        # a failed transfer is retried: the first attempt's wget error is shown
-                    cmd = "; ".join("mkdir -p %s/%s; wget -q -O %s/%s http://10.0.2.2:%d/%s 2>>/tmp/wget.err && chmod 755 %s/%s" % (
-                        guest_dir, os.path.dirname(p) or ".", guest_dir, p, port, p, guest_dir, p) for p in todo)
-                    self.run("rm -f /tmp/wget.err; " + cmd, timeout_s=120)
-                    bad = []
-                    for p in todo:
-                        if "ok" not in self.run("test -s %s/%s && echo ok" % (guest_dir, p))["stdout"]:
-                            bad.append(p)
-                    if bad:
-                        err = self.run("cat /tmp/wget.err 2>&1 | tail -3")["stdout"]
-                        print("upload attempt %d failed for %s: %s" % (attempt + 1, ", ".join(bad), err.strip()), file=sys.stderr)
-                    todo = bad
-                    if not todo:
-                        break
-                missing += todo
+                cmd = "; ".join(
+                    "mkdir -p %s/%s; wget -O %s/%s http://10.0.2.2:%d/%s 2>>/tmp/wget.err; echo \"%s $?\" >>/tmp/wget.rc; "
+                    "chmod 755 %s/%s" % (guest_dir, os.path.dirname(p) or ".", guest_dir, p, port, p, p, guest_dir, p) for p in todo)
+                self.run("rm -f /tmp/wget.err /tmp/wget.rc; " + cmd, timeout_s=120)
+                for p in todo:
+                    if "ok" not in self.run("test -s %s/%s && echo ok" % (guest_dir, p))["stdout"]:
+                        missing.append(p)
+                if missing:
+                    raise UploadError(self._upload_diagnostics(missing, guest_dir, port, log, errors, lock))
         finally:
             srv.shutdown()
-        return missing
+            srv.server_close()
+        return []
+
+    def _upload_diagnostics(self, missing, guest_dir, port, log, errors, lock):
+        def g(cmd):
+            r = self.run(cmd, timeout_s=30)
+            return (r["stdout"] + r["stderr"]).strip()
+        with lock:
+            served, broken = log[-40:], list(errors)
+        parts = [
+            "upload failed for %d file(s): %s" % (len(missing), ", ".join(missing[:8])),
+            "host http server on port %d, last requests:\n  %s" % (port, "\n  ".join(served) or "(none: the guest never reached it)"),
+            "host http server errors:\n  %s" % ("\n  ".join(broken) or "(none)"),
+            "guest wget exit codes:\n%s" % g("cat /tmp/wget.rc 2>&1 | tail -n 20"),
+            "guest wget messages:\n%s" % g("tail -n 20 /tmp/wget.err 2>&1"),
+            "guest file state:\n%s" % g("ls -l %s/%s 2>&1 | tail -n 20" % (guest_dir, os.path.dirname(missing[0]) or ".")),
+            "guest network state:\n%s" % g("(ip addr; ip route; cat /proc/net/tcp /proc/net/dev; cat /proc/meminfo | head -n 4) 2>&1 | head -n 60"),
+            "guest kernel log tail:\n%s" % g("dmesg 2>&1 | tail -n 20"),
+        ]
+        text = "\n".join(parts)
+        path = os.path.join(tempfile.gettempdir(), "difftest-upload-%d-%d.log" % (os.getpid(), int(time.time())))
+        with open(path, "w") as f:
+            f.write(text + "\n")
+        return text + "\n(full diagnostics: %s)" % path
 
     def close(self):
         self.client.close()

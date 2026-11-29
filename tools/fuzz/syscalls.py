@@ -16,6 +16,7 @@ EXCLUDED = {"reboot", "mount", "umount2", "exit", "exit_group", "rt_sigreturn_",
 
 ARENA_BASE = 0x20000000
 ARENA_SIZE = 1 << 20
+FORGED_SIGRETURN = 0xF001        # pseudo call: the executor points the stack at the frame and issues rt_sigreturn
 DATA_START = 0x1000            # blobs and output buffers live above this arena offset
 
 SPECIAL_INTS = [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64, 100, 127, 128, 255, 256, 511, 512, 1000, 1023, 1024,
@@ -197,6 +198,16 @@ class Addr:
                                0xffffffff80000000, 0xffff800000000000, (1 << 64) - 4096]))
 
 
+class Alt:
+    """One of several argument generators, chosen per call."""
+
+    def __init__(self, *kinds):
+        self.kinds = kinds
+
+    def gen(self, c, i):
+        return c.rng.choice(self.kinds).gen(c, i)
+
+
 class Pid:
     """Never the executor or init: the own process group, the own pid, or one that does not exist."""
 
@@ -278,6 +289,100 @@ def _argv(rng):
     return struct.pack("<QQQQ", ARENA_BASE + DATA_START + 0x400, ARENA_BASE + DATA_START + 0x440, 0, 0) + b"\0" * 8
 
 
+# ---- forged signal frames, control messages ---------------------------------------------------------------------
+
+NONCANON = [0x0000800000000000, 0x0001000000000000, 0x8000000000000000, 0xffff800000000000 - 1, 0xdeadbeef00000000,
+            0x00007ffffffff000 + 0x1000, (1 << 63) - 1]
+KERNEL_ADDR = [0xffff800000000000, 0xffffffff80000000, 0xffffffff80100000, 0xffff888000000000]
+USER_ADDR = [ARENA_BASE + 0x1000, ARENA_BASE + 0x8000, 0x400000, 0x7ffffffde000, 0x7fffffffe000, 0x1000, 0]
+SELECTORS = [0x33, 0x2b, 0x23, 0x1b, 0x08, 0x10, 0x18, 0x28, 0x38, 0x3b, 0, 0xffff, 0x4b, 0x80]
+MXCSR = [0x1f80, 0x1f80, 0xffffffff, 0xffbf, 0x20000, 0x10000, 0x0, 0x8000, 0xffff0000, 0x1f81 | 0x40000000]
+EFLAGS = [0x202, 0x246, 0x3202, 0x4202, 0x20202, 0x302, 0x10202, 0x40202, 0x200202, 0xffffffffffffffff, 0x2, 0xcd5, 0x1202]
+
+
+def _addr(rng, bad=0.4):
+    r = rng.random()
+    if r < 1 - bad:
+        return rng.choice(USER_ADDR) + (rng.randrange(0, 4096, 8) if rng.random() < 0.3 else 0)
+    return rng.choice(NONCANON if r < 1 - bad / 2 else KERNEL_ADDR)
+
+
+class SigFrame:
+    """A struct rt_sigframe the way a handler would have left it on the stack, with fields that a program must not
+    be able to use: addresses the CPU rejects, kernel selectors, flags that raise privilege, an FXSAVE image with
+    reserved MXCSR bits. Pointed to by the forged_sigreturn pseudo call, which puts the stack pointer behind it."""
+    SIZE = 448 + 512
+
+    def gen(self, c, i):
+        rng, prog = c.rng, c.prog
+        off = prog.alloc(self.SIZE)
+        regs = [rng.choice(SPECIAL_INTS) if rng.random() < 0.5 else rng.getrandbits(64) for _ in range(15)]
+        rip, rsp = _addr(rng), _addr(rng, 0.3)
+        eflags = rng.choice(EFLAGS)
+        fpstate = rng.choice([0, 0, ARENA_BASE + off + 448, ARENA_BASE + off + 448, ARENA_BASE + off + 449, _addr(rng, 1.0)])
+        sc = struct.pack("<15Q", *regs) + struct.pack("<3Q", rsp, rip, eflags)
+        sc += struct.pack("<4H", rng.choice(SELECTORS), rng.choice(SELECTORS), rng.choice(SELECTORS), rng.choice(SELECTORS))
+        sc += struct.pack("<5Q", rng.getrandbits(64), rng.getrandbits(8), 0, rng.getrandbits(64), fpstate) + bytes(64)
+        assert len(sc) == 256, len(sc)
+        uc = struct.pack("<2Q", rng.choice([0, 1, 7]), 0) + struct.pack("<QiiQ", ARENA_BASE + 0x9000, 0, 0, 0x2000) + sc
+        uc += struct.pack("<Q", rng.choice([0, (1 << 64) - 1, 1 << 8, rng.getrandbits(64)]))
+        frame = struct.pack("<Q", rng.choice(USER_ADDR)) + uc + bytes(128)
+        fx = bytearray(512)
+        struct.pack_into("<HHBxHQQ", fx, 0, 0x37f, 0, 0, 0, 0, 0)
+        struct.pack_into("<II", fx, 24, rng.choice(MXCSR), rng.choice([0xffff, 0x2ffff, 0xffffffff, 0]))
+        for k in range(32, 160, 4):
+            if rng.random() < 0.3:
+                struct.pack_into("<I", fx, k, rng.getrandbits(32))
+        data = frame + bytes(448 - len(frame)) + bytes(fx)
+        assert len(data) == self.SIZE
+        prog.blobs[off] = data
+        return (2, off)
+
+
+def _cmsg(level, typ, payload, length=None):
+    n = 16 + len(payload) if length is None else length
+    return struct.pack("<QII", n & ((1 << 64) - 1), level, typ) + payload + bytes(-len(payload) % 8)
+
+
+class MsgHdr:
+    """A struct msghdr whose control buffer holds crafted control messages: SCM_RIGHTS with descriptors that exist,
+    SCM_CREDENTIALS with other people's ids, lengths that wrap or are short, several messages in a row."""
+
+    def __init__(self, recv=False):
+        self.recv = recv
+
+    def gen(self, c, i):
+        rng, prog = c.rng, c.prog
+        off = prog.alloc(2048)
+        base = ARENA_BASE + off
+        ctl = b""
+        if not self.recv:
+            for _ in range(rng.choice([0, 1, 1, 1, 2, 3])):
+                r = rng.random()
+                if r < 0.55:
+                    fds = [rng.choice([3, 4, 5, 6, 7, 0, 1, 2, 100, 0xffffffff]) for _ in range(rng.choice([1, 1, 2, 4, 8, 16, 100]))]
+                    ctl += _cmsg(1, 1, struct.pack("<%dI" % len(fds), *fds),
+                                 rng.choice([None, None, None, 0, 15, 16, 17, 20, (1 << 64) - 1, (1 << 64) - 16, 1 << 63]))
+                elif r < 0.85:
+                    ctl += _cmsg(1, 2, struct.pack("<III", rng.choice([0, 1, 2, 99999, 0xffffffff]), rng.choice([0, 1000, 65534, 0xffffffff]),
+                                                   rng.choice([0, 1000, 65534])),
+                                 rng.choice([None, None, 0, 12, 15, 16, 27, 28, (1 << 64) - 1, (1 << 64) - 12, 0xfffffffffffffff8]))
+                else:
+                    ctl += _cmsg(rng.choice([0, 1, 6, 0xffffffff]), rng.choice([0, 1, 2, 3, 0x1000, 0xffffffff]), bytes(rng.randrange(0, 24)))
+            ctl = ctl[:480]
+        clen = rng.choice([len(ctl), len(ctl), len(ctl), 0, 16, 24, len(ctl) + 64, len(ctl) - 1, (1 << 64) - 16, 1 << 40]) if ctl or self.recv else 0
+        if self.recv:
+            clen = rng.choice([0, 16, 24, 32, 64, 128, 256, 512, 1 << 40])
+            ctl = bytes(512)
+        iov = struct.pack("<QQ", base + 1024, rng.choice([0, 1, 8, 64, 100])) + (struct.pack("<QQ", base + 1200, 16) if rng.random() < 0.3 else b"")
+        name = bytes(rng.randrange(0, 40)) if rng.random() < 0.3 else b""
+        hdr = struct.pack("<QI4xQQQQI4x", base + 1500 if name else 0, len(name), base + 512, len(iov) // 16,
+                          base + 64, clen & ((1 << 64) - 1), rng.choice([0, 0x40, 0x4000]))
+        prog.blobs[off] = (hdr + bytes(64 - len(hdr)) + ctl)[:512].ljust(512, b"\0") + iov.ljust(512, b"\0") + bytes(range(256)) * 2
+        prog.blobs[off] = prog.blobs[off][:2048]
+        return (2, off)
+
+
 # ---- hand-written descriptions ---------------------------------------------------------------------------------
 
 O_FLAGS = [1, 2, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x10000, 0x20000, 0x80000, 0x101000]
@@ -335,8 +440,8 @@ DESC = {
     "listen": [Fd(), Int(0, 40, [0, 1, 128, 1 << 31])],
     "sendto": [Fd(), Buf(), Len(1), Flags([0x40, 0x4000, 0x8000, 0x800]), Struct(_sockaddr, null=0.5), Len(4)],
     "recvfrom": [Fd(), Buf(data=False), Len(1), Flags([0x40, 0x2, 0x100, 0x800]), Out(128), Out(4)],
-    "sendmsg": [Fd(), Struct(_msghdr), Flags([0x40, 0x4000, 0x800])],
-    "recvmsg": [Fd(), Struct(_msghdr), Flags([0x40, 0x2, 0x100, 0x800])],
+    "sendmsg": [Fd(), Alt(MsgHdr(), Struct(_msghdr)), Flags([0x40, 0x4000, 0x800])],
+    "recvmsg": [Fd(), Alt(MsgHdr(recv=True), Struct(_msghdr)), Flags([0x40, 0x2, 0x100, 0x800])],
     "shutdown": [Fd(), Enum([0, 1, 2, 3])],
     "getsockname": [Fd(), Out(128), Out(4)],
     "getpeername": [Fd(), Out(128), Out(4)],
@@ -381,8 +486,8 @@ DESC = {
     "fstatfs": [Fd(), Out(120)],
     "getpriority": [Enum([0, 1, 2, 3]), Pid()],
     "setpriority": [Enum([0, 1, 2, 3]), Pid(), Int(-25, 25, [0, 19, 20, (1 << 64) - 20])],
-    "arch_prctl": [Enum([0x1001, 0x1002, 0x1003, 0x1004, 0x2001, 0x2002, 0x2003, 0x3001, 0x4001]),
-                   Addr()],
+    "arch_prctl": [Enum([0x1001, 0x1002, 0x1003, 0x1004, 0x1001, 0x1002, 0x2001, 0x2002, 0x2003, 0x3001, 0x4001]),
+                   Alt(Enum(NONCANON + KERNEL_ADDR + USER_ADDR + [0x7fffffffffff, 0x800000000000 - 1]), Out(16), Addr())],
     "getdents64": [Fd(), Buf(data=False), Len(1)],
     "getrandom": [Buf(data=False), Len(0), Flags([1, 2, 4])],
     "set_tid_address": [Out(8)],
@@ -445,4 +550,5 @@ def build():
         if args is None:
             args = [_generic(t) for t in ctypes]
         out.append(Syscall(name, nr, args, RETURNS.get(name), STORES_FDS.get(name)))
+    out.append(Syscall("forged_sigreturn", FORGED_SIGRETURN, [SigFrame()]))
     return out

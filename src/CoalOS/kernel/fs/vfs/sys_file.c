@@ -20,9 +20,13 @@ sys_file_t *sys_file_ref(sys_file_t *sf) {
 }
 
 int sys_file_put(sys_file_t *sf) {
+    bool in_flight = unix_gc_watch(sf);                 /* asked while this reference still keeps sf alive */
     int rc;
 
-    if (__atomic_fetch_sub(&sf->dups, 1, __ATOMIC_ACQ_REL) > 0) return 0;
+    if (__atomic_fetch_sub(&sf->dups, 1, __ATOMIC_ACQ_REL) > 0) {
+        if (in_flight) unix_gc_note();                  /* the other holders may all be queued messages now */
+        return 0;
+    }
     rc = vfs_close(sf->vfs_file);
     kfree(sf);
     return rc;
@@ -42,9 +46,11 @@ struct files_struct *files_new(void) {
     f->size = FD_INITIAL;
     f->fd = kmalloc(FD_INITIAL * sizeof(*f->fd));
     f->cloexec = kmalloc(words(FD_INITIAL) * sizeof(uint64_t));
-    if (!f->fd || !f->cloexec) { kfree(f->fd); kfree(f->cloexec); kfree(f); return NULL; }
+    f->resv = kmalloc(words(FD_INITIAL) * sizeof(uint64_t));
+    if (!f->fd || !f->cloexec || !f->resv) { kfree(f->fd); kfree(f->cloexec); kfree(f->resv); kfree(f); return NULL; }
     memset(f->fd, 0, FD_INITIAL * sizeof(*f->fd));
     memset(f->cloexec, 0, words(FD_INITIAL) * sizeof(uint64_t));
+    memset(f->resv, 0, words(FD_INITIAL) * sizeof(uint64_t));
     return f;
 }
 
@@ -61,6 +67,7 @@ void files_put(struct files_struct *f) {
     unix_gc();                                          /* closing may have orphaned sockets that only carry each other */
     kfree(f->fd);
     kfree(f->cloexec);
+    kfree(f->resv);
     kfree(f);
 }
 
@@ -78,7 +85,9 @@ struct files_struct *files_copy(struct files_struct *src) {
         memset(f, 0, sizeof(*f));
         f->fd = kmalloc(size * sizeof(*f->fd));
         f->cloexec = kmalloc(words(size) * sizeof(uint64_t));
-        if (!f->fd || !f->cloexec) { kfree(f->fd); kfree(f->cloexec); kfree(f); return NULL; }
+        f->resv = kmalloc(words(size) * sizeof(uint64_t));
+        if (!f->fd || !f->cloexec || !f->resv) { kfree(f->fd); kfree(f->cloexec); kfree(f->resv); kfree(f); return NULL; }
+        memset(f->resv, 0, words(size) * sizeof(uint64_t));      /* a reservation belongs to the thread that made it */
         fl = spinlock_acquire_irqsave(&src->lock);
         if (src->size == size) {
             spinlock_init(&f->lock);
@@ -93,6 +102,7 @@ struct files_struct *files_copy(struct files_struct *src) {
         spinlock_release_irqrestore(&src->lock, fl);
         kfree(f->fd);
         kfree(f->cloexec);
+        kfree(f->resv);
         kfree(f);
     }
 }
@@ -116,30 +126,38 @@ static int grow(struct files_struct *f, unsigned fd) {
         while (size <= fd) size *= 2;
         sys_file_t **nfd = kmalloc(size * sizeof(*nfd));
         uint64_t *ncx = kmalloc(words(size) * sizeof(uint64_t));
-        if (!nfd || !ncx) { kfree(nfd); kfree(ncx); return -ENOMEM; }
+        uint64_t *nrs = kmalloc(words(size) * sizeof(uint64_t));
+        if (!nfd || !ncx || !nrs) { kfree(nfd); kfree(ncx); kfree(nrs); return -ENOMEM; }
         memset(nfd, 0, size * sizeof(*nfd));
         memset(ncx, 0, words(size) * sizeof(uint64_t));
+        memset(nrs, 0, words(size) * sizeof(uint64_t));
         fl = spinlock_acquire_irqsave(&f->lock);
         if (f->size == old) {
             memcpy(nfd, f->fd, old * sizeof(*nfd));
             memcpy(ncx, f->cloexec, words(old) * sizeof(uint64_t));
+            memcpy(nrs, f->resv, words(old) * sizeof(uint64_t));
             sys_file_t **ofd = f->fd;
-            uint64_t *ocx = f->cloexec;
+            uint64_t *ocx = f->cloexec, *ors = f->resv;
             f->fd = nfd;
             f->cloexec = ncx;
+            f->resv = nrs;
             f->size = size;
             spinlock_release_irqrestore(&f->lock, fl);
             kfree(ofd);
             kfree(ocx);
+            kfree(ors);
             return 0;
         }
         spinlock_release_irqrestore(&f->lock, fl);      /* somebody else grew it: look again */
         kfree(nfd);
         kfree(ncx);
+        kfree(nrs);
     }
 }
 
-/* Puts sf in the lowest free slot >= min; the caller's reference moves to the table. */
+static bool reserved(const struct files_struct *f, unsigned fd) { return f->resv[fd / 64] >> (fd % 64) & 1; }
+
+/* Puts sf in the lowest free slot >= min; the caller's reference moves to the table. A NULL sf only reserves the slot. */
 static int fd_install(struct files_struct *f, sys_file_t *sf, unsigned min, bool cloexec) {
     unsigned limit = sys_fd_limit();
 
@@ -148,9 +166,9 @@ static int fd_install(struct files_struct *f, sys_file_t *sf, unsigned min, bool
         uintptr_t fl = spinlock_acquire_irqsave(&f->lock);
         unsigned fd = min > f->next ? min : f->next;
 
-        while (fd < f->size && fd < limit && f->fd[fd]) fd++;
+        while (fd < f->size && fd < limit && (f->fd[fd] || reserved(f, fd))) fd++;
         if (fd < f->size && fd < limit) {
-            f->fd[fd] = sf;
+            if (sf) f->fd[fd] = sf; else f->resv[fd / 64] |= 1ull << (fd % 64);
             if (cloexec) f->cloexec[fd / 64] |= 1ull << (fd % 64); else f->cloexec[fd / 64] &= ~(1ull << (fd % 64));
             if (min <= f->next) f->next = fd + 1;
             spinlock_release_irqrestore(&f->lock, fl);
@@ -190,15 +208,49 @@ int sys_install_file(file_t *f, int minfd, bool cloexec) {
 
 int sys_install_vnode_cx(vfs_driver_t *drv, void *data, uint32_t type, int oflags, bool cloexec) {
     pcb_t *p = get_current_process();
+    sys_file_t *sf = p ? sys_file_alloc_vnode(drv, type, oflags) : NULL;
+    int fd;
+
+    if (!sf) return -ENOMEM;
+    sf->vfs_file->vnode->data = data;
+    fd = fd_install(p->files, sf, 0, cloexec);
+    if (fd < 0) sys_file_free_unused(sf);
+    return fd;
+}
+
+int sys_install_vnode(vfs_driver_t *drv, void *data, uint32_t type, int oflags) {
+    return sys_install_vnode_cx(drv, data, type, oflags, false);
+}
+
+int sys_fd_reserve(bool cloexec) { return fd_install(get_current_process()->files, NULL, 0, cloexec); }
+
+void sys_fd_commit(int fd, sys_file_t *sf) {
+    struct files_struct *f = get_current_process()->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&f->lock);
+
+    f->resv[fd / 64] &= ~(1ull << (fd % 64));
+    f->fd[fd] = sf;
+    spinlock_release_irqrestore(&f->lock, fl);
+}
+
+void sys_fd_unreserve(int fd) {
+    struct files_struct *f = get_current_process()->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&f->lock);
+
+    f->resv[fd / 64] &= ~(1ull << (fd % 64));
+    f->cloexec[fd / 64] &= ~(1ull << (fd % 64));
+    if ((unsigned)fd < f->next) f->next = (unsigned)fd;
+    spinlock_release_irqrestore(&f->lock, fl);
+}
+
+sys_file_t *sys_file_alloc_vnode(vfs_driver_t *drv, uint32_t type, int oflags) {
     sys_file_t *sf = kmalloc(sizeof(*sf));
     file_t *f = kmalloc(sizeof(*f));
     vnode_t *v = kmalloc(sizeof(*v));
-    int fd;
 
-    if (!p || !sf || !f || !v) { kfree(sf); kfree(f); kfree(v); return -ENOMEM; }
+    if (!sf || !f || !v) { kfree(sf); kfree(f); kfree(v); return NULL; }
     memset(v, 0, sizeof(*v));
     memset(f, 0, sizeof(*f));
-    v->data = data;
     v->fs_driver = drv;
     v->type = type;
     f->vnode = v;
@@ -206,13 +258,14 @@ int sys_install_vnode_cx(vfs_driver_t *drv, void *data, uint32_t type, int oflag
     sf->vfs_file = f;
     sf->flags = oflags;
     sf->dups = 0;
-    fd = fd_install(p->files, sf, 0, cloexec);
-    if (fd < 0) { kfree(sf); kfree(f); kfree(v); }
-    return fd;
+    return sf;
 }
 
-int sys_install_vnode(vfs_driver_t *drv, void *data, uint32_t type, int oflags) {
-    return sys_install_vnode_cx(drv, data, type, oflags, false);
+void sys_file_free_unused(sys_file_t *sf) {
+    if (!sf) return;
+    kfree(sf->vfs_file->vnode);
+    kfree(sf->vfs_file);
+    kfree(sf);
 }
 
 int sys_install_sfile(sys_file_t *sf, bool cloexec) {
@@ -297,6 +350,11 @@ int sys_dup2(int oldfd, int newfd, bool cloexec) {
     if (rc < 0) { sys_file_put(sf); return rc; }
     fl = spinlock_acquire_irqsave(&ft->lock);
     old = ft->fd[newfd];
+    if (!old && reserved(ft, (unsigned)newfd)) {                /* an open() or accept() of another thread is about to take it */
+        spinlock_release_irqrestore(&ft->lock, fl);
+        sys_file_put(sf);
+        return -EBUSY;
+    }
     ft->fd[newfd] = sf;
     if (cloexec) ft->cloexec[newfd / 64] |= 1ull << (newfd % 64); else ft->cloexec[newfd / 64] &= ~(1ull << (newfd % 64));
     spinlock_release_irqrestore(&ft->lock, fl);

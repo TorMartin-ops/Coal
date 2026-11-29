@@ -79,6 +79,7 @@ long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
     exec_args_free(&args);
     kfree(kpath);
     if (err == 0) {
+        get_current_process()->tg->execed = true;
         proc_exec_reset(get_current_process());
         return regs->rax;               /* the new image's initial rax */
     }
@@ -95,6 +96,7 @@ void proc_exec_reset(pcb_t *p) {
 long sc_wait4(int32_t pid, uintptr_t ustatus, uint32_t options, uintptr_t rusage) {
     int status = 0;
 
+    if (pid == INT32_MIN) return -ESRCH;                /* -pid would overflow; Linux answers ESRCH as well */
     if (options & ~(uint32_t)(WNOHANG | WUNTRACED | WALL_OPTIONS)) return -EINVAL;
     if (ustatus && !access_ok(VERIFY_WRITE, (void *)ustatus, sizeof(status))) return -EFAULT;
 
@@ -121,8 +123,11 @@ static long signal_thread(int32_t tgid, int32_t tid, int sig) {
     uintptr_t fl = tasklist_lock();
     pcb_t *t = process_find((uint32_t)tid);
     if (t && (!tgid || t->tg->tgid == (uint32_t)tgid)) {
-        if (sig) signal_send_thread_from(t, sig, (struct sigsrc){ SI_TKILL, get_current_process()->tg->tgid });
-        rc = 0;
+        if (!signal_permitted(get_current_process(), sig, t->tg)) rc = -EPERM;
+        else {
+            if (sig) signal_send_thread_from(t, sig, (struct sigsrc){ SI_TKILL, get_current_process()->tg->tgid });
+            rc = 0;
+        }
     }
     tasklist_unlock(fl);
     return rc;
@@ -157,15 +162,28 @@ long sc_getpriority(int which, uint32_t who) {
     return r;
 }
 
+/* The caller's effective uid is the target's real or effective uid (Linux check_same_owner). */
+static bool same_owner(const pcb_t *me, const pcb_t *t) {
+    return cred_is_root(me) || me->uid[1] == t->uid[0] || me->uid[1] == t->uid[1];
+}
+
 long sc_setpriority(int which, uint32_t who, int nice) {
-    pcb_t *p;
+    pcb_t *me = get_current_process(), *p;
+    long rc = 0;
 
     if (which != PRIO_PROCESS) return -EINVAL;
     uintptr_t fl = tasklist_lock();
-    p = who ? process_find(who) : get_current_process();
-    if (p) scheduler_set_nice(&p->task, nice);
+    p = who ? process_find(who) : me;
+    if (!p) rc = -ESRCH;
+    else if (!same_owner(me, p)) rc = -EPERM;
+    else {
+        int level = nice < -20 ? -20 : nice > 19 ? 19 : nice;
+
+        if (level < p->task.nice && !cred_is_root(me)) rc = -EACCES;      /* RLIMIT_NICE is 0: only lower priorities */
+        else scheduler_set_nice(&p->task, level);
+    }
     tasklist_unlock(fl);
-    return p ? 0 : -ESRCH;
+    return rc;
 }
 
 //============================================================================
@@ -188,10 +206,14 @@ long sc_getsid(uint32_t pid) {
     return r;
 }
 
-long sc_setpgid(uint32_t pid, uint32_t pgid) {
+long sc_setpgid(int32_t pid, int32_t pgid) {
     uintptr_t fl = tasklist_lock();
-    tgroup_t *t = target_group(pid);
-    long r = t ? process_setpgid(t, pgid ? pgid : t->tgid) : -ESRCH;
+    tgroup_t *me = get_current_process()->tg, *t = target_group((uint32_t)pid);
+    long r;
+
+    if (pid < 0 || pgid < 0) r = -EINVAL;
+    else if (!t || (t != me && t->parent != me)) r = -ESRCH;                  /* the caller or one of its children */
+    else r = process_setpgid(me, t, pgid ? (uint32_t)pgid : t->tgid);
     tasklist_unlock(fl);
     return r;
 }
@@ -210,6 +232,16 @@ long sc_getpgrp(void) { return get_current_process()->tg->pgid; }
 // Resource limits (see rlimit.h)
 //============================================================================
 
+/* Another process's limits are the caller's to read or change only when it runs entirely as the caller's own real
+ * user and group (Linux check_prlimit_permission). */
+static bool prlimit_permitted(const pcb_t *me, const tgroup_t *g) {
+    const pcb_t *t = g->threads;
+
+    if (cred_is_root(me) || !t) return true;
+    return me->uid[0] == t->uid[0] && me->uid[0] == t->uid[1] && me->uid[0] == t->uid[2] &&
+           me->gid[0] == t->gid[0] && me->gid[0] == t->gid[1] && me->gid[0] == t->gid[2];
+}
+
 /* getrlimit, setrlimit and prlimit64 all use the 64-bit struct rlimit { cur, max }. */
 long sc_prlimit64(uint32_t pid, uint32_t resource, uintptr_t unew, uintptr_t uold) {
     uint64_t nl[2], ol[2];
@@ -218,6 +250,7 @@ long sc_prlimit64(uint32_t pid, uint32_t resource, uintptr_t unew, uintptr_t uol
     uintptr_t fl = tasklist_lock();         /* the target must not be freed between lookup and use */
     tgroup_t *t = target_group(pid);
     long err = t ? rlimit_get(t, resource, &ol[0], &ol[1]) : -ESRCH;
+    if (!err && t != get_current_process()->tg && !prlimit_permitted(get_current_process(), t)) err = -EPERM;
     if (!err && unew) err = rlimit_set(t, resource, nl[0], nl[1]);
     tasklist_unlock(fl);
     if (err) return err;
@@ -292,6 +325,17 @@ long sc_prctl(int op, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5) {
 #define SCHED_RR   2
 #define SCHED_IDLE 5
 
+/* May the caller change the scheduling of thread pid (0: itself)? */
+static bool owner_ok(int32_t pid) {
+    pcb_t *me = get_current_process();
+    uintptr_t f = tasklist_lock();
+    pcb_t *t = pid ? process_find((uint32_t)pid) : me;
+    bool ok = !t || same_owner(me, t);
+
+    tasklist_unlock(f);
+    return ok;
+}
+
 static long check_tid(int32_t pid) {
     if (pid < 0) return -EINVAL;
     uintptr_t f = tasklist_lock();
@@ -312,6 +356,8 @@ long sc_sched_getaffinity(int32_t pid, size_t len, uintptr_t umask) {
 
 long sc_sched_setaffinity(int32_t pid, size_t len, uintptr_t umask) {
     long rc = check_tid(pid);
+
+    if (!rc && !owner_ok(pid)) return -EPERM;
     uint64_t mask;
 
     if (rc) return rc;
@@ -327,6 +373,7 @@ long sc_sched_setscheduler(int32_t pid, int policy, uintptr_t uparam) {
     int prio;
 
     if (rc) return rc;
+    if (!owner_ok(pid)) return -EPERM;
     if (copy_from_user(&prio, (const void *)uparam, sizeof(prio)) != 0) return -EFAULT;
     if (policy < 0 || policy > SCHED_IDLE || policy == 4) return -EINVAL;
     if (policy == SCHED_FIFO || policy == SCHED_RR) return -EPERM;      /* real-time policies are not provided */
@@ -346,6 +393,7 @@ long sc_sched_setparam(int32_t pid, uintptr_t uparam) {
     int prio;
 
     if (rc) return rc;
+    if (!owner_ok(pid)) return -EPERM;
     if (copy_from_user(&prio, (const void *)uparam, sizeof(prio)) != 0) return -EFAULT;
     return prio ? -EINVAL : 0;
 }

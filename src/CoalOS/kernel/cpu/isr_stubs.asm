@@ -12,8 +12,20 @@ default rel
 
 extern isr_common_handler       ; void isr_common_handler(isr_frame_t *)
 extern isr_paranoid_handler
+extern g_cpu_smap
+extern g_percpu_lo
+extern g_percpu_hi
 
 section .text
+
+; SMAP: user code can run with RFLAGS.AC set, which would open every user page to the kernel until the saved
+; flags are restored. Clear it on every entry.
+%macro CLAC_IF_SMAP 0
+    cmp     byte [g_cpu_smap], 0
+    je      %%no
+    clac
+%%no:
+%endmacro
 
 %macro ISR_NOERR 1
 isr%1:
@@ -69,12 +81,43 @@ IRQ 31                          ; local APIC spurious interrupt (vector 0x3F)
 isr_common:
     cld
     PUSH_GPRS
+    CLAC_IF_SMAP
+    cmp     qword [rsp + F_INT_NO], 10          ; #TS, #NP, #SS, #GP
+    jb      .not_iret
+    cmp     qword [rsp + F_INT_NO], 13
+    ja      .not_iret
+    lea     rax, [rel interrupt_iret]
+    cmp     [rsp + F_RIP], rax
+    je      .bad_iret
+.not_iret:
     test    byte [rsp + F_CS], 3
     jz      .in_kernel
     swapgs
 .in_kernel:
     mov     rdi, rsp
     call    isr_common_handler
+    jmp     interrupt_return
+
+; The iretq of interrupt_return faulted: the frame it returns through holds a value the CPU refuses (a signal frame
+; or a clone() with a bad rip or rsp that reached it). interrupt_return had already loaded the user's GS, which
+; no C code may run on. Make the exception look as if user code had raised it: the user's own frame replaces the
+; kernel-mode one, kernel GS goes back in, and the fault is a fatal or handled signal like any other from ring 3.
+.bad_iret:
+    mov     rax, [rsp + F_RSP]                  ; the frame iretq was reading
+    test    byte [rax + 8], 3
+    jz      .not_iret                           ; a return to the kernel never gets here with a bad frame: let it panic
+    swapgs
+    mov     rcx, [rax]
+    mov     [rsp + F_RIP], rcx
+    mov     rcx, [rax + 8]
+    mov     [rsp + F_CS], rcx
+    mov     rcx, [rax + 16]
+    mov     [rsp + F_RFLAGS], rcx
+    mov     rcx, [rax + 24]
+    mov     [rsp + F_RSP], rcx
+    mov     rcx, [rax + 32]
+    mov     [rsp + F_SS], rcx
+    jmp     .in_kernel
 
 ; Leaves the kernel with iretq. Every path that returns through a frame ends here: interrupts and
 ; exceptions, system calls that cannot use sysret, and the first run of a new task (ret_from_fork).
@@ -87,16 +130,24 @@ interrupt_return:
 .to_kernel:
     POP_GPRS
     add     rsp, 16             ; int_no, err_code
+global interrupt_iret
+interrupt_iret:
     iretq
 
 isr_paranoid:
     cld
     PUSH_GPRS
+    CLAC_IF_SMAP
     xor     ebx, ebx            ; rbx: nonzero if swapgs has to be undone
     mov     ecx, MSR_GS_BASE
     rdmsr
-    test    edx, edx
-    js      .gs_is_kernel       ; a kernel address: already the per-CPU base
+    shl     rdx, 32
+    or      rax, rdx
+    cmp     rax, [g_percpu_lo]  ; user code can load any canonical address into GS (wrgsbase): only a per-CPU
+    jb      .gs_is_user         ; structure counts as the kernel's base
+    cmp     rax, [g_percpu_hi]
+    jb      .gs_is_kernel
+.gs_is_user:
     swapgs
     mov     ebx, 1
 .gs_is_kernel:

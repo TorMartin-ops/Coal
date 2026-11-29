@@ -15,6 +15,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
+#include <kernel/fs/vfs/fs_errno.h>
 
 /* Feature bits */
 #define F_SIZE_MAX  1
@@ -56,6 +57,12 @@ typedef struct {
 
 static virtio_blk_t *g_disks[MAX_DISKS];
 
+static void blk_failed(virtio_device_t *d) {
+    virtio_blk_t *b = d->priv;
+
+    if (b) drv_wake_all(&b->wq);
+}
+
 static void blk_done(virtqueue_t *vq) {
     virtio_blk_t *b = vq_priv(vq);
     struct blk_request *r;
@@ -77,13 +84,17 @@ static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t
     sg[n++] = (vq_sg_t){ &req->status, 1 };
 
     uintptr_t fl = local_irq_save();
-    while (vq_add(b->vq, sg, type == T_OUT ? n - 1 : 1, type == T_OUT ? 1 : n - 1, req) != 0)
+    int rc;
+    while ((rc = vq_add(b->vq, sg, type == T_OUT ? n - 1 : 1, type == T_OUT ? 1 : n - 1, req)) == -ENOSPC)
         drv_wait_uninterruptible(&b->wq);                   /* ring full: wait for a completion */
-    vq_kick(b->vq);
-    while (!req->done) drv_wait_uninterruptible(&b->wq);    /* the device owns req until it completes: no early exit */
+    if (rc == 0) {
+        vq_kick(b->vq);
+        while (!req->done && !vq_broken(b->vq)) drv_wait_uninterruptible(&b->wq);    /* the device owns req until it completes */
+    }
     local_irq_restore(fl);
 
-    int r = req->status == S_OK ? BLOCK_ERR_OK : req->status == 2 ? BLOCK_ERR_UNSUPPORTED : BLOCK_ERR_IO;
+    /* A failed device was reset, so it no longer writes into req. */
+    int r = rc || !req->done ? BLOCK_ERR_IO : req->status == S_OK ? BLOCK_ERR_OK : req->status == 2 ? BLOCK_ERR_UNSUPPORTED : BLOCK_ERR_IO;
     kfree(req);
     return r;
 }
@@ -180,4 +191,5 @@ const virtio_driver_t virtio_blk_driver = {
     .features = VIRTIO_FEATURE(F_SIZE_MAX) | VIRTIO_FEATURE(F_SEG_MAX) | VIRTIO_FEATURE(F_RO) |
                 VIRTIO_FEATURE(F_BLK_SIZE) | VIRTIO_FEATURE(F_FLUSH),
     .probe = blk_probe,
+    .failed = blk_failed,
 };

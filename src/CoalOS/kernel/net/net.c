@@ -268,6 +268,8 @@ static void ip_input(const uint8_t *pkt, size_t len) {
     if (len < IP_HLEN || (ip->vihl >> 4) != 4 || hl < IP_HLEN || total < hl || total > len || total > NET_MTU) return;
     if (net_csum_fold(net_csum_add(0, pkt, hl)) != 0) return;
     if (ntohs(ip->frag) & 0x3FFF) return;               /* fragments are not reassembled */
+    if (!net_rx_trusted &&                              /* martians: only the loopback queue may carry 127/8 */
+        (net_is_loopback(src) || net_is_loopback(dst) || src >= 0xE0000000u)) return;
     bool unicast = net_is_loopback(dst) || (net_if.ip && dst == net_if.ip);
     if (net_if.ip && !unicast && dst != IP4_BROADCAST && dst != (net_if.ip | ~net_if.mask)) return;
 

@@ -12,6 +12,21 @@
   microvm smoke suites; a user-space harness with a differential fuzz against the host file system; a power-cut suite
   (QEMU `blklogwrites`, seeded cuts, `e2fsck -fn/-fy`, read-back of fsynced files in Coal); an ext2 variant of the
   difftest fuzzer.
+- Security audit 2026-11 (`docs/security/audit-2026-11.md`): `accept` and `socketpair` reserve the descriptor before
+  consuming the connection (use after free at `EMFILE`); `rt_sigreturn` validates selectors, RFLAGS, addresses and
+  the MXCSR of the FXSAVE image, and a faulting `iretq` becomes a user fault; user GS and FS bases are read without a
+  `swapgs` window and the paranoid entry stub tells kernel from user GS by range; `cmsg` lengths cannot wrap;
+  `SCM_RIGHTS` chains are released with a work list and the collector no longer runs with interrupts off; virtio
+  queues validate every used-ring id and length and fail a lying device; credentials are checked for `kill`,
+  `tkill`, `setpriority`, `prlimit64`, `setpgid`, `setsid`, `reboot`, `syslog`, privileged ports and the `sched_*`
+  calls; listeners match their bind address and martian packets are dropped; failed vsock connects free their
+  ring; zero-length stream sends queue nothing; `getdents64` padding is zeroed; executable BSS is demand-zero and
+  charged to `RLIMIT_AS`; sequence numbers, ports and the DHCP xid are random; tmpfs bounds `fallocate` and
+  `size=0`; `waitpid(INT_MIN)`, absolute `clock_nanosleep` and pid exhaustion are handled; virtio PCI windows are
+  checked against the BAR.
+- Test kit: `guest/sec_test`, the `sec_nonroot` difftest program and fuzzer seeds for forged signal frames, control
+  messages and `arch_prctl`. A guest upload that fails now stops the run with the guest's wget status, the host
+  server's request log and the guest network state; it is no longer retried.
 - VFS rewrite: dentry/inode/mount/super_block model with an iterative path walk (40 symbolic links, trailing
   slashes, `..` across mounts), permission checks (owner, group, other, sticky, setgid directories, root
   bypass) and a legacy adapter that keeps FAT, devfs and procfs on their path-based drivers. New tmpfs on

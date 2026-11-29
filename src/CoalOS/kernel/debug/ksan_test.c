@@ -57,6 +57,8 @@ static long lock_inversion(void) {
     return 0;
 }
 
+long virtio_selftest(void);
+
 long sc_ksan_test(long op, long arg) {
     char *p;
     uintptr_t f;
@@ -168,6 +170,8 @@ long sc_ksan_test(long op, long arg) {
         for (int i = 0; i < 4; i++)                     /* the frame may sit anywhere in the free lists */
             put_frame(frame_alloc());
         return 0;
+    case 100:                                           /* virtio: a device that lies must be failed, not believed */
+        return virtio_selftest();
     default:
         return -EINVAL;
     }

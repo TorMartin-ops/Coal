@@ -35,12 +35,12 @@ virtqueue_t *virtio_queue_create(virtio_device_t *d, unsigned index, unsigned ma
     virtqueue_t *vq = kmalloc(sizeof(*vq));
     if (!vq) return NULL;
     memset(vq, 0, sizeof(*vq));
-    vq->cookie = kmalloc(sizeof(void *) * num);
+    vq->slot = kmalloc(sizeof(struct vq_slot) * num);
     size_t avail_off, used_off, size = ring_bytes(num, &avail_off, &used_off);
     uintptr_t phys;
     uint8_t *mem = dma_alloc_coherent(size, &phys);
-    if (!vq->cookie || !mem) {
-        kfree(vq->cookie);
+    if (!vq->slot || !mem) {
+        kfree(vq->slot);
         dma_free_coherent(mem);
         kfree(vq);
         return NULL;
@@ -57,10 +57,11 @@ virtqueue_t *virtio_queue_create(virtio_device_t *d, unsigned index, unsigned ma
     vq->used_phys = phys + used_off;
     vq->event_idx = virtio_has(d, VIRTIO_F_EVENT_IDX);
     vq->nfree = (uint16_t)num;
-    for (unsigned i = 0; i < num; i++) vq->desc[i].next = (uint16_t)(i + 1);
+    memset(vq->slot, 0, sizeof(struct vq_slot) * num);
+    for (unsigned i = 0; i < num; i++) vq->slot[i].next = (uint16_t)(i + 1);
 
     if (d->ops->queue_enable(d, vq) != 0) {
-        kfree(vq->cookie);
+        kfree(vq->slot);
         dma_free_coherent(mem);
         kfree(vq);
         return NULL;
@@ -72,19 +73,25 @@ virtqueue_t *virtio_queue_create(virtio_device_t *d, unsigned index, unsigned ma
 
 int vq_add(virtqueue_t *vq, const vq_sg_t *sg, unsigned nout, unsigned nin, void *cookie) {
     unsigned n = nout + nin;
+    if (vq->broken) return -EIO;
     if (!n || n > vq->nfree) return -ENOSPC;
 
     uint16_t head = vq->free_head, i = head;
+    uint32_t in_len = 0;
     for (unsigned k = 0; k < n; k++) {
         volatile struct vring_desc *d = &vq->desc[i];
+        struct vq_slot *s = &vq->slot[i];
         d->addr = dma_phys(sg[k].addr);
         d->len = sg[k].len;
         d->flags = (uint16_t)((k >= nout ? VRING_DESC_F_WRITE : 0) | (k + 1 < n ? VRING_DESC_F_NEXT : 0));
-        if (k + 1 < n) i = d->next;
+        if (k >= nout) in_len += sg[k].len;
+        if (k + 1 < n) d->next = s->next;
+        if (k + 1 < n) i = s->next;
     }
-    vq->free_head = vq->desc[i].next;
+    vq->free_head = vq->slot[i].next;
     vq->nfree = (uint16_t)(vq->nfree - n);
-    vq->cookie[head] = cookie;
+    vq->slot[head] = (struct vq_slot){ cookie, in_len, vq->slot[head].next, (uint16_t)n, true };
+    vq->nbusy++;
 
     vq->avail->ring[vq->avail_idx & (vq->num - 1)] = head;
     vq->avail_idx++;
@@ -92,6 +99,7 @@ int vq_add(virtqueue_t *vq, const vq_sg_t *sg, unsigned nout, unsigned nin, void
 }
 
 void vq_kick(virtqueue_t *vq) {
+    if (vq->broken) return;
     uint16_t old = vq->kicked_idx, now = vq->avail_idx;
     if (old == now) return;
     wmb();                                  /* ring entries and descriptors before the index */
@@ -107,23 +115,35 @@ bool vq_pending(const virtqueue_t *vq) {
     return vq->last_used != vq->used->idx;
 }
 
+bool vq_broken(const virtqueue_t *vq) { return vq->broken; }
+
+/* The device is not to be believed any more: it is reset, so it cannot write to memory the driver takes back. */
+static void *vq_fail(virtqueue_t *vq, const char *why) {
+    virtio_device_fail(vq->vdev, why);
+    return NULL;
+}
+
 void *vq_get_buf(virtqueue_t *vq, uint32_t *len) {
-    if (!vq_pending(vq)) return NULL;
+    if (vq->broken || !vq_pending(vq)) return NULL;
     rmb();                                  /* the index before the element it covers */
+    if ((uint16_t)(vq->used->idx - vq->last_used) > vq->nbusy) return vq_fail(vq, "more completions than buffers");
     volatile struct vring_used_elem *e = &vq->used->ring[vq->last_used & (vq->num - 1)];
-    uint16_t head = (uint16_t)e->id;
-    if (head >= vq->num) return NULL;       /* a broken device: ignore the entry */
-    if (len) *len = e->len;
+    uint32_t id = e->id, written = e->len;  /* the device can change the ring under us: read each field once */
+    if (id >= vq->num || !vq->slot[id].busy) return vq_fail(vq, "completion for a buffer it does not hold");
+    struct vq_slot *s = &vq->slot[id];
+    if (s->in_len && written > s->in_len) return vq_fail(vq, "more bytes than the buffer holds");
+    if (len) *len = s->in_len ? written : 0;
     vq->last_used++;
     if (vq->event_idx) used_event(vq) = vq->last_used;      /* interrupt for the next completion */
 
-    void *cookie = vq->cookie[head];
-    uint16_t i = head;
-    unsigned n = 1;
-    while (vq->desc[i].flags & VRING_DESC_F_NEXT) { i = vq->desc[i].next; n++; }
-    vq->desc[i].next = vq->free_head;
-    vq->free_head = head;
-    vq->nfree = (uint16_t)(vq->nfree + n);
+    void *cookie = s->cookie;
+    uint16_t last = (uint16_t)id;
+    for (unsigned k = 1; k < s->chain; k++) last = vq->slot[last].next;
+    vq->slot[last].next = vq->free_head;
+    vq->free_head = (uint16_t)id;
+    vq->nfree = (uint16_t)(vq->nfree + s->chain);
+    s->busy = false;
+    vq->nbusy--;
     return cookie;
 }
 

@@ -94,7 +94,8 @@ static struct usock *abstract_names;
 static unsigned autobind_next;
 static vfs_driver_t unixfs;
 static struct usock *all_socks;
-static unsigned queued_fd_msgs;         /* messages that carried descriptors since the last collection: a hint */
+static unsigned queued_fd_msgs;         /* descriptor-carrying messages queued at the last collection, plus those queued since: a hint */
+static unsigned gc_dirty;               /* a socket that descriptors in flight keep alive lost a descriptor since the last pass */
 
 static void init_once(void) {
     if (!unix_ready) { spinlock_init(&unix_lock); unix_ready = true; }
@@ -121,11 +122,34 @@ static struct ucred my_cred(void) {
 // Objects
 //============================================================================
 
+/* Releasing the descriptors of a message can close a socket whose queue holds more such messages, and so on to a
+ * depth the sender chose. The outermost release on a task keeps a work list and the nested ones only add to it. */
+struct release { struct umsg *head; };
+
 static void msg_free(struct umsg *m) {
-    for (int i = 0; i < m->nfiles; i++) sys_file_put(m->files[i]);
-    kfree(m->files);
+    pcb_t *p = get_current_process();
+    struct release *outer = p ? p->unix_release : NULL, top;
+
     kfree(m->data);
-    kfree(m);
+    m->data = NULL;
+    if (!m->nfiles || !p) {
+        for (int i = 0; i < m->nfiles; i++) sys_file_put(m->files[i]);
+        kfree(m->files);
+        kfree(m);
+        return;
+    }
+    if (outer) { m->next = outer->head; outer->head = m; return; }
+    top.head = m;
+    m->next = NULL;
+    p->unix_release = &top;
+    while (top.head) {
+        m = top.head;
+        top.head = m->next;
+        for (int i = 0; i < m->nfiles; i++) sys_file_put(m->files[i]);
+        kfree(m->files);
+        kfree(m);
+    }
+    p->unix_release = NULL;
 }
 
 static void free_list(struct umsg *m) {
@@ -226,11 +250,33 @@ static int parse_addr(const void *addr, size_t len, uint8_t *norm, size_t *nlen,
 // Creation
 //============================================================================
 
-static int install(struct usock *u, int flags) {
-    int fd = sys_install_vnode_cx(&unixfs, u, S_IFSOCK, O_RDWR | (flags & O_NONBLOCK), (flags & O_CLOEXEC) != 0);
+/* A descriptor and its open file, made ready before the socket they will carry exists or leaves its queue: the
+ * commit cannot fail, so no failure can strand a socket that other sockets already point to. */
+struct slot {
+    sys_file_t *sf;
+    int fd;
+};
 
-    if (fd < 0) usock_free(u);
-    return fd;
+static int slot_prepare(struct slot *s, int flags) {
+    s->sf = sys_file_alloc_vnode(&unixfs, S_IFSOCK, O_RDWR | (flags & O_NONBLOCK));
+    if (!s->sf) return -ENOMEM;
+    s->fd = sys_fd_reserve((flags & O_CLOEXEC) != 0);
+    if (s->fd < 0) {
+        sys_file_free_unused(s->sf);
+        return s->fd;
+    }
+    return 0;
+}
+
+static void slot_discard(struct slot *s) {
+    sys_fd_unreserve(s->fd);
+    sys_file_free_unused(s->sf);
+}
+
+static int slot_commit(struct slot *s, struct usock *u) {
+    s->sf->vfs_file->vnode->data = u;
+    sys_fd_commit(s->fd, s->sf);
+    return s->fd;
 }
 
 static bool valid_type(int kind) { return kind == SOCK_STREAM || kind == SOCK_DGRAM || kind == SOCK_SEQPACKET; }
@@ -238,27 +284,43 @@ static bool valid_type(int kind) { return kind == SOCK_STREAM || kind == SOCK_DG
 int unix_create(int type_and_flags, int protocol) {
     int kind = type_and_flags & 0xF, flags = type_and_flags & (SOCK_NONBLOCK | SOCK_CLOEXEC);
     struct usock *u;
+    struct slot s;
+    int rc;
 
     if (type_and_flags & ~(0xF | SOCK_NONBLOCK | SOCK_CLOEXEC)) return -EINVAL;
     if (!valid_type(kind)) return -ESOCKTNOSUPPORT;
     if (protocol) return -EPROTONOSUPPORT;
+    rc = slot_prepare(&s, flags);
+    if (rc) return rc;
     u = usock_new(kind);
-    if (!u) return -ENOMEM;
+    if (!u) { slot_discard(&s); return -ENOMEM; }
     u->nonblock = (flags & SOCK_NONBLOCK) != 0;
-    return install(u, flags);
+    return slot_commit(&s, u);
 }
 
 int unix_socketpair(int type_and_flags, int protocol, int fds[2]) {
     int kind = type_and_flags & 0xF, flags = type_and_flags & (SOCK_NONBLOCK | SOCK_CLOEXEC);
     struct usock *a, *b;
+    struct slot sa, sb;
     uintptr_t fl;
+    int rc;
 
     if (type_and_flags & ~(0xF | SOCK_NONBLOCK | SOCK_CLOEXEC)) return -EINVAL;
     if (!valid_type(kind)) return -ESOCKTNOSUPPORT;
     if (protocol) return -EPROTONOSUPPORT;
+    rc = slot_prepare(&sa, flags);
+    if (rc) return rc;
+    rc = slot_prepare(&sb, flags);
+    if (rc) { slot_discard(&sa); return rc; }
     a = usock_new(kind);
     b = usock_new(kind);
-    if (!a || !b) { if (a) usock_free(a); if (b) usock_free(b); return -ENOMEM; }
+    if (!a || !b) {
+        if (a) usock_free(a);
+        if (b) usock_free(b);
+        slot_discard(&sb);
+        slot_discard(&sa);
+        return -ENOMEM;
+    }
     a->nonblock = b->nonblock = (flags & SOCK_NONBLOCK) != 0;
     fl = lock();
     a->peer = b; b->peer = a;
@@ -267,17 +329,8 @@ int unix_socketpair(int type_and_flags, int protocol, int fds[2]) {
     a->peercred = b->owncred;
     b->peercred = a->owncred;
     unlock(fl);
-    fds[0] = install(a, flags);
-    if (fds[0] < 0) {                           /* install freed a: b's pointer to it dies with it */
-        fl = lock();
-        b->peer = NULL;
-        unlock(fl);
-        put_ref(b);
-        put_ref(b);
-        return fds[0];
-    }
-    fds[1] = install(b, flags);
-    if (fds[1] < 0) { sys_close(fds[0]); return fds[1]; }
+    fds[0] = slot_commit(&sa, a);
+    fds[1] = slot_commit(&sb, b);
     return 0;
 }
 
@@ -546,11 +599,14 @@ int unix_connect(sys_file_t *sf, const void *addr, size_t len) {
 int unix_accept(sys_file_t *sf, int flags, void *addr, size_t *alen) {
     struct usock *u = sock_from(sf), *n = NULL;
     struct deadline dl;
+    struct slot s;
     uintptr_t fl;
-    int rc = 0;
+    int rc;
 
     if (!u) return -ENOTSOCK;
     if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) return -EINVAL;
+    rc = slot_prepare(&s, flags);                   /* before the connection leaves the queue: it stays queued on failure */
+    if (rc) return rc;
     dl_init(&dl, u->rcvtimeo_ms);
     fl = lock();
     for (;;) {
@@ -573,7 +629,8 @@ int unix_accept(sys_file_t *sf, int flags, void *addr, size_t *alen) {
     }
     unlock(fl);
     wake();
-    return rc ? rc : install(n, flags);
+    if (!n) { slot_discard(&s); return rc; }
+    return slot_commit(&s, n);
 }
 
 int unix_getname(sys_file_t *sf, bool peer, void *addr, size_t *len) {
@@ -613,7 +670,7 @@ int unix_shutdown(sys_file_t *sf, int how) {
 //============================================================================
 
 static bool rx_full(const struct usock *t, size_t add) {
-    if (t->type == SOCK_DGRAM) return t->rx_count >= DGRAM_QLEN || (t->rx_bytes && t->rx_bytes + add > t->rcvbuf);
+    if (t->type != SOCK_STREAM) return t->rx_count >= DGRAM_QLEN || (t->rx_bytes && t->rx_bytes + add > t->rcvbuf);
     return t->rx_bytes >= t->rcvbuf;
 }
 
@@ -641,6 +698,14 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
         if (rc) return rc;
     }
     if ((dgram || u->type == SOCK_SEQPACKET) && len > u->sndbuf - 32) { put_ref(t); return -EMSGSIZE; }
+    if (u->type == SOCK_STREAM && len == 0) {           /* Linux queues nothing: an empty message would read as end of file */
+        fl = lock();
+        t = u->peer;
+        rc = !u->connected ? -ENOTCONN : (u->shut_wr || !t || t->closed || t->shut_rd) ? -EPIPE : 0;
+        unlock(fl);
+        if (rc == -EPIPE && !(flags & MSG_NOSIGNAL)) signal_send_thread(get_current_process(), SIGPIPE);
+        return rc;
+    }
     dl_init(&dl, u->sndtimeo_ms);
     do {
         size_t n = u->type == SOCK_STREAM ? (len - sent < STREAM_CHUNK ? len - sent : STREAM_CHUNK) : len;
@@ -983,16 +1048,19 @@ static void gc_drain(struct usock *g, struct umsg **out) {
 
 static int gc_running;
 
-bool unix_gc_pending(void) { return __atomic_load_n(&queued_fd_msgs, __ATOMIC_RELAXED) != 0; }
+/* Garbage appears only when an open socket description loses a holder while it is still referenced by a queued
+ * message, so only that event asks for a pass; a stalled sender's unread descriptors do not make every close scan. */
+bool unix_gc_watch(sys_file_t *sf) { return __atomic_load_n(&queued_fd_msgs, __ATOMIC_RELAXED) != 0 && sock_from(sf) != NULL; }
 
-void unix_gc(void) {
+void unix_gc_note(void) { __atomic_store_n(&gc_dirty, 1, __ATOMIC_RELEASE); }
+
+/* One pass. Returns whether it dropped any message (and so may have orphaned more sockets). */
+static bool gc_pass(void) {
     struct usock *stack = NULL;
     struct umsg *garbage = NULL;
     unsigned with_files = 0;
-    uintptr_t fl;
 
-    if (!unix_gc_pending() || __atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) return;
-    fl = lock();
+    uintptr_t fl = lock();                      /* interrupts off: a tick must not switch to a task that takes this lock */
     for (struct usock *u = all_socks; u; u = u->list_next) { u->gc_in = 0; u->gc_sf = NULL; u->gc_live = u->gc_acc = false; }
     for (struct usock *u = all_socks; u; u = u->list_next) {
         for (unsigned i = 0; i < u->acc_n; i++) u->accq[i]->gc_acc = true;
@@ -1024,8 +1092,20 @@ void unix_gc(void) {
     }
     __atomic_store_n(&queued_fd_msgs, with_files, __ATOMIC_RELAXED);
     unlock(fl);
-    free_list(garbage);
-    __atomic_store_n(&gc_running, 0, __ATOMIC_RELEASE);
+    if (garbage) { free_list(garbage); return true; }
+    return false;
+}
+
+void unix_gc(void) {
+    init_once();
+    if (!__atomic_load_n(&gc_dirty, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) return;      /* the running pass looks at gc_dirty again before it ends */
+    for (;;) {
+        while (__atomic_exchange_n(&gc_dirty, 0, __ATOMIC_ACQ_REL))
+            if (gc_pass()) unix_gc_note();      /* freeing descriptors can leave more sockets that only carry each other */
+        __atomic_store_n(&gc_running, 0, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&gc_dirty, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) break;
+    }
     wake();
 }
 

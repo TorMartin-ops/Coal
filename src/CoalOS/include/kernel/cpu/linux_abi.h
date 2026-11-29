@@ -101,6 +101,8 @@ struct linux_pollfd { int32_t fd; int16_t events, revents; };
 #define LINUX_REBOOT_CMD_POWER_OFF  0x4321FEDC
 
 /* syslog(2) actions */
+#define SYSLOG_ACTION_CLOSE         0
+#define SYSLOG_ACTION_OPEN          1
 #define SYSLOG_ACTION_READ_ALL      3
 #define SYSLOG_ACTION_READ_CLEAR    4
 #define SYSLOG_ACTION_CLEAR         5

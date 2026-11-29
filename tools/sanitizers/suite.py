@@ -20,6 +20,7 @@ from coalguest import Guest, GuestDied, bug_lines  # noqa: E402
 
 TESTS = [  # name, command, timeout, success marker (stdout) or None for exit status only
     ("kernel_test", "/usr/bin/kernel_test", 400, "0 failed"),
+    ("sec_test", "/usr/bin/sec_test", 400, "0 failed"),
     ("fault_test", "/usr/bin/fault_test", 120, "0 failed"),
     ("syscall_test", "/usr/bin/syscall_test", 120, "0 failed"),
     ("libc_test", "/usr/bin/libc_test", 120, "0 failed"),

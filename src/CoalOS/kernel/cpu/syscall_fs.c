@@ -1093,6 +1093,7 @@ long sc_getdents64(uint32_t fd, uintptr_t buf, size_t count) {
     long r;
 
     if (!kbuf) return -ENOMEM;
+    memset(kbuf, 0, len ? len : 1);                     /* record padding must not carry stale heap bytes */
     {
         sys_file_t *sf = sys_file_get((int)fd);
 

@@ -69,11 +69,37 @@ uint8_t pci_find_cap(const pci_dev_t *d, uint8_t id, uint8_t from) {
 }
 
 bool pci_bar_base(const pci_dev_t *d, unsigned index, uint64_t *base) {
+    if (index > 5) return false;
     uint8_t reg = (uint8_t)(PCI_BAR0 + 4 * index);
     uint32_t lo = pci_read32(d, reg);
-    if (index > 5 || (lo & 1)) return false;
+    if (lo & 1) return false;
     uint64_t b = lo & ~0xFu;
     if ((lo & 6) == 4 && index < 5) b |= (uint64_t)pci_read32(d, reg + 4) << 32;
     *base = b;
     return b != 0;
+}
+
+/* Size of a memory BAR by the standard probe: decoding off, all ones in, read back the writable bits, restore. */
+bool pci_bar_size(const pci_dev_t *d, unsigned index, uint64_t *size) {
+    if (index > 5) return false;
+    uint8_t reg = (uint8_t)(PCI_BAR0 + 4 * index);
+    uint32_t cmd = pci_read32(d, PCI_COMMAND), lo = pci_read32(d, reg), hi = 0, lo_mask, hi_mask = 0;
+    bool wide = (lo & 6) == 4 && index < 5;
+
+    if (lo & 1) return false;
+    if (wide) hi = pci_read32(d, reg + 4);
+    pci_write32(d, PCI_COMMAND, cmd & ~(uint32_t)PCI_CMD_MEMORY);
+    pci_write32(d, reg, 0xFFFFFFFFu);
+    lo_mask = pci_read32(d, reg);
+    pci_write32(d, reg, lo);
+    if (wide) {
+        pci_write32(d, reg + 4, 0xFFFFFFFFu);
+        hi_mask = pci_read32(d, reg + 4);
+        pci_write32(d, reg + 4, hi);
+    }
+    pci_write32(d, PCI_COMMAND, cmd);
+    uint64_t mask = (uint64_t)(lo_mask & ~0xFu) | (wide ? (uint64_t)hi_mask << 32 : 0xFFFFFFFF00000000ull);
+    if (!(lo_mask & ~0xFu)) return false;
+    *size = ~mask + 1;
+    return *size != 0;
 }

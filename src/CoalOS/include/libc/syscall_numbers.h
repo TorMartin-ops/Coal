@@ -112,10 +112,14 @@
 #define SYS_SETPRIORITY      141
 #define SYS_ARCH_PRCTL       158
 #define SYS_SETRLIMIT        160
+#define SYS_CHROOT           161
 #define SYS_SYNC             162
+#define SYS_SETTIMEOFDAY     164
 #define SYS_MOUNT            165
 #define SYS_UMOUNT2          166
 #define SYS_REBOOT           169
+#define SYS_SETHOSTNAME      170
+#define SYS_SETDOMAINNAME    171
 #define SYS_GETTID           186
 #define SYS_FUTEX            202
 #define SYS_SET_ROBUST_LIST  273
@@ -163,6 +167,7 @@
 #define SYS_TIME             201
 #define SYS_GETDENTS64       217
 #define SYS_SET_TID_ADDRESS  218
+#define SYS_CLOCK_SETTIME    227
 #define SYS_CLOCK_GETTIME    228
 #define SYS_CLOCK_GETRES     229
 #define SYS_CLOCK_NANOSLEEP  230

@@ -59,6 +59,7 @@ def guest_tests():
         guest("kernel_test_oom", ["/usr/bin/kernel_test", "oom"], expect=r"kernel_test: \d+ checks, 0 failed",
               cost=5, budget=600, check=oom_rounds,
               volatile=(r"\d+ KiB resident",)),    # how far a hog got before it was killed depends on I/O timing
+        guest("sec_test", ["/usr/bin/sec_test"], expect=r"sec_test: \d+ checks, 0 failed", cost=10, budget=600),
         guest("memtest", ["/usr/bin/memtest"], expect=r"memtest: PASSED", count=None, cost=1),
         guest("sh_test", [SH, "/usr/bin/sh_test.sh"], expect=r"sh_test: \d+ checks, 0 failed", cost=3, budget=300),
         guest("applet_test", [SH, "/usr/bin/applet_test.sh"], expect=r"applet_test: \d+ checks, 0 failed", cost=2),

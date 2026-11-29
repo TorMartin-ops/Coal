@@ -15,8 +15,9 @@ extern void syscall_entry(void);
 long sc_ksan_test(long op, long arg);
 #endif
 
-/* IF so that a blocked call cannot starve the timer, TF, DF, AC (SMAP), NT, RF, VM. */
-#define RFLAGS_SYSCALL_MASK 0x47700
+/* Cleared on entry: IF (a blocked call must not starve the timer; the dispatcher turns it on), TF, DF, AC (SMAP),
+ * NT, IOPL, RF, VM. */
+#define RFLAGS_SYSCALL_MASK 0x77700
 /* SYSRET loads cs = STAR[63:48] + 16 and ss = STAR[63:48] + 8 (gdt.h). */
 #define GDT_STAR_SYSRET     0x18
 
@@ -136,6 +137,11 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_SETPRIORITY]       = SC(sc_setpriority),
     [SYS_ARCH_PRCTL]        = SC(sc_arch_prctl),
     [SYS_SETRLIMIT]         = SC(sc_setrlimit),
+    [SYS_CHROOT]            = SC(sc_root_only),
+    [SYS_SETTIMEOFDAY]      = SC(sc_root_only),
+    [SYS_SETHOSTNAME]       = SC(sc_root_only),
+    [SYS_SETDOMAINNAME]     = SC(sc_root_only),
+    [SYS_CLOCK_SETTIME]     = SC(sc_root_only),
     [SYS_SYNC]              = SC(sc_sync),
     [SYS_MOUNT]             = SC(sc_mount),
     [SYS_UMOUNT2]           = SC(sc_umount2),

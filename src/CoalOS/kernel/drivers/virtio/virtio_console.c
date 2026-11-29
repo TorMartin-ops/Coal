@@ -81,12 +81,21 @@ static void tx_done(virtqueue_t *vq) {
     drv_wake_all(&c->tx_wait);
 }
 
+static void console_failed(virtio_device_t *d) {
+    hvc_t *c = d->priv;
+
+    if (!c) return;
+    drv_wake_all(&c->rx_wait);
+    drv_wake_all(&c->tx_wait);
+}
+
 static ssize_t hvc_read(void *priv, void *buf, size_t len) {
     hvc_t *c = priv;
     uintptr_t fl = local_irq_save();
     ssize_t rc = 0;
 
-    while (c->head == c->tail && !(rc = drv_wait(&c->rx_wait))) { }
+    while (c->head == c->tail && !vq_broken(c->rxq) && !(rc = drv_wait(&c->rx_wait))) { }
+    if (c->head == c->tail && vq_broken(c->rxq)) rc = -EIO;
     if (rc == 0) {
         size_t n = MIN(len, (size_t)(c->head - c->tail));
         for (size_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = c->ring[c->tail++ & (RING_SIZE - 1)];
@@ -104,11 +113,12 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
     int rc = 0;
 
     while (done < len && !rc) {
+        if (vq_broken(c->txq)) { rc = -EIO; break; }
         while (done < len && c->ntx_free) {                    /* queue as much as there are buffers, then notify once */
             uint8_t *b = c->tx_free[--c->ntx_free];
             size_t n = MIN(len - done, (size_t)BUF_SIZE);
             memcpy(b, (const uint8_t *)buf + done, n);
-            vq_add(c->txq, &(vq_sg_t){ b, (uint32_t)n }, 1, 0, b);
+            if (vq_add(c->txq, &(vq_sg_t){ b, (uint32_t)n }, 1, 0, b) != 0) { c->tx_free[c->ntx_free++] = b; break; }
             done += n;
         }
         vq_kick(c->txq);
@@ -188,4 +198,5 @@ const virtio_driver_t virtio_console_driver = {
     .id = VIRTIO_ID_CONSOLE,
     .features = VIRTIO_FEATURE(F_EMERG_WRITE),
     .probe = console_probe,
+    .failed = console_failed,
 };
