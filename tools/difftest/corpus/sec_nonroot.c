@@ -58,7 +58,7 @@ static void actor(long victim) {
     R("prlimit(self,lower soft)", K(SYS_prlimit64, 0, RLIMIT_NOFILE, &lim, 0));
 
     R("setpgid(victim,victim)", K(SYS_setpgid, victim, victim));
-    R("setpgid(0,1)", K(SYS_setpgid, 0, 1));
+    R("setpgid(0,nonexistent group)", K(SYS_setpgid, 0, 30011));
     R("setpgid(0,huge)", K(SYS_setpgid, 0, 999999));
     R("setpgid(0,-1)", K(SYS_setpgid, 0, -1));
     R("setpgid(-1,0)", K(SYS_setpgid, -1, 0));

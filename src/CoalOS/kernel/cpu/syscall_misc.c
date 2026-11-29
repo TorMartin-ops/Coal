@@ -319,6 +319,12 @@ long sc_sysinfo(uintptr_t uinfo) {
 // reboot, syslog
 //============================================================================
 
+/* chroot, settimeofday, clock_settime, sethostname and setdomainname are not implemented. The privilege check still
+ * comes first, so an unprivileged caller gets the answer Linux gives (EPERM) and root learns the truth. */
+long sc_root_only(void) {
+    return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;
+}
+
 long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     (void)magic2;
     if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
