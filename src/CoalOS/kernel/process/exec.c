@@ -241,7 +241,8 @@ static int build_image(const char *path, const char *const *argv, const char *co
     ret = build_stack(mm, path, argv, envp, &ei, &img->sp);
     if (!ret) ret = vdso_map(mm);
     if (!ret) {                                         /* the new image counts against RLIMIT_AS like any mapping */
-        uint64_t limit = get_current_process()->tg->rlim[RL_AS].cur;
+        pcb_t *cur = get_current_process();                 /* none while init is being spawned */
+        uint64_t limit = cur && cur->tg ? cur->tg->rlim[RL_AS].cur : RLIM_INFINITY;
 
         if (limit != RLIM_INFINITY && mm_total_vm(mm) > limit) ret = -ENOMEM;
     }
