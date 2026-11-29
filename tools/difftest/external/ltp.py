@@ -96,13 +96,9 @@ def run(machine, ext, only=None, host=True, timeout=30):
         names = sorted(f for f in os.listdir(os.path.join(root, d)) if os.path.isfile(os.path.join(root, d, f)))
         rel = ["%s/%s" % (d, n) for n in names]
         machine.run("rm -rf %s; mkdir -p %s/%s" % (GUEST, GUEST, d))
-        gone = machine.put_tree(root, GUEST, rel)
+        machine.put_tree(root, GUEST, rel)              # raises UploadError with the evidence: a lost upload is never retried
         for n in names:
             test = "%s/%s" % (d, n)
-            if test in gone:
-                res["tests"][test] = {"coal": {"verdict": "none", "first": "upload failed"}}
-                print("%-34s coal=%-7s host=-" % (test, "none"), file=sys.stderr)      # still a row: a lost test must be counted
-                continue
             entry = {"coal": run_guest(machine, d, n, timeout)}
             if host:
                 entry["host"] = run_host(os.path.join(root, d, n), timeout)
