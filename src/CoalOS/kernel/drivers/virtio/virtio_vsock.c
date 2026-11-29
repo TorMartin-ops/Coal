@@ -37,9 +37,13 @@ uint64_t virtio_vsock_cid(void) { return g.cid; }
 static void flush_open(void) {
     if (!g.open) return;
     vq_sg_t sg = { g.open, VSOCK_HDR_SIZE + g.open_len };
-    vq_add(g.tx, &sg, 1, 0, g.open);        /* the queue has a descriptor for every slot */
-    vq_kick(g.tx);
-    g.inflight++;
+
+    if (vq_add(g.tx, &sg, 1, 0, g.open) == 0) {         /* the queue has a descriptor for every slot: only a failed device refuses */
+        vq_kick(g.tx);
+        g.inflight++;
+    } else {
+        g.free_slot[g.nfree++] = g.open;
+    }
     g.open = NULL;
 }
 
@@ -105,6 +109,11 @@ static void event_done(virtqueue_t *vq) {
     vq_kick(vq);
 }
 
+static void vsock_failed(virtio_device_t *d) {
+    (void)d;
+    vsock_transport_reset();                /* every connection ends: the peer is not there any more */
+}
+
 static int vsock_probe(virtio_device_t *d) {
     if (g.cid) return -1;                   /* one device */
     virtio_read_config(d, 0, &g.cid, sizeof(g.cid));
@@ -137,4 +146,5 @@ const virtio_driver_t virtio_vsock_driver = {
     .name = "virtio-vsock",
     .id = VIRTIO_ID_VSOCK,
     .probe = vsock_probe,
+    .failed = vsock_failed,
 };

@@ -69,6 +69,8 @@ typedef struct virtio_driver {
     /** Sets up queues and state, then calls virtio_device_ready(). A negative return fails the device. */
     int       (*probe)(virtio_device_t *);
     void      (*config_changed)(virtio_device_t *);   /* may be NULL; runs in interrupt context */
+    /** The device was found misbehaving and has been reset: wake whoever waits on it. May be NULL; interrupt context. */
+    void      (*failed)(virtio_device_t *);
 } virtio_driver_t;
 
 struct virtio_device {
@@ -78,6 +80,7 @@ struct virtio_device {
     uint64_t   features;                    /* negotiated */
     int        irq;                         /* PIC line, -1: no usable line, polled */
     unsigned   nvqs;
+    bool       failed;                      /* see virtio_device_fail() */
     virtqueue_t *vqs[VIRTIO_MAX_QUEUES];
     void      *transport;                   /* transport private */
     void      *priv;                        /* driver private */
@@ -105,6 +108,12 @@ static inline void virtio_write_config(virtio_device_t *d, unsigned off, const v
     d->ops->set_config(d, off, buf, len);
 }
 
+/**
+ * The device broke the protocol (a completion for a buffer it was never given, more bytes than the buffer holds):
+ * reset it so it stops touching memory, mark it FAILED and every queue broken. Nothing it reports afterwards is believed.
+ */
+void virtio_device_fail(virtio_device_t *d, const char *why);
+
 /** Last step of a driver's probe: the device is live from here (DRIVER_OK). */
 void virtio_device_ready(virtio_device_t *d);
 
@@ -122,15 +131,20 @@ virtqueue_t *virtio_queue_create(virtio_device_t *d, unsigned index, unsigned ma
 
 /**
  * Queues one buffer chain: sg[0..nout) the device reads, sg[nout..nout+nin) it writes. `cookie` comes back
- * from vq_get_buf(). Returns 0 or -ENOSPC when the ring is full. Does not notify; see vq_kick().
+ * from vq_get_buf(). Returns 0, -ENOSPC when the ring is full or -EIO when the device has been failed. Does not
+ * notify; see vq_kick().
  */
 int vq_add(virtqueue_t *vq, const vq_sg_t *sg, unsigned nout, unsigned nin, void *cookie);
 
 /** Makes the queued chains visible and notifies the device unless it asked not to be. */
 void vq_kick(virtqueue_t *vq);
 
-/** Next completed chain: its cookie, and *len bytes written by the device. NULL if none. */
+/** Next completed chain: its cookie, and *len bytes written by the device (never more than the chain can hold).
+ *  NULL if none, or if the device lied: it is then failed (virtio_device_fail) and the queue is broken. */
 void *vq_get_buf(virtqueue_t *vq, uint32_t *len);
+
+/** True once the device behind the queue has been failed: vq_add() returns -EIO, vq_get_buf() NULL. */
+bool vq_broken(const virtqueue_t *vq);
 
 /** Free descriptors left. A chain of n buffers needs n. */
 unsigned vq_free(const virtqueue_t *vq);
