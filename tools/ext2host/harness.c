@@ -14,11 +14,14 @@ extern int host_disk_flush(void);
 
 static disk_t g_disk;
 static pcb_t g_proc;
+static tgroup_t g_tg;
+static struct fs_info g_fs;
 #define MAXF 64
 static file_t *g_files[MAXF];
 
 pcb_t *get_current_process(void) { return &g_proc; }
 void signal_send(struct pcb *p, int sig) { (void)p; (void)sig; }
+void signal_send_thread(struct pcb *p, int sig) { (void)p; (void)sig; }
 int pipe_fifo_open(struct inode *i, int flags, vnode_t *v) { (void)i; (void)flags; (void)v; return -ENXIO; }
 int devfs_open_rdev(uint32_t rdev, vnode_t *v) { (void)rdev; (void)v; return -ENXIO; }
 struct inode *legacy_root_inode(struct super_block *sb) { (void)sb; return NULL; }
@@ -47,17 +50,20 @@ int k_mount(const char *img, const char *opts) {
     if (ext2_init()) return -2;
     int rc = vfs_mount("/", "ext2", "vda", opts);
     if (rc) return rc;
-    g_proc.cwd = vfs_root;
-    path_get(&g_proc.cwd);
-    g_proc.umask = 022;
-    for (int i = 0; i < RL_COUNT; i++) g_proc.rlim[i].cur = g_proc.rlim[i].max = RLIM_INFINITY;
+    g_proc.tg = &g_tg;
+    g_proc.fs = &g_fs;
+    g_fs.refs = 1;
+    g_fs.cwd = vfs_root;
+    path_get(&g_fs.cwd);
+    g_fs.umask = 022;
+    for (int i = 0; i < RL_COUNT; i++) g_tg.rlim[i].cur = g_tg.rlim[i].max = RLIM_INFINITY;
     return 0;
 }
 
 void k_sync(void) { vfs_sync(); }
 void k_shutdown(void) { vfs_shutdown(); }
 void k_set_user(unsigned uid, unsigned gid) { g_proc.uid[0] = g_proc.uid[1] = uid; g_proc.gid[0] = g_proc.gid[1] = gid; }
-void k_set_umask(unsigned m) { g_proc.umask = m; }
+void k_set_umask(unsigned m) { g_fs.umask = m; }
 
 int k_open(const char *path, int flags, unsigned mode) {
     for (int i = 0; i < MAXF; i++) {
