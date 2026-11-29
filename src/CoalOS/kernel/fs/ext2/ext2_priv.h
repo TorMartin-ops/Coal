@@ -150,6 +150,7 @@ struct ext2_sb_info {
     struct ext2_group *grp;
 
     mutex_t     sb_lock;                        /* superblock fields (orphan list, state) */
+    uint32_t    sync_owner;                     /* pid inside sync_lock, for ext2_debug.c */
     mutex_t     sync_lock;                      /* one flush at a time */
     mutex_t     ialloc_lock;                    /* inode number choice (group scan) */
 
@@ -195,6 +196,7 @@ void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* 
 void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* the first to be given up when orderings form a cycle */
 void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
 int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
+void ext2_debug_start(struct ext2_sb_info *sbi);                   /* coal.ext2wd=SECONDS: log the lock state periodically */
 int  eb_flush_strong(struct ext2_sb_info *sbi);                     /* write only the blocks tied together by eb_order_strong, and what they wait for */
 void eb_writers_enter(struct ext2_sb_info *sbi);                    /* a data write is a unit: a sync never sees half of one */
 void eb_writers_leave(struct ext2_sb_info *sbi);

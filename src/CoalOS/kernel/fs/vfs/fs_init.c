@@ -49,17 +49,27 @@ disk_t *fs_disk(const char *name) {
     return NULL;
 }
 
-/* Writes cached changes to the disk every few seconds, so a crash loses only a short window. */
+/* Writes cached changes to the disk every few seconds, so a crash loses only a short window. coal.flush=MS changes the
+ * interval, coal.flush=0 turns the thread off (tests that want the disk writes to depend on the program alone). */
 #define FLUSH_INTERVAL_MS 5000
+
+static uint32_t g_flush_ms = FLUSH_INTERVAL_MS;
 
 static void flusher(void) {
     for (;;) {
-        sleep_ms(FLUSH_INTERVAL_MS);
+        sleep_ms(g_flush_ms);
         vfs_sync();
     }
 }
 
 void fs_start_flusher(void) {
+    char v[12];
+
+    if (cmdline_get("coal.flush", 0, v, sizeof v)) {
+        g_flush_ms = 0;
+        for (const char *c = v; *c >= '0' && *c <= '9'; c++) g_flush_ms = g_flush_ms * 10 + (uint32_t)(*c - '0');
+        if (!g_flush_ms) return;
+    }
     if (!process_spawn_kernel("flush", flusher)) LOG_WARN("no flusher thread");
 }
 

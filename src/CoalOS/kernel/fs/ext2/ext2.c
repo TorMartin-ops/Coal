@@ -17,6 +17,7 @@
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/fs/vfs/fs_init.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/process/process.h>
 #include <kernel/lib/string.h>
 #include "ext2_priv.h"
 
@@ -242,7 +243,9 @@ int ext2_sync_fs(struct ext2_sb_info *sbi) {
     bool dirty;
 
     if (sbi->rdonly || sbi->shut || sbi->dead) return 0;
+    ext2_debug_start(sbi);
     mutex_lock(&sbi->sync_lock);
+    sbi->sync_owner = get_current_process()->pid;
     dirty = has_dirty(sbi);
     if (!dirty) { mutex_unlock(&sbi->sync_lock); return 0; }
     ext2_alloc_commit_begin(sbi);
@@ -264,6 +267,7 @@ int ext2_settle(struct ext2_sb_info *sbi) {
 
     if (sbi->rdonly || sbi->shut || sbi->dead) return 0;
     mutex_lock(&sbi->sync_lock);
+    sbi->sync_owner = get_current_process()->pid;
     eb_writers_stop(sbi);
     rc = ext2_writeback(sbi, NULL);
     if (disk_flush(sbi->disk) && !rc) rc = -EIO;

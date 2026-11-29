@@ -162,7 +162,11 @@ def ext2_tests():
                  deterministic=True, needs=("gcc", "e2fsprogs"), count=re.compile(r"crash: (\d+) cuts, 0 problems")),
             host("ext2", "crash_qemu", ["tools/ext2crash/crash.py", "--image", img, "--qemu", "--build", "{build}", "--seeds", "4",
                                         "--cuts", "24", "--guest-verify", "4"], 240, tags=t + ("crash",), qemu=True,
-                 deterministic=False, needs=("e2fsprogs", "gcc"), count=re.compile(r"crash: (\d+) cuts, 0 problems"))]
+                 deterministic=True, needs=("e2fsprogs", "gcc"), count=re.compile(r"crash: (\d+) cuts, 0 problems")),
+            host("ext2", "crash_qemu_flusher", ["tools/ext2crash/crash.py", "--image", img, "--qemu", "--build", "{build}", "--seeds", "4",
+                                                "--cuts", "24", "--guest-verify", "4", "--flush", "1000"], 240,
+                 tags=t + ("crash",), qemu=True, deterministic=False, needs=("e2fsprogs", "gcc"),
+                 count=re.compile(r"crash: (\d+) cuts, 0 problems"))]
 
 
 def fuzz_tests():

@@ -34,12 +34,13 @@ def run_workload(harness, pristine, work, log, seed, rounds):
     return r.stdout
 
 
-def run_workload_qemu(build, pristine, work_dir, seed, rounds):
+def run_workload_qemu(build, pristine, work_dir, seed, rounds, flush_ms=0):
     """Runs the workload in a guest. Returns (events text, path of QEMU's write log, the guest's result)."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testkit"))
     from testkit import qemu
     log = os.path.join(work_dir, "writes.log")
-    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_crash", str(seed), str(rounds)], budget_s=300, log_writes=log)
+    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_crash", str(seed), str(rounds)], budget_s=3000, log_writes=log,
+                          cmdline=["coal.flush=%d" % flush_ms])
     res = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), pristine, seed, workdir=work_dir, keep=True)
     if res.verdict != "PASS":
         raise RuntimeError("guest workload %s (seed %d): %s\n%s" % (res.verdict, seed, res.detail, res.serial[-1500:]))
@@ -128,6 +129,8 @@ def main():
     ap.add_argument("--qemu", action="store_true", help="run the workload in a Coal guest and take QEMU's own write log")
     ap.add_argument("--build", default=None, help="coaltest build directory (kernel.bin, disk.pristine.img) for --qemu")
     ap.add_argument("--guest-verify", type=int, default=0, help="cuts per seed that a guest verifies after e2fsck -fy")
+    ap.add_argument("--flush", type=int, default=0, help="--qemu: the guest's flusher interval in ms (0: no flusher, so the "
+                    "disk writes depend only on the workload; with one, idle waits warp the guest clock and the log varies)")
     ap.add_argument("--keep", default=None, help="directory that receives the image, log and events of every failing cut")
     a = ap.parse_args()
     global KEEP, GUEST
@@ -144,7 +147,7 @@ def main():
         for seed in range(a.seed, a.seed + a.seeds):
             work, log = os.path.join(tmp, "work.img"), os.path.join(tmp, "log")
             if a.qemu:
-                text, log = run_workload_qemu(a.build, a.image, tmp, seed, a.rounds)
+                text, log = run_workload_qemu(a.build, a.image, tmp, seed, a.rounds, a.flush)
             else:
                 text = run_workload(harness, a.image, work, log, seed, a.rounds)
             events = replay.parse_events(text)

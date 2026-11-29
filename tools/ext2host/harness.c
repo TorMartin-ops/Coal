@@ -20,6 +20,7 @@ static struct fs_info g_fs;
 static file_t *g_files[MAXF];
 
 pcb_t *get_current_process(void) { return &g_proc; }
+void ext2_debug_start(struct ext2_sb_info *sbi) { (void)sbi; }
 void signal_send(struct pcb *p, int sig) { (void)p; (void)sig; }
 void signal_send_thread(struct pcb *p, int sig) { (void)p; (void)sig; }
 int pipe_fifo_open(struct inode *i, int flags, vnode_t *v) { (void)i; (void)flags; (void)v; return -ENXIO; }
