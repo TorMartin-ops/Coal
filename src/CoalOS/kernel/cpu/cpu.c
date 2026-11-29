@@ -14,6 +14,7 @@
 #define CPUID7_EBX_SMAP     (1u << 20)
 
 bool g_cpu_smap, g_cpu_fsgsbase;
+uint64_t g_percpu_lo, g_percpu_hi;                /* the per-CPU structures: what a kernel GS base can be (isr_paranoid) */
 
 static struct percpu boot_cpu;
 
@@ -28,6 +29,8 @@ void cpu_init_boot(void) {
 
     cpu->self = cpu;
     cpu->id = 0;
+    g_percpu_lo = (uint64_t)cpu;
+    g_percpu_hi = (uint64_t)(cpu + 1);
     gdt_init(cpu);                                  /* loads null into gs: set its base afterwards */
     wrmsr(MSR_GS_BASE, (uint64_t)cpu);
     wrmsr(MSR_KERNEL_GS_BASE, 0);
@@ -63,9 +66,9 @@ void cpu_set_user_bases(uint64_t fs, uint64_t gs) {
 void cpu_get_user_bases(uint64_t *fs, uint64_t *gs) {
     struct percpu *cpu = this_cpu();
 
-    if (g_cpu_fsgsbase) {
+    if (g_cpu_fsgsbase) {                           /* user code may have set its bases without the kernel's help */
         asm volatile("rdfsbase %0" : "=r"(cpu->user_fs));
-        asm volatile("swapgs; rdgsbase %0; swapgs" : "=r"(cpu->user_gs));
+        cpu->user_gs = rdmsr(MSR_KERNEL_GS_BASE);   /* swapgs parked the user's GS base here on entry: no swapgs, no window */
     }
     *fs = cpu->user_fs;
     *gs = cpu->user_gs;

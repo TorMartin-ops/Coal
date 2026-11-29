@@ -10,6 +10,8 @@
 #include "syscall_internal.h"
 #include <kernel/lib/string.h>
 #include <kernel/process/fpu.h>
+#include <kernel/cpu/gdt.h>
+#include <kernel/memory/paging.h>
 #include <kernel/drivers/wait.h>
 #include <kernel/drivers/timer/pit.h>
 
@@ -207,28 +209,32 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
     regs->rflags &= ~(uint64_t)EFLAGS_ENTRY;
 }
 
+/* The frame is the user's to forge. Whatever it says, the return goes to ring 3 with the user selectors, the flags a
+ * program may set and addresses the CPU accepts: iretq on anything else faults in the kernel. A frame that cannot
+ * be taken as it is ends the process with SIGSEGV, as a corrupt frame does on Linux. */
 long sc_rt_sigreturn(void) {
     pcb_t *ps = get_current_process();
     isr_frame_t *regs = user_regs();
     struct rt_sigframe f;
+    uint8_t fx[FPU_AREA_SIZE] __attribute__((aligned(16)));
     uintptr_t frame = regs->rsp - 8;            /* the handler's ret popped pretcode */
+    const struct sigcontext *sc = &f.uc.sc;
 
-    if (copy_from_user(&f, (const void *)frame, sizeof(f)) != 0)
+    if (copy_from_user(&f, (const void *)frame, sizeof(f)) != 0) process_exit(SIGSEGV);
+    if (sc->rip >= USER_SPACE_MAX || sc->rsp > USER_SPACE_MAX) process_exit(SIGSEGV);
+    if (sc->fpstate && (copy_from_user(fx, (const void *)sc->fpstate, sizeof(fx)) != 0 || !fpu_restore_current(fx)))
         process_exit(SIGSEGV);
 
-    struct sigcontext *sc = &f.uc.sc;
     regs->r8 = sc->r8; regs->r9 = sc->r9; regs->r10 = sc->r10; regs->r11 = sc->r11;
     regs->r12 = sc->r12; regs->r13 = sc->r13; regs->r14 = sc->r14; regs->r15 = sc->r15;
     regs->rdi = sc->rdi; regs->rsi = sc->rsi; regs->rbp = sc->rbp; regs->rbx = sc->rbx;
     regs->rdx = sc->rdx; regs->rax = sc->rax; regs->rcx = sc->rcx;
     regs->rip = sc->rip;
     regs->rsp = sc->rsp;
+    regs->cs = GDT_USER_CODE_SELECTOR;
+    regs->ss = GDT_USER_DATA_SELECTOR;
     regs->rflags = (sc->eflags & EFLAGS_USER) | EFLAGS_IF | 0x2;
     ps->sig_blocked = f.uc.sigmask & ~UNBLOCKABLE;
-    if (sc->fpstate) {
-        uint8_t fx[FPU_AREA_SIZE] __attribute__((aligned(16)));
-        if (copy_from_user(fx, (const void *)sc->fpstate, sizeof(fx)) == 0) fpu_restore_current(fx);
-    }
     return regs->rax;                           /* the dispatcher stores this back into rax */
 }
 
