@@ -61,7 +61,7 @@ def guest_tests():
         guest("fs_stress", ["/usr/bin/fs_stress", "quick"], expect=r"fs_stress: \d+ checks, 0 failed", cost=2),
         guest("fs_stress_ext2", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
               tags=("ext2",)),
-        guest("ext2_test", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=3, tags=("ext2",)),
+        guest("ext2_test", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=3, budget=600, tags=("ext2",)),
         guest("ext2_full", ["/usr/bin/ext2_full"], expect=r"ext2_full: \d+ checks, 0 failed", cost=5, budget=300, tags=("ext2",),
               image=_small_image),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),

@@ -166,6 +166,11 @@ static int blk_flush(block_device_t *dev) {
 
 static const blk_ops_t virtio_blk_ops = { blk_rw, blk_flush };
 
+void virtio_blk_log_state(void) {
+    for (unsigned i = 0; i < MAX_DISKS; i++)
+        if (g_disks[i]) vq_log_state(g_disks[i]->vq);
+}
+
 int virtio_blk_attach(const char *name, block_device_t *dev) {
     unsigned idx = (unsigned)(name[2] - 'a');
 

@@ -145,6 +145,8 @@ void *vq_get_buf(virtqueue_t *vq, uint32_t *len);
 
 /** True once the device behind the queue has been failed: vq_add() returns -EIO, vq_get_buf() NULL. */
 bool vq_broken(const virtqueue_t *vq);
+/** Logs the indices of both sides of the ring (diagnostics). */
+void vq_log_state(const virtqueue_t *vq);
 
 /** Free descriptors left. A chain of n buffers needs n. */
 unsigned vq_free(const virtqueue_t *vq);

@@ -176,3 +176,8 @@ bool vq_enable_cb(virtqueue_t *vq) {
 void vq_set_priv(virtqueue_t *vq, void *priv) { vq->priv = priv; }
 void *vq_priv(const virtqueue_t *vq) { return vq->priv; }
 virtio_device_t *vq_device(const virtqueue_t *vq) { return vq->vdev; }
+
+void vq_log_state(const virtqueue_t *vq) {
+    LOG_ERROR("vq: avail_idx %u kicked %u last_used %u used->idx %u busy %u free %u broken %d | device avail_event %u, driver used_event %u",
+              vq->avail_idx, vq->kicked_idx, vq->last_used, vq->used->idx, vq->nbusy, vq->nfree, vq->broken, avail_event(vq), used_event(vq));
+}

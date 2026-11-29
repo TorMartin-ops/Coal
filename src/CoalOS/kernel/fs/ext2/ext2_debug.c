@@ -2,6 +2,7 @@
 #define LOG_MODULE "ext2wd"
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
+#include <kernel/drivers/virtio/virtio_blk.h>
 #include <kernel/process/process.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/lib/string.h>
@@ -28,6 +29,7 @@ static void dump(struct ext2_sb_info *sbi) {
     for (uint32_t h = 0; h < (1u << EXT2_HASH_BITS); h++)
         for (struct inode *i = sbi->ihash[h]; i; i = EI(i)->hnext)
             if (i->lock.locked) LOG_ERROR("inode %u lock held", (unsigned)i->ino);
+    virtio_blk_log_state();
     uintptr_t fl = tasklist_lock();
     for (pcb_t *p = process_all(); p; p = p->all_next) {
         uint32_t ino = 0;
