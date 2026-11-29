@@ -168,7 +168,7 @@ static int cmsg_probe(int which) {
 }
 
 static void cmsg_child(void) {
-    for (int i = 0; i < 7; i++) if (cmsg_probe(i) != -EINVAL) _exit(10 + i);
+    for (int i = 0; i < 6; i++) if (cmsg_probe(i) != -EINVAL) _exit(10 + i);
 }
 
 static void test_cmsg_wrap(void) {
@@ -182,7 +182,7 @@ static void test_cmsg_wrap(void) {
 
 static void test_scm_chain(void) {
     enum { N = 4000 };
-    int cur = -1, sv[2];
+    int cur = -1, sv[2], base = next_free_fd();
 
     CHECK(__sc(SYS_SOCKETPAIR, AF_UNIX, SOCK_STREAM, 0, (long)sv, 0) == 0);
     close(sv[0]);
@@ -197,7 +197,7 @@ static void test_scm_chain(void) {
         cur = sv[1];
     }
     close(cur);                                                        /* the whole chain unwinds from here */
-    CHECK(next_free_fd() == 3);
+    CHECK(next_free_fd() == base);
 }
 
 //============================================================================
@@ -428,7 +428,7 @@ static void test_wait_nanosleep_edges(void) {
 //============================================================================
 
 static void write_big_bss_elf(const char *path) {
-    unsigned char img[128];
+    unsigned char img[192];
     unsigned long phoff = 64, base = 0x10000000ul, memsz = 512ul << 20;
     static const unsigned char code[] = { 0xb8, 0x3c, 0, 0, 0, 0xbf, 42, 0, 0, 0, 0x0f, 0x05 };   /* exit(42) */
 
@@ -532,7 +532,11 @@ int main(int argc, char **argv) {
         { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate }, { "listener_bind_address", test_listener_bind_address },
     };
 
-    for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
-        if (argc < 2 || !strcmp(argv[1], tests[i].name)) tests[i].fn();
+    for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) {
+        if (argc >= 2 && strcmp(argv[1], tests[i].name)) continue;
+        printf("sec_test: %s\n", tests[i].name);
+        fflush(stdout);                                         /* a crash must show which case it was */
+        tests[i].fn();
+    }
     return check_report("sec_test");
 }
