@@ -153,6 +153,7 @@ add_user_program(fault_test userspace/tests/fault_test.c)
 add_user_program(fs_stress userspace/tests/fs_stress.c)
 add_user_program(kernel_test userspace/tests/kernel_test.c)
 add_user_program(seed_test userspace/tests/seed_test.c)
+add_user_program(sec_test userspace/tests/sec_test.c)
 add_user_program(coalbench userspace/bench/coalbench.c)
 add_user_program(coalbench_null userspace/bench/null.c)
 if(COAL_DEBUG_KERNEL)
@@ -199,13 +200,14 @@ add_custom_command(
     COMMAND mcopy ${IMG} $<TARGET_FILE:fs_stress> ::/usr/bin/fs_stress
     COMMAND mcopy ${IMG} $<TARGET_FILE:kernel_test> ::/usr/bin/kernel_test
     COMMAND mcopy ${IMG} $<TARGET_FILE:seed_test> ::/usr/bin/seed_test
+    COMMAND mcopy ${IMG} $<TARGET_FILE:sec_test> ::/usr/bin/sec_test
     COMMAND mcopy ${IMG} $<TARGET_FILE:coalbench> ::/usr/bin/coalbench
     COMMAND mcopy ${IMG} $<TARGET_FILE:coalbench_null> ::/usr/bin/coalbench_null
     COMMAND mcopy ${IMG} ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/sh_test.sh ::/usr/bin/sh_test.sh
     COMMAND mcopy ${IMG} ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/applet_test.sh ::/usr/bin/applet_test.sh
     COMMAND mcopy ${IMG} ${ROOTFS_ETC} ::/etc/
     ${KSAN_TEST_COPY}
-    DEPENDS ${KSAN_TEST_DEP} hello snake shell coalbox init agentd libc_test syscall_test abi_test memtest fault_test fs_stress kernel_test seed_test coalbench coalbench_null ${ROOTFS_ETC}
+    DEPENDS ${KSAN_TEST_DEP} hello snake shell coalbox init agentd libc_test syscall_test abi_test memtest fault_test fs_stress kernel_test seed_test sec_test coalbench coalbench_null ${ROOTFS_ETC}
     COMMENT "Creating FAT16 disk image"
     VERBATIM)
 
