@@ -59,6 +59,7 @@ static void *zalloc_page(void) {
 static void **rx_slot(struct tmp_file *f, uint64_t idx, bool create) {
     void **n = f->root;
 
+    if (idx >= MAX_PAGES) return NULL;                  /* beyond the tree: the index would wrap onto a low page */
     if (!n) {
         if (!create || !(n = f->root = zalloc_page())) return NULL;
     }
@@ -383,9 +384,12 @@ static int tmpfs_truncate(vnode_t *v, off_t len) {
 
 static int tmpfs_fallocate(vnode_t *v, int mode, off_t off, off_t len) {
     struct inode *i = v->inode;
-    off_t end = off + len;
+    off_t end;
     int rc = 0;
 
+    if (off < 0 || len <= 0) return -EINVAL;
+    if (off > (off_t)(i->sb->maxbytes) || len > (off_t)(i->sb->maxbytes) - off) return -EFBIG;     /* also: off + len must not wrap */
+    end = off + len;
     if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) return -EOPNOTSUPP;
     if ((mode & FALLOC_FL_PUNCH_HOLE) && (!(mode & FALLOC_FL_KEEP_SIZE) || (mode & FALLOC_FL_ZERO_RANGE))) return -EOPNOTSUPP;
     mutex_lock(&i->lock);
@@ -401,8 +405,10 @@ static int tmpfs_fallocate(vnode_t *v, int mode, off_t off, off_t len) {
             p += (off_t)n;
         }
     } else {
-        for (uint64_t idx = (uint64_t)off / PAGE; idx <= (uint64_t)(end - 1) / PAGE; idx++)
+        for (uint64_t idx = (uint64_t)off / PAGE; idx <= (uint64_t)(end - 1) / PAGE; idx++) {
             if (!file_page(i, idx, true)) { rc = -ENOSPC; break; }
+            if (!(idx & 0xff) && signal_pending()) { rc = -EINTR; break; }
+        }
     }
     if (rc == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && !(mode & FALLOC_FL_PUNCH_HOLE) && end > i->size) i->size = end;
     if (rc == 0) inode_touch(i, true);
@@ -509,6 +515,7 @@ static struct inode *tmpfs_mount(struct super_block *sb, const char *device, con
                 uint64_t v = parse_num(p + 5, &pct);
 
                 t->max_pages = pct ? ram * v / 100 : (v + PAGE - 1) / PAGE;
+                if (!t->max_pages) t->max_pages = ram / 2;      /* size=0 is not "unlimited" here: one mount must not take all memory */
             } else if (!strncmp(p, "nr_inodes=", 10)) {
                 t->max_inodes = parse_num(p + 10, &pct);
             } else if (!strncmp(p, "mode=", 5)) {
