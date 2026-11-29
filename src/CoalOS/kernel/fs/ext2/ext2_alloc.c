@@ -10,7 +10,13 @@
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
+#include <kernel/memory/kmalloc.h>
 #include "ext2_priv.h"
+
+/* A block or inode that was freed is not handed out again before the flush that records the freeing has finished.
+ * Otherwise a file whose unlink has not reached the disk yet could find its blocks overwritten by a new owner, or its
+ * inode slot reused, and a power cut would leave a durable file with foreign contents. When nothing else is free, the
+ * pending ones are used anyway (the space is worth more than the window). */
 
 /* Copies the counters of group g into its descriptor and dirties it. The group lock is held. */
 static int gd_store(struct ext2_sb_info *sbi, uint32_t g) {
@@ -32,14 +38,63 @@ static bool bit_test(const uint8_t *bm, uint32_t i) { return bm[i >> 3] >> (i & 
 static void bit_set(uint8_t *bm, uint32_t i) { bm[i >> 3] |= (uint8_t)(1u << (i & 7)); }
 static void bit_clear(uint8_t *bm, uint32_t i) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); }
 
-/* First clear bit in [from, to), or `to`. */
-static uint32_t find_zero(const uint8_t *bm, uint32_t from, uint32_t to) {
+/* First clear bit in [from, to) that is not in a pending map, or `to`. */
+static uint32_t find_zero(const uint8_t *bm, uint8_t *const pend[2], uint32_t from, uint32_t to) {
     for (uint32_t i = from; i < to; ) {
         if ((i & 7) == 0 && bm[i >> 3] == 0xFF) { i += 8; continue; }
-        if (!bit_test(bm, i)) return i;
+        if (!bit_test(bm, i) && !(pend && ((pend[0] && bit_test(pend[0], i)) || (pend[1] && bit_test(pend[1], i))))) return i;
         i++;
     }
     return to;
+}
+
+/* Records bits [from, from + n) as freed in the current epoch. */
+static void pend_mark(uint8_t **slot, uint32_t nbits, uint32_t from, uint32_t n) {
+    if (!*slot) {
+        *slot = kmalloc((nbits + 7) / 8);
+        if (!*slot) return;                                 /* the window stays open for these bits */
+        memset(*slot, 0, (nbits + 7) / 8);
+    }
+    for (uint32_t k = 0; k < n; k++) bit_set(*slot, from + k);
+}
+
+void ext2_alloc_commit_begin(struct ext2_sb_info *sbi) {
+    for (uint32_t g = 0; g < sbi->ngroups; g++) {
+        struct ext2_group *grp = &sbi->grp[g];
+        uint8_t **fresh[2] = { &grp->pend_b[0], &grp->pend_i[0] }, **old[2] = { &grp->pend_b[1], &grp->pend_i[1] };
+        uint32_t bytes[2] = { (grp->nblocks + 7) / 8, (sbi->inodes_per_group + 7) / 8 };
+
+        mutex_lock(&grp->lock);
+        for (int k = 0; k < 2; k++) {
+            if (!*fresh[k]) continue;
+            if (!*old[k]) { *old[k] = *fresh[k]; *fresh[k] = NULL; continue; }
+            for (uint32_t i = 0; i < bytes[k]; i++) (*old[k])[i] |= (*fresh[k])[i];
+            kfree(*fresh[k]);
+            *fresh[k] = NULL;
+        }
+        mutex_unlock(&grp->lock);
+    }
+}
+
+void ext2_alloc_commit_end(struct ext2_sb_info *sbi) {
+    for (uint32_t g = 0; g < sbi->ngroups; g++) {
+        struct ext2_group *grp = &sbi->grp[g];
+
+        mutex_lock(&grp->lock);
+        kfree(grp->pend_b[1]);
+        kfree(grp->pend_i[1]);
+        grp->pend_b[1] = grp->pend_i[1] = NULL;
+        mutex_unlock(&grp->lock);
+    }
+}
+
+void ext2_alloc_free_maps(struct ext2_sb_info *sbi) {
+    for (uint32_t g = 0; g < sbi->ngroups; g++)
+        for (int k = 0; k < 2; k++) { kfree(sbi->grp[g].pend_b[k]); kfree(sbi->grp[g].pend_i[k]); }
+}
+
+uint32_t ext2_bbitmap_blk(const struct ext2_sb_info *sbi, uint32_t blk) {
+    return sbi->grp[(blk - sbi->first_data_block) / sbi->blocks_per_group].block_bitmap;
 }
 
 uint64_t ext2_free_blocks_total(const struct ext2_sb_info *sbi) {
@@ -57,7 +112,7 @@ uint64_t ext2_free_inodes_total(const struct ext2_sb_info *sbi) {
 }
 
 /* Takes one block of group g, preferring the bit `want`. */
-static int take_block(struct ext2_sb_info *sbi, uint32_t g, uint32_t want, uint32_t *out) {
+static int take_block(struct ext2_sb_info *sbi, uint32_t g, uint32_t want, bool honor, uint32_t *out) {
     struct ext2_group *grp = &sbi->grp[g];
     struct ebuf *b;
     uint32_t bit;
@@ -67,9 +122,9 @@ static int take_block(struct ext2_sb_info *sbi, uint32_t g, uint32_t want, uint3
     if (grp->free_blocks == 0) goto out;
     b = eb_get(sbi, grp->block_bitmap);
     if (!b) { rc = -EIO; goto out; }
-    bit = find_zero(b->data, want, grp->nblocks);
+    bit = find_zero(b->data, honor ? grp->pend_b : NULL, want, grp->nblocks);
     if (bit == grp->nblocks && want) {                      /* nothing behind the goal: look in front of it */
-        bit = find_zero(b->data, 0, want);
+        bit = find_zero(b->data, honor ? grp->pend_b : NULL, 0, want);
         if (bit == want) bit = grp->nblocks;
     }
     if (bit < grp->nblocks) {
@@ -92,10 +147,12 @@ int ext2_alloc_block(struct ext2_sb_info *sbi, uint32_t goal, uint32_t *out) {
     if (goal < sbi->first_data_block || goal >= sbi->blocks_count) goal = sbi->first_data_block;
     g0 = (goal - sbi->first_data_block) / sbi->blocks_per_group;
     want = goal - sbi->grp[g0].first_block;
-    for (uint32_t k = 0; k < sbi->ngroups; k++) {
-        int rc = take_block(sbi, (g0 + k) % sbi->ngroups, k ? 0 : want, out);
+    for (int honor = 1; honor >= 0; honor--) {
+        for (uint32_t k = 0; k < sbi->ngroups; k++) {
+            int rc = take_block(sbi, (g0 + k) % sbi->ngroups, k ? 0 : want, honor, out);
 
-        if (rc != -ENOSPC) return rc;
+            if (rc != -ENOSPC) return rc;
+        }
     }
     return -ENOSPC;
 }
@@ -120,6 +177,7 @@ void ext2_free_blocks(struct ext2_sb_info *sbi, uint32_t start, uint32_t n) {
             bit_clear(b->data, bit + k);
             grp->free_blocks++;
         }
+        pend_mark(&grp->pend_b[0], grp->nblocks, bit, run);
         eb_dirty(sbi, b);
         eb_put(sbi, b);
         gd_store(sbi, g);
@@ -130,7 +188,7 @@ void ext2_free_blocks(struct ext2_sb_info *sbi, uint32_t start, uint32_t n) {
 }
 
 /* Takes one inode number of group g. */
-static int take_ino(struct ext2_sb_info *sbi, uint32_t g, bool is_dir, uint32_t *out) {
+static int take_ino(struct ext2_sb_info *sbi, uint32_t g, bool is_dir, bool honor, uint32_t *out) {
     struct ext2_group *grp = &sbi->grp[g];
     struct ebuf *b;
     uint32_t from = g == 0 ? sbi->first_ino - 1 : 0, bit;
@@ -140,7 +198,7 @@ static int take_ino(struct ext2_sb_info *sbi, uint32_t g, bool is_dir, uint32_t 
     if (grp->free_inodes == 0) goto out;
     b = eb_get(sbi, grp->inode_bitmap);
     if (!b) { rc = -EIO; goto out; }
-    bit = find_zero(b->data, from, sbi->inodes_per_group);
+    bit = find_zero(b->data, honor ? grp->pend_i : NULL, from, sbi->inodes_per_group);
     if (bit < sbi->inodes_per_group) {
         bit_set(b->data, bit);
         grp->free_inodes--;
@@ -165,10 +223,12 @@ int ext2_alloc_ino(struct ext2_sb_info *sbi, const struct inode *dir, bool is_di
             if (sbi->grp[g].free_inodes > sbi->grp[best].free_inodes) best = g;
         g0 = best;
     }
-    for (uint32_t k = 0; k < sbi->ngroups; k++) {
-        int rc = take_ino(sbi, (g0 + k) % sbi->ngroups, is_dir, out);
+    for (int honor = 1; honor >= 0; honor--) {
+        for (uint32_t k = 0; k < sbi->ngroups; k++) {
+            int rc = take_ino(sbi, (g0 + k) % sbi->ngroups, is_dir, honor, out);
 
-        if (rc != -ENOSPC) return rc;
+            if (rc != -ENOSPC) return rc;
+        }
     }
     return -ENOSPC;
 }
@@ -185,9 +245,11 @@ void ext2_free_ino(struct ext2_sb_info *sbi, uint32_t ino, bool was_dir) {
         if (!bit_test(b->data, bit)) LOG_ERROR("inode %u freed twice", ino);
         else {
             bit_clear(b->data, bit);
+            pend_mark(&grp->pend_i[0], sbi->inodes_per_group, bit, 1);
             grp->free_inodes++;
             if (was_dir && grp->used_dirs) grp->used_dirs--;
             eb_dirty(sbi, b);
+            eb_order_weak(sbi, grp->inode_bitmap, ext2_itable_blk(sbi, ino));       /* the inode first, then the bit that frees it */
             gd_store(sbi, g);
         }
         eb_put(sbi, b);

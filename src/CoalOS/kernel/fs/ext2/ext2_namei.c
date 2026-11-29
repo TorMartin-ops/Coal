@@ -103,6 +103,7 @@ static int ext2_symlink(struct inode *dir, struct dentry *d, const char *target)
             b = eb_new(sbi, pb);
             if (!b) { rc = -EIO; break; }
             memcpy(b->data, target + off, MIN(sbi->bs, len + 1 - off));     /* with the NUL, as Linux stores it */
+            rc = eb_write_now(sbi, b);                      /* the text is on the disk before the inode that points at it */
             eb_put(sbi, b);
         }
     }
@@ -170,9 +171,12 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
     bool moved_dir = S_ISDIR(oi->mode), cross = odir != ndir;
     bool lock_oi = moved_dir && cross, lock_ni = ni && S_ISDIR(ni->mode);
     int rc = writable(odir);
+    uint32_t ob = 0, nb = 0;                                /* directory blocks of the old and the new entry */
 
     if (rc) return rc;
     if (flags & ~(unsigned)RENAME_NOREPLACE) return -EINVAL;
+    if (rc == 0 && EI(odir)->sbi->bc_strong) rc = ext2_settle(EI(odir)->sbi);        /* an earlier rename is settled first: two of them can ask for opposite orders */
+    if (rc) return rc;
     if (lock_oi) mutex_lock(&oi->lock);                     /* ".." of the moved directory changes */
     if (lock_ni) mutex_lock(&ni->lock);                     /* it must stay empty meanwhile */
     if (ni && S_ISDIR(ni->mode)) rc = ext2_dir_empty(ni);
@@ -181,7 +185,10 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
         if (ni) rc = ext2_dir_retarget(ndir, nd->name, strlen(nd->name), (uint32_t)oi->ino, oi->mode);
         else rc = ext2_dir_add(ndir, nd->name, strlen(nd->name), (uint32_t)oi->ino, oi->mode);
     }
-    if (rc == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name));
+    if (rc == 0 && ext2_dir_blk(ndir, nd->name, strlen(nd->name), &nb) == 0 &&
+        ext2_dir_blk(odir, od->name, strlen(od->name), &ob) == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name));
+    else if (rc == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name));
+    if (rc == 0 && ob && nb) eb_order_strong(EI(odir)->sbi, ob, nb);                       /* the new name before the old one goes */
     if (rc == 0 && lock_oi) rc = ext2_dir_set_parent(oi, (uint32_t)ndir->ino);
     if (rc == 0) {
         if (cross && moved_dir) { ext2_nlink_add(odir, -1); ext2_nlink_add(ndir, 1); }

@@ -119,6 +119,8 @@ struct ebuf {
     struct ebuf *hnext;
     struct ebuf *lprev, *lnext;         /* LRU, most recent first */
     struct ebuf *dprev, *dnext;         /* dirty list, oldest first */
+    uint32_t *dep;                      /* blocks that must reach the disk before this one (see eb_order) */
+    uint16_t ndep, dep_cap, dep_claimed;   /* dependencies that the running flush has seen */
 };
 
 struct ext2_group {
@@ -126,6 +128,7 @@ struct ext2_group {
     uint32_t block_bitmap, inode_bitmap, inode_table;
     uint32_t free_blocks, free_inodes, used_dirs;
     uint32_t first_block, nblocks;
+    uint8_t *pend_b[2], *pend_i[2];     /* freed since the last completed flush [0], or before the running one [1] */
 };
 
 #define EXT2_HASH_BITS 8
@@ -154,6 +157,8 @@ struct ext2_sb_info {
     struct ebuf *bc_hash[1u << EXT2_BC_HASH_BITS];
     struct ebuf *bc_lru_head, *bc_lru_tail, *bc_dirty_head, *bc_dirty_tail;
     uint32_t    bc_count;
+    uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
+    bool        bc_flushing;                    /* one flush at a time */
     drv_waitq_t bc_wq;
 
     spinlock_t  ihash_lock;                     /* in-memory inodes by number */
@@ -184,7 +189,12 @@ struct ebuf *eb_new(struct ext2_sb_info *sbi, uint32_t blk);        /* a zeroed 
 void eb_put(struct ext2_sb_info *sbi, struct ebuf *b);
 void eb_dirty(struct ext2_sb_info *sbi, struct ebuf *b);
 void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n); /* the blocks are free: drop them, dirty or not */
-int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, oldest change first */
+void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* write block `earlier` before block `later` */
+void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* the first to be given up when orderings form a cycle */
+void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
+int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
+int  eb_flush_strong(struct ext2_sb_info *sbi);                     /* write only the blocks tied together by eb_order_strong, and what they wait for */
+int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, dependencies first, else oldest change first */
 void eb_free_all(struct ext2_sb_info *sbi);
 /** Reads or writes disk blocks [blk, blk+n) to or from segments of memory; the caller guarantees contiguity. */
 int  ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);
@@ -194,6 +204,11 @@ int  ext2_alloc_block(struct ext2_sb_info *sbi, uint32_t goal, uint32_t *out);
 void ext2_free_blocks(struct ext2_sb_info *sbi, uint32_t start, uint32_t n);
 int  ext2_alloc_ino(struct ext2_sb_info *sbi, const struct inode *dir, bool is_dir, uint32_t *out);
 void ext2_free_ino(struct ext2_sb_info *sbi, uint32_t ino, bool was_dir);
+uint32_t ext2_itable_blk(const struct ext2_sb_info *sbi, uint32_t ino);     /* block of the inode table that holds ino */
+uint32_t ext2_bbitmap_blk(const struct ext2_sb_info *sbi, uint32_t blk);    /* block bitmap block that covers blk */
+void ext2_alloc_commit_begin(struct ext2_sb_info *sbi);     /* a flush starts: what was freed so far is covered by it */
+void ext2_alloc_commit_end(struct ext2_sb_info *sbi);       /* the flush is on the disk: those blocks and inodes may be reused */
+void ext2_alloc_free_maps(struct ext2_sb_info *sbi);
 uint64_t ext2_free_blocks_total(const struct ext2_sb_info *sbi);
 uint64_t ext2_free_inodes_total(const struct ext2_sb_info *sbi);
 
@@ -216,6 +231,7 @@ int  ext2_dir_lookup(struct inode *dir, const char *name, size_t len, uint32_t *
 int  ext2_dir_add(struct inode *dir, const char *name, size_t len, uint32_t ino, uint32_t mode);
 int  ext2_dir_remove(struct inode *dir, const char *name, size_t len);
 int  ext2_dir_retarget(struct inode *dir, const char *name, size_t len, uint32_t ino, uint32_t mode);
+int  ext2_dir_blk(struct inode *dir, const char *name, size_t len, uint32_t *blk);   /* block that holds the entry */
 int  ext2_dir_empty(struct inode *dir);                                 /* 0, -ENOTEMPTY or an error */
 int  ext2_dir_init(struct inode *dir, uint32_t parent_ino);             /* "." and ".." in a new directory */
 int  ext2_dir_set_parent(struct inode *dir, uint32_t parent_ino);
@@ -234,6 +250,7 @@ int  ext2_symlink_read(struct inode *i, char *buf, size_t size);
 
 /* ---- ext2.c ---------------------------------------------------------------------------------------------- */
 int  ext2_sync_fs(struct ext2_sb_info *sbi);
+int  ext2_settle(struct ext2_sb_info *sbi);                         /* file data, then the blocks that renames tie together */
 void ext2_gd_dirty(struct ext2_sb_info *sbi, uint32_t g);
 struct ext2_super *ext2_sb_get(struct ext2_sb_info *sbi, struct ebuf **hold);
 extern const struct inode_ops ext2_iops;

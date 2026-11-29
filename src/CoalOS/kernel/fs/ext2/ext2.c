@@ -221,6 +221,7 @@ fail_root:
 fail:
     if (root) iput(root);
     eb_free_all(sbi);
+    ext2_alloc_free_maps(sbi);
     kfree(sbi->grp);
     kfree(sbi);
     sb->ctx = NULL;
@@ -244,13 +245,28 @@ int ext2_sync_fs(struct ext2_sb_info *sbi) {
     mutex_lock(&sbi->sync_lock);
     dirty = has_dirty(sbi);
     if (!dirty) { mutex_unlock(&sbi->sync_lock); return 0; }
+    ext2_alloc_commit_begin(sbi);
     rc = ext2_writeback(sbi, NULL);                         /* file data before the metadata that points at it */
     if (disk_flush(sbi->disk) && !rc) rc = -EIO;
     write_state(sbi, false);                                /* counters and time, last in the order */
     erc = eb_flush(sbi);
     if (disk_flush(sbi->disk) && !erc) erc = -EIO;
+    if (!rc && !erc) ext2_alloc_commit_end(sbi);
     mutex_unlock(&sbi->sync_lock);
     return rc ? rc : erc;
+}
+
+/* Puts the renames in flight on the disk, after the data of the files they move. */
+int ext2_settle(struct ext2_sb_info *sbi) {
+    int rc;
+
+    if (sbi->rdonly || sbi->shut || sbi->dead) return 0;
+    mutex_lock(&sbi->sync_lock);
+    rc = ext2_writeback(sbi, NULL);
+    if (disk_flush(sbi->disk) && !rc) rc = -EIO;
+    if (!rc) rc = eb_flush_strong(sbi);
+    mutex_unlock(&sbi->sync_lock);
+    return rc;
 }
 
 static int ext2_sync(void *ctx) { return ext2_sync_fs(ctx); }

@@ -70,18 +70,17 @@ static int ihash_insert(struct ext2_sb_info *sbi, struct inode *i, struct inode 
 
 /* ---- inode table -------------------------------------------------------------------------------------------- */
 
+uint32_t ext2_itable_blk(const struct ext2_sb_info *sbi, uint32_t ino) {
+    uint32_t g = (ino - 1) / sbi->inodes_per_group, idx = (ino - 1) % sbi->inodes_per_group;
+
+    return sbi->grp[g].inode_table + idx * sbi->inode_size / sbi->bs;
+}
+
 /* The cached block holding inode ino and the offset of its slot. */
 static struct ebuf *inode_slot(struct ext2_sb_info *sbi, uint32_t ino, uint32_t *off) {
-    uint32_t g, idx, byte;
-    struct ebuf *b;
-
     if (ino == 0 || ino > sbi->inodes_count) return NULL;
-    g = (ino - 1) / sbi->inodes_per_group;
-    idx = (ino - 1) % sbi->inodes_per_group;
-    byte = idx * sbi->inode_size;
-    b = eb_get(sbi, sbi->grp[g].inode_table + byte / sbi->bs);
-    *off = byte % sbi->bs;
-    return b;
+    *off = ((ino - 1) % sbi->inodes_per_group) * sbi->inode_size % sbi->bs;
+    return eb_get(sbi, ext2_itable_blk(sbi, ino));
 }
 
 static void rdev_decode(struct inode *i, const uint32_t *blk) {
@@ -308,6 +307,7 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
     uint32_t off[4], *slot;
     struct ebuf *parent = NULL;
     bool changed = false;
+    uint32_t need[2], nneed = 0;                            /* blocks that must be on the disk before the inode */
     int depth = block_path(sbi, lblk, off), rc = 0;
 
     *out = 0;
@@ -334,10 +334,16 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
             ei->i_blocks += sbi->bs / 512;
             if (d < depth - 1) {
                 next = eb_new(sbi, blk);                    /* a new indirect block starts empty */
-                if (!next) { ext2_free_blocks(sbi, blk, 1); ei->i_blocks -= sbi->bs / 512; rc = -EIO; break; }
+                if (!next || eb_write_now(sbi, next)) { eb_put(sbi, next); ext2_free_blocks(sbi, blk, 1); ei->i_blocks -= sbi->bs / 512; rc = -EIO; break; }
             } else next = NULL;
             *slot = blk;
-            if (parent) eb_dirty(sbi, parent); else changed = true;
+            if (parent) {
+                eb_dirty(sbi, parent);
+                eb_order(sbi, parent->blk, ext2_bbitmap_blk(sbi, blk));         /* the bit before the pointer */
+            } else {
+                changed = true;
+                need[nneed++] = ext2_bbitmap_blk(sbi, blk);
+            }
             if (next) { eb_put(sbi, parent); parent = next; continue; }
         }
         if (d == depth - 1) { *out = blk; break; }
@@ -347,7 +353,10 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
         parent = next;
     }
     eb_put(sbi, parent);
-    if (changed) ext2_write_inode(i);
+    if (changed) {
+        ext2_write_inode(i);
+        for (uint32_t k = 0; k < nneed; k++) eb_order(sbi, ext2_itable_blk(sbi, (uint32_t)i->ino), need[k]);
+    }
     return rc;
 }
 
@@ -390,6 +399,8 @@ static int detach_indirect(struct ext2_sb_info *sbi, struct runs *rl, uint32_t b
         if (!p[e]) continue;
         if (cbase + span <= keep) { all_gone = false; continue; }       /* wholly before the cut */
         if (level == 1) {
+            eb_dirty(sbi, b);
+            eb_order_weak(sbi, ext2_bbitmap_blk(sbi, p[e]), blk);                    /* the pointer goes before the block is freed */
             run_add(sbi, rl, p[e]);
             p[e] = 0;
             changed = true;
@@ -398,7 +409,13 @@ static int detach_indirect(struct ext2_sb_info *sbi, struct runs *rl, uint32_t b
             int rc = detach_indirect(sbi, rl, p[e], level - 1, cbase, keep, &child_empty);
 
             if (rc) { all_gone = false; continue; }
-            if (child_empty) { run_add(sbi, rl, p[e]); p[e] = 0; changed = true; }
+            if (child_empty) {
+                eb_dirty(sbi, b);
+                eb_order_weak(sbi, ext2_bbitmap_blk(sbi, p[e]), blk);
+                run_add(sbi, rl, p[e]);
+                p[e] = 0;
+                changed = true;
+            }
             else all_gone = false;
         }
     }
@@ -430,7 +447,10 @@ int ext2_truncate_blocks(struct inode *i, uint32_t first_free) {
     ei->i_blocks = ei->i_blocks > rl.total * (sbi->bs / 512) ? ei->i_blocks - rl.total * (sbi->bs / 512) : 0;
     if (first_free == 0) ei->goal = 0;
     ext2_write_inode(i);
-    for (uint32_t k = 0; k < rl.cnt; k++) ext2_free_blocks(sbi, rl.r[k].start, rl.r[k].n);
+    for (uint32_t k = 0; k < rl.cnt; k++) {
+        eb_order_weak(sbi, ext2_bbitmap_blk(sbi, rl.r[k].start), ext2_itable_blk(sbi, (uint32_t)i->ino));
+        ext2_free_blocks(sbi, rl.r[k].start, rl.r[k].n);
+    }
     kfree(rl.r);
     return rc;
 }
