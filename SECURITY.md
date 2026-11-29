@@ -2,9 +2,11 @@
 
 ## Trust model
 
-Coal OS is a hobby kernel. It is not a security boundary: there are no users or permissions (every
-process is root), no memory-protection hardening beyond ring 0/3 and paging, and it has not been
-audited. Do not run untrusted code in it and do not expect isolation between its processes.
+Coal OS is a hobby kernel and has had one static audit (`src/CoalOS/docs/ARCHITECTURE.md`, Security, and
+`docs/security/audit-2026-11.md`). Processes have user ids with the Linux checks for signals, priorities,
+process groups and privileged operations, and uid 0 may do everything. The kernel treats guest programs as
+untrusted and host devices as semi-trusted, but it is not a hardened isolation boundary: there is no
+capability set, no seccomp and no namespaces. Do not rely on it to contain hostile code.
 
 It has a small IPv4 stack (e1000, TCP, UDP, ICMP, DHCP) with no firewall, no TLS and no hardening. In
 the default setup QEMU's user networking puts the guest behind NAT, so nothing can reach it except

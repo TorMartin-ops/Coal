@@ -498,6 +498,28 @@ static void test_tmpfs_fallocate(void) {
     unlink("/tmp/sec_falloc");
 }
 
+//============================================================================
+// M1: a listener bound to one address answers only that address
+//============================================================================
+
+static long inet_connect(int fd, unsigned char a, unsigned char b, unsigned char c, unsigned char d, unsigned short port) {
+    struct { unsigned short fam; unsigned char port[2], ip[4]; unsigned char zero[8]; } sa = { 2, { (unsigned char)(port >> 8), (unsigned char)port }, { a, b, c, d }, { 0 } };
+    return __sc(SYS_CONNECT, fd, (long)&sa, sizeof sa, 0, 0);
+}
+
+static void test_listener_bind_address(void) {
+    struct { unsigned short fam; unsigned char port[2], ip[4]; unsigned char zero[8]; } sa = { 2, { 0x1f, 0x90 + 1 }, { 127, 0, 0, 1 }, { 0 } };
+    int l = (int)__sc(SYS_SOCKET, 2, SOCK_STREAM, 0, 0, 0);
+
+    CHECK(l >= 0);
+    CHECK(__sc(SYS_BIND, l, (long)&sa, sizeof sa, 0, 0) == 0);
+    CHECK(__sc(SYS_LISTEN, l, 4, 0, 0, 0) == 0);
+    int c1 = (int)__sc(SYS_SOCKET, 2, SOCK_STREAM, 0, 0, 0), c2 = (int)__sc(SYS_SOCKET, 2, SOCK_STREAM, 0, 0, 0);
+    CHECK(inet_connect(c1, 127, 0, 0, 2, 0x1f91) == -ECONNREFUSED);        /* same port, another local address */
+    CHECK(inet_connect(c2, 127, 0, 0, 1, 0x1f91) == 0);
+    close(c1); close(c2); close(l);
+}
+
 typedef void (*test_fn)(void);
 
 int main(int argc, char **argv) {
@@ -507,7 +529,7 @@ int main(int argc, char **argv) {
         { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race },
         { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
         { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
-        { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate },
+        { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate }, { "listener_bind_address", test_listener_bind_address },
     };
 
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)

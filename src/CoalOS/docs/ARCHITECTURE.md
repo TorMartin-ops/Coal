@@ -213,6 +213,61 @@ go through a 16-packet loopback queue delivered by the millisecond tick, so loca
 without a NIC. `socket.c` exposes the protocols as fds through a sockfs vfs driver;
 `syscall_socket.c` implements the Linux socket calls. No IPv6 or fragment reassembly.
 
+## Security
+
+**Threat model.** The guest programs are untrusted: they may pass any argument, forge any structure they hand to the
+kernel (signal frames, control messages, socket addresses, ELF files), race their own threads and exhaust any resource
+they are allowed to name. The host devices (virtio block, console, rng, vsock, and the PCI configuration space that
+describes them) are semi-trusted: they are assumed to follow the specification, but a bug or a hostile peer must make
+the device fail, never the kernel. The host that runs QEMU, the kernel image and the boot command line are trusted
+(`coal.seed=` makes the generator deterministic on purpose, for tests). Side channels, physical access and a hostile
+boot loader are out of scope. The details of the 2026-11 audit are in `docs/security/audit-2026-11.md`.
+
+**Credentials.** A process has real and effective ids; uid 0 is all-powerful (there are no capability sets). For
+everyone else the Linux rules apply: `kill`/`tkill`/`tgkill` and the `sched_*` and `setpriority` calls need a matching
+uid (`SIGCONT` also within the session), `prlimit64` on another process needs matching ids, `setpgid` and `setsid`
+follow the session rules, `reboot`, `syslog`, `mount`, `umount2` and `mknod` of devices need root, and binding a port
+below 1024 fails with `EACCES`. `chroot`, `settimeofday` and `sethostname` are not implemented (`ENOSYS`).
+
+**Entering and leaving the kernel.** Every entry from user mode runs `swapgs` first and every return runs it last; the
+user's GS base lives in `IA32_KERNEL_GS_BASE` while the kernel runs, so nothing reads it through a `swapgs` window with
+interrupts on. The NMI, `#DF` and `#MC` stubs decide which GS is loaded by comparing the base with the per-CPU range,
+not by its sign bit (user code can load any canonical address into GS). `rt_sigreturn` treats the frame as
+untrusted: selectors are forced to the user ones, RFLAGS is masked to the user-settable bits, a non-canonical or
+kernel RIP or RSP ends the process with `SIGSEGV`, and the FXSAVE image is checked against the CPU's MXCSR mask before
+`fxrstor`. A fault of the final `iretq` (`#GP`, `#SS`, `#NP`) is recognised by its return address and turned into a
+user fault with the kernel GS state intact. `AC` is cleared on entry when SMAP is on.
+
+**User memory.** Every access goes through `copy_from_user` and friends with an exception-table fixup. Lengths taken
+from user structures are compared by subtraction, never by addition (`cmsg_len`, `iov_len`, `fallocate`). Buffers
+copied out are zeroed first so padding cannot carry heap contents.
+
+**Descriptors and in-flight files.** A new descriptor number is reserved before the object that needs it is consumed
+(`accept`, `socketpair`), so running out of descriptors leaves the connection queued. Messages carrying `SCM_RIGHTS`
+free their files through a work list, not recursion, and a mark and sweep collector breaks cycles of sockets that
+only hold each other.
+
+**Virtio.** The split-queue ring is memory the device can write. Each queue keeps its own bookkeeping (which ids are
+in use, the buffer length given to the device, the order of completions); a used-ring entry with an unknown id, a
+duplicate completion, too many completions or a length beyond the buffer fails the device (`virtio_device_fail`):
+it is reset, its queues stop accepting work, and its driver wakes every waiter with an error. PCI capability windows
+are checked against the BAR size. `kernel/debug/virtio_selftest.c` drives the drivers with a fake device that lies in
+each of these ways (debug kernel, `ksan_test` op 100).
+
+**Resources.** Executable images are mapped demand-zero and counted against `RLIMIT_AS`; tmpfs defaults to half of
+memory and refuses `size=0` as "unlimited"; the pid space, the descriptor table and the unix socket queues are
+bounded; long loops (`getrandom`, `fallocate`, the collector) leave room for interrupts and signals.
+
+**Network and randomness.** Packets from the wire with a loopback or multicast source, or a loopback destination, are
+dropped; a TCP listener answers only its bind address. Initial sequence numbers, ephemeral ports and the DHCP
+transaction id come from the generator, which is seeded from RDSEED or RDRAND when present, the cycle counter and
+virtio-rng.
+
+**How it is tested.** `guest/sec_test` holds one regression test per finding (also under the sanitizers on the debug
+kernel); `difftest/corpus` `sec_nonroot` compares the errno of every privileged call made as uid 65534 with Linux; the
+syscall fuzzer has generators and seeds for forged `rt_sigreturn` frames, control message chains and `arch_prctl`
+values.
+
 ## Kernel log
 
 `klog`/`LOG_*` (`kernel/core/log.c`) formats once and sends the line to the
