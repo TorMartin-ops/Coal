@@ -63,21 +63,21 @@ def main():
         check(not err and "agentd is ready" in text, "boot", text)
         err, text = c.tool("coal_run", command="uname -a; echo hello | wc -c")
         check(not err and "Coal" in text and "exit code: 0" in text, "run uname and a pipe", text)
-        err, text = c.tool("coal_run", command="echo data > /tmp/f && cat /tmp/f && ls /bin")
+        err, text = c.tool("coal_run", command="echo data > /var/f && cat /var/f && ls /bin")
         check("data" in text and "coalbox" in text, "write, read and list files", text)
         # The user-space test programs (syscall_test, fault_test, fs_stress, kernel_test, sh_test, applet_test, the
         # OOM test) run deterministically under `coaltest guest`; this test only covers the host side of the link.
         err, text = c.tool("coal_run", command="ping -c 2 127.0.0.1")
         check("2 received" in text, "ping 127.0.0.1 over the loopback interface", text)
         err, text = c.tool("coal_run", command="cat /proc/mounts")
-        check("/ vfat" in text, "/proc/mounts lists the root file system", text)
+        check("/ ext2" in text, "/proc/mounts lists the root file system", text)
         err, text = c.tool("coal_run", command="dmesg")
         for _ in range(20):                 # DHCP needs about a second after boot
             if "lease:" in text or "static" in text:
                 break
             time.sleep(0.5)
             err, text = c.tool("coal_run", command="dmesg")
-        check("vfs: mounted fat on /" in text, "dmesg shows the kernel log", text)
+        check("vfs: mounted ext2 on /" in text, "dmesg shows the kernel log", text)
         check("lease:" in text or "static" in text, "network configured (dhcp or static)", text)
         err, text = c.tool("coal_run", command="ping -c 1 10.0.2.2", timeout_ms=15000)
         check("exit code: 0" in text, "ping the QEMU gateway", text)
@@ -124,11 +124,11 @@ def main():
         err, text = c.tool("coal_run", command="rm /tmp/blob.bin")
         err, text = c.tool("coal_snapshot", name="smoke")
         check(not err, "snapshot", text)
-        err, text = c.tool("coal_run", command="rm /tmp/f && echo gone")
+        err, text = c.tool("coal_run", command="rm /var/f && echo gone")
         check("gone" in text, "delete a file", text)
         err, text = c.tool("coal_restore", name="smoke")
         check(not err and "agentd is ready" in text, "restore reboots", text)
-        err, text = c.tool("coal_read_file", path="/tmp/f")
+        err, text = c.tool("coal_read_file", path="/var/f")
         check(not err and "data" in text, "restore brought the file back", text)
         err, text = c.tool("coal_sysinfo")
         check("/proc/uptime" in text, "sysinfo", text)

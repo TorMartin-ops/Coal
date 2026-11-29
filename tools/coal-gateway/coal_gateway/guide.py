@@ -18,14 +18,14 @@ A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), si
 QEMU user networking (DHCP), no SMP, no users (everything is root). Boot to agentd takes about half a second;
 512 MiB RAM by default, about 1.7 MB in use after boot.
 
-FILE SYSTEM (FAT16 disk image, persistent; long file names, no symlinks, no permissions enforcement)
+FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
   /bin/coalbox   one multi-call binary; applets: [ basename cat chmod clear cmp cp cut date df diff dirname dmesg
                  du echo edit env expr false find fold free grep halt head hexdump ifconfig kill ln ls mkdir mount mv
                  nc nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir seq sleep sort stat sync tail tee
                  test top touch tr true umount uname uptime wc wget which xxd yes
                  edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys;
                  top refreshes ps every second (q quits); nc -w SECS gives up when idle; chmod and ln -s report
-                 when the kernel or FAT cannot do them; df needs statfs or /proc/mounts
+                 when the file system cannot do them; df needs statfs or /proc/mounts
   /bin/sh        a POSIX-style shell: if/elif/else, while/until, for, case, functions, $(...) and backticks, ( )
                  subshells, { }, pipes, redirections (including 2>&1 and here-documents), && || ; &, $! $? $# $@ $1..$9,
                  ${var:-x} ${#v} ${v%x} ${v#x}, $((...)), shift, set -e/-x, trap, read, ., test/[; scripts starting
@@ -64,7 +64,7 @@ writes the file into Coal) for HTTPS. The guest is NAT'ed (QEMU user networking)
 No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
 
 LIMITS
-FAT16 volume (32 MiB image). 32 descriptors per process. coal_run keeps the first 2000 and the last 6000
+ext2 volume (256 MiB sparse image). 32 descriptors per process. coal_run keeps the first 2000 and the last 6000
 bytes of each output stream (head_bytes / tail_bytes change that); the full output, up to 4 MiB, is
 written to a file in the VM whose path is returned, so read the middle with coal_read_file offset/max_bytes.
 Every command runs non-interactively: stdin is /dev/null, there is no terminal, PAGER=cat EDITOR=true
