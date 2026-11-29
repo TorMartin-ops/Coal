@@ -43,7 +43,29 @@ static void mix(const uint8_t *data, size_t len) {
     memcpy(g_key, out, sizeof(g_key));
 }
 
+/* RDSEED, or failing that RDRAND, when the CPU has them: the architectural retry bound is ten attempts. */
+static void seed_from_cpu(void) {
+    uint32_t a, b, c, d;
+
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    bool rdseed = (b >> 18) & 1;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    bool rdrand = (c >> 30) & 1;
+
+    for (int i = 0; (rdseed || rdrand) && i < 8; i++) {
+        uint64_t v = 0;
+        unsigned char ok = 0;
+
+        for (int try = 0; try < 10 && !ok; try++) {
+            if (rdseed) asm volatile("rdseed %0; setc %1" : "=r"(v), "=qm"(ok) :: "cc");
+            else        asm volatile("rdrand %0; setc %1" : "=r"(v), "=qm"(ok) :: "cc");
+        }
+        if (ok) mix((const uint8_t *)&v, sizeof(v));
+    }
+}
+
 static void seed_from_cycle_counter(void) {
+    seed_from_cpu();
     for (int i = 0; i < 32; i++) {
         uint32_t t[2];
         asm volatile("rdtsc" : "=a"(t[0]), "=d"(t[1]));

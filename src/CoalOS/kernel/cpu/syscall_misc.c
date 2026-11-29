@@ -284,6 +284,10 @@ long sc_getrandom(uintptr_t ubuf, size_t len, uint32_t flags) {
         random_bytes(kbuf, n);
         if (copy_to_user((char *)ubuf + done, kbuf, n) != 0) return done ? (long)done : -EFAULT;
         done += n;
+        if (!(done & 0xfff) && done < len) {            /* a huge request must neither starve others nor ignore a signal */
+            if (signal_pending()) return (long)done;
+            yield();
+        }
     }
     return done;
 }

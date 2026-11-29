@@ -6,6 +6,7 @@
  * caller sleeps on the socket's wait queue; the protocol code wakes it from
  * the receive interrupt. Timeouts use drv_wait_timeout().
  */
+#include <kernel/lib/random.h>
 #include <kernel/net/socket.h>
 #include <kernel/net/net.h>
 #include <kernel/net/tcp.h>
@@ -35,6 +36,7 @@
 
 struct sock *net_socks[NET_MAX_SOCKS];
 static uint16_t next_port = EPHEMERAL_FIRST;
+static bool next_port_random;
 
 /* The part of struct ifreq the SIOCGIF* requests use. */
 struct ifreq {
@@ -101,6 +103,12 @@ bool sock_port_in_use(uint8_t type, uint16_t port) {
 }
 
 static uint16_t alloc_port(uint8_t type) {
+    if (!next_port_random) {                            /* a random start, so the next port is not guessable from the last */
+        uint16_t r;
+        random_bytes(&r, sizeof(r));
+        next_port = (uint16_t)(EPHEMERAL_FIRST + r % (65536 - EPHEMERAL_FIRST));
+        next_port_random = true;
+    }
     for (int tries = 0; tries < 16384; tries++) {
         uint16_t p = next_port;
         next_port = next_port == 65535 ? EPHEMERAL_FIRST : next_port + 1;

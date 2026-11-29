@@ -24,6 +24,7 @@
  * OOO_MAX ranges) and merged when the gap fills; there are no window scaling,
  * timestamps or SACK. MSS is negotiated and clamped to [536, MSS_MAX].
  */
+#include <kernel/lib/random.h>
 #include <kernel/net/net.h>
 #include <kernel/net/tcp.h>
 #include <kernel/net/socket.h>
@@ -105,7 +106,14 @@ struct tcp_conn {
 };
 
 static struct tcp_conn conns[MAX_CONNS];
-static uint32_t iss_counter;
+/* RFC 6528 in spirit: a clock that ticks every 4 us plus a per-connection value from the CSPRNG, so one connection's
+ * sequence numbers say nothing about the next one's. */
+static uint32_t new_iss(void) {
+    uint32_t r;
+
+    random_bytes(&r, sizeof(r));
+    return net_now() * 250u + r;
+}
 
 /* ---- helpers ---------------------------------------------------------------- */
 
@@ -632,7 +640,7 @@ static void new_connection(struct sock *l, uint32_t src, uint32_t dst, const str
     c->mss = peer_mss(opts, olen);
     c->rcv_nxt = ntohl(h->seq) + 1;
     c->snd_wnd = ntohs(h->win);
-    c->iss = net_now() * 4000u + (iss_counter += 64000u);
+    c->iss = new_iss();
     c->snd_una = c->iss;
     c->snd_nxt = c->iss + 1;
     send_seg(c, SYN | ACK, c->iss, 0, 0);
@@ -821,7 +829,7 @@ int tcp_connect(struct tcp_conn *c, uint32_t addr, uint16_t port, uint16_t lport
     c->rport = port;
     c->lport = lport;
     c->mss = MSS_DEFAULT;
-    c->iss = net_now() * 4000u + (iss_counter += 64000u);
+    c->iss = new_iss();
     c->snd_una = c->iss;
     c->snd_nxt = c->iss + 1;
     c->born = net_now();
