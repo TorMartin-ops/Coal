@@ -44,6 +44,7 @@ typedef struct tcb {
     struct ktimer sleep_timer;
     struct tcb  *wait_next;     /* driver wait queue link (drivers/wait.h) */
     struct drv_waitq *wait_q;   /* the queue the task sits on, NULL when none */
+    void        *wait_mutex;    /* the mutex_t the task is queued for (stall dump), NULL when none */
 #ifdef COAL_DEBUG_KERNEL
     struct lockdep_state ld;    /* lock checker state while the task is switched out */
 #endif
@@ -51,6 +52,9 @@ typedef struct tcb {
 
 /** Creates the idle task. Call once, before any task is added. */
 void scheduler_init(void);
+
+/** Number of task switches so far: the stall watchdog's sign of life. */
+extern uint64_t g_switch_count;
 
 /** Switches to the first task and never returns. */
 void scheduler_start(void) __attribute__((noreturn));

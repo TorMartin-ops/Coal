@@ -110,3 +110,13 @@ void ksan_backtrace_frame(const isr_frame_t *f) {
     n += walk(f->rbp, bt + n, 16 - n, 0);
     ksan_backtrace_buf(bt, n);
 }
+
+void ksan_backtrace_task(uintptr_t rip, uintptr_t rbp) {
+    uintptr_t bt[16];
+    unsigned n = 0;
+
+    if (in_text(rip))
+        bt[n++] = rip;
+    n += walk(rbp, bt + n, 16 - n, 0);
+    ksan_backtrace_buf(bt, n);
+}

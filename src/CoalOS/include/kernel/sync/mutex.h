@@ -10,8 +10,11 @@
 
 #include <kernel/drivers/wait.h>
 
+struct tcb;
+
 typedef struct {
     bool locked;
+    struct tcb *owner;          /* for the stall dump */
     drv_waitq_t waiters;
 } mutex_t;
 

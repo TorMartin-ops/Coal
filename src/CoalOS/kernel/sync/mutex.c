@@ -1,18 +1,26 @@
 #include <kernel/sync/mutex.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/debug/lockdep.h>
+#include <kernel/process/scheduler.h>
 
 void mutex_lock(mutex_t *m) {
     might_sleep();
     uintptr_t flags = local_irq_save();
-    while (m->locked) drv_wait_uninterruptible(&m->waiters);
+    tcb_t *self = scheduler_is_ready() ? get_current_task() : NULL;
+    while (m->locked) {
+        if (self) self->wait_mutex = m;
+        drv_wait_uninterruptible(&m->waiters);
+    }
+    if (self) self->wait_mutex = NULL;
     m->locked = true;
+    m->owner = self;
     local_irq_restore(flags);
 }
 
 void mutex_unlock(mutex_t *m) {
     uintptr_t flags = local_irq_save();
     m->locked = false;
+    m->owner = NULL;
     drv_wake_queue(&m->waiters);
     local_irq_restore(flags);
 }

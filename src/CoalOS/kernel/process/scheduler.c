@@ -246,7 +246,10 @@ static void unplace(tcb_t *t) {
 
 /* ---- switching ---------------------------------------------------------------------- */
 
+uint64_t g_switch_count;
+
 static void switch_to(tcb_t *prev, tcb_t *next) {
+    g_switch_count++;
     static uint64_t *boot_context;           /* sink for the boot stack */
 #ifdef COAL_DEBUG_KERNEL
     static struct lockdep_state boot_ld;
