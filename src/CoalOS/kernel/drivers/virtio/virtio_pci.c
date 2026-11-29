@@ -47,7 +47,7 @@
 
 typedef struct {
     volatile uint8_t *common, *isr, *device, *notify;
-    uint32_t notify_mult, notify_len;
+    uint32_t notify_mult, notify_len, device_len;
 } pci_transport_t;
 
 static pci_transport_t *tp(virtio_device_t *d) { return d->transport; }
@@ -78,12 +78,14 @@ static void pci_get_config(virtio_device_t *d, unsigned off, void *buf, unsigned
     uint8_t gen;
     do {
         gen = mmio_read8(t->common + C_CONFIG_GENERATION);
-        for (unsigned i = 0; i < len; i++) ((uint8_t *)buf)[i] = mmio_read8(t->device + off + i);
+        for (unsigned i = 0; i < len; i++)       /* a window the device made smaller than the driver expects reads as zero */
+            ((uint8_t *)buf)[i] = (uint64_t)off + i < t->device_len ? mmio_read8(t->device + off + i) : 0;
     } while (gen != mmio_read8(t->common + C_CONFIG_GENERATION));
 }
 
 static void pci_set_config(virtio_device_t *d, unsigned off, const void *buf, unsigned len) {
-    for (unsigned i = 0; i < len; i++) mmio_write8(tp(d)->device + off + i, ((const uint8_t *)buf)[i]);
+    for (unsigned i = 0; i < len; i++)
+        if ((uint64_t)off + i < tp(d)->device_len) mmio_write8(tp(d)->device + off + i, ((const uint8_t *)buf)[i]);
 }
 
 static unsigned pci_queue_max(virtio_device_t *d, unsigned index) {
@@ -101,7 +103,7 @@ static int pci_queue_enable(virtio_device_t *d, virtqueue_t *vq) {
     mmio_write64(c + C_QUEUE_DESC, vq->desc_phys);
     mmio_write64(c + C_QUEUE_DRIVER, vq->avail_phys);
     mmio_write64(c + C_QUEUE_DEVICE, vq->used_phys);
-    uint32_t off = mmio_read16(c + C_QUEUE_NOTIFY_OFF) * t->notify_mult;
+    uint64_t off = (uint64_t)mmio_read16(c + C_QUEUE_NOTIFY_OFF) * t->notify_mult;      /* 64 bits: 16 x 32 can wrap */
     if (off + 2 > t->notify_len) return -1;
     vq->transport = (void *)(t->notify + off);
     mmio_write16(c + C_QUEUE_ENABLE, 1);
@@ -124,10 +126,14 @@ static const virtio_transport_ops_t pci_ops = {
 
 /* Maps the window described by the capability at `cap`; its length goes to *len when asked. */
 static volatile uint8_t *map_cap(const pci_dev_t *p, uint8_t cap, uint32_t *len) {
-    uint64_t bar;
+    uint64_t bar, bar_size;
     uint32_t off = pci_read32(p, cap + CAP_OFFSET), n = pci_read32(p, cap + CAP_LENGTH);
+    uint8_t index = pci_read8(p, cap + CAP_BAR);
 
-    if (!pci_bar_base(p, pci_read8(p, cap + CAP_BAR), &bar) || !n) return NULL;
+    if (!pci_bar_base(p, index, &bar) || !n) return NULL;
+    /* The device describes where its registers are; a window outside its own BAR would make the driver touch whatever
+     * else sits in that address range. */
+    if (!pci_bar_size(p, index, &bar_size) || off > bar_size || n > bar_size - off || bar + bar_size < bar) return NULL;
     if (len) *len = n;
     return ioremap(bar + off, n);
 }
@@ -136,6 +142,8 @@ static volatile uint8_t *map_cap(const pci_dev_t *p, uint8_t cap, uint32_t *len)
 static volatile uint8_t *find_window(const pci_dev_t *p, uint8_t type, uint8_t *cap_out, uint32_t *len) {
     for (uint8_t cap = pci_find_cap(p, PCI_CAP_VENDOR, 0); cap; cap = pci_find_cap(p, PCI_CAP_VENDOR, cap)) {
         if (pci_read8(p, cap + CAP_CFG_TYPE) != type) continue;
+        unsigned clen = pci_read8(p, cap + 2);                          /* cap_len: the structure must lie in config space */
+        if (clen < (type == CAP_NOTIFY ? 20u : 16u) || cap + clen > 256) continue;
         if (cap_out) *cap_out = cap;
         return map_cap(p, cap, len);
     }
@@ -150,9 +158,12 @@ static bool probe_function(const pci_dev_t *p, uint16_t vendor, uint16_t device,
     uint8_t notify_cap = 0;
     uint32_t type = device >= DEVICE_ID_MODERN ? (uint32_t)(device - DEVICE_ID_MODERN) : (uint32_t)(pci_read32(p, PCI_SUBSYSTEM_ID) >> 16);
 
-    t.common = find_window(p, CAP_COMMON, NULL, NULL);
-    t.isr = find_window(p, CAP_ISR, NULL, NULL);
-    t.device = find_window(p, CAP_DEVICE, NULL, NULL);
+    uint32_t common_len = 0, isr_len = 0;
+
+    t.common = find_window(p, CAP_COMMON, NULL, &common_len);
+    t.isr = find_window(p, CAP_ISR, NULL, &isr_len);
+    if (common_len < C_QUEUE_DEVICE + 8 || isr_len < 1) return false;          /* too small to hold the registers we use */
+    t.device = find_window(p, CAP_DEVICE, NULL, &t.device_len);
     t.notify = find_window(p, CAP_NOTIFY, &notify_cap, &t.notify_len);
     if (!t.common || !t.isr || !t.notify || !t.device) return false;    /* a legacy-only device */
     t.notify_mult = pci_read32(p, notify_cap + CAP_NOTIFY_MULT);
