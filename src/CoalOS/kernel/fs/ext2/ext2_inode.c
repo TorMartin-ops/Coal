@@ -307,7 +307,7 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
     uint32_t off[4], *slot;
     struct ebuf *parent = NULL;
     bool changed = false;
-    uint32_t need[2], nneed = 0;                            /* blocks that must be on the disk before the inode */
+    uint32_t need[8], nneed = 0;                            /* blocks that must be on the disk before the inode */
     int depth = block_path(sbi, lblk, off), rc = 0;
 
     *out = 0;
@@ -340,6 +340,7 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
             if (parent) {
                 eb_dirty(sbi, parent);
                 eb_order(sbi, parent->blk, ext2_bbitmap_blk(sbi, blk));         /* the bit before the pointer */
+                need[nneed++] = parent->blk;                                    /* the pointer before the size and block count */
             } else {
                 changed = true;
                 need[nneed++] = ext2_bbitmap_blk(sbi, blk);
@@ -353,7 +354,7 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
         parent = next;
     }
     eb_put(sbi, parent);
-    if (changed) {
+    if (changed || nneed) {
         ext2_write_inode(i);
         for (uint32_t k = 0; k < nneed; k++) eb_order(sbi, ext2_itable_blk(sbi, (uint32_t)i->ino), need[k]);
     }

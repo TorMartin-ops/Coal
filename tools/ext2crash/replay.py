@@ -62,9 +62,10 @@ def marks_of(path, entries):
     return out
 
 
-def durable_round(marks, upto):
-    """Highest round whose fsyncs are known to have returned when the first `upto` entries are on the disk."""
-    seen = [r for r, i in marks.items() if i < upto]
+def durable_round(marks, upto, subset=()):
+    """Highest round whose fsyncs are known to have returned when the first `upto` entries and the `subset` are on the
+    disk: a marker is written only after the fsyncs of the round before it, wherever the drive put it."""
+    seen = [r for r, i in marks.items() if i < upto or i in subset]
     return max(seen) - 1 if seen else -1
 
 
@@ -95,9 +96,11 @@ def states_by_path(events):
             hist.setdefault(a[0], [(-1, "-", 0)]).append((r, cur[a[0]], nfiles))
         elif kind == "T":
             f = name_of[a[0]]
-            if int(a[3]) > int(a[1]):                               # shrinking: the old size may show with a changed tail
-                files[f].append((r, "%s:%s@%s" % (a[3], a[2], a[1])))
-                hist[a[0]].append((r, files[f][-1][1], f))
+            for _, earlier in list(files[f]):                       # shrinking: any older size may show with a changed tail
+                old_len = earlier.split(":")[0]
+                if "@" not in earlier and old_len.isdigit() and int(old_len) > int(a[1]):
+                    files[f].append((r, "%s:%s@%s" % (old_len, a[2], a[1])))
+                    hist[a[0]].append((r, files[f][-1][1], f))
             cur[a[0]] = "%s:%s" % (a[1], a[2])
             files[f].append((r, cur[a[0]]))
             hist[a[0]].append((r, cur[a[0]], f))

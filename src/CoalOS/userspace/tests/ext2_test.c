@@ -82,7 +82,7 @@ static void rm_tree_flat(const char *dir) {
 /* Offsets that straddle every level of the block map: direct, single, double, triple indirect. */
 static void test_block_map(void) {
     static uint8_t w[BLK + 100], r[BLK + 100];
-    const long offs[] = { 0, 11 * BLK - 50, 12 * BLK - 50, 12 * BLK + 1000, (12 + 1024) * BLK - 50, (12 + 1024) * BLK + 10,
+    const long offs[] = { 0, 11 * BLK - 50, 12 * BLK - 50, 12 * BLK + 3000, (12 + 1024) * BLK - 50, (12 + 1024) * BLK + 3000,
                           (12 + 1024 + 1024L * 1024) * BLK - 50, (12 + 1024 + 1024L * 1024) * BLK + 5000 };
     int fd = open(P("map"), O_RDWR | O_CREAT | O_TRUNC, 0644);
     struct stat st;
@@ -95,7 +95,7 @@ static void test_block_map(void) {
     for (unsigned i = 0; i < sizeof offs / sizeof offs[0]; i++) {
         fillpat(w, 100, i);
         CHECK(pread_(fd, r, 100, offs[i]) == 100 && memcmp(w, r, 100) == 0);
-        CHECK(pread_(fd, r, 40, offs[i] + 100 + 1000) == 40 && zeros(r, 40));      /* a hole behind each piece */
+        if (i + 1 < sizeof offs / sizeof offs[0]) CHECK(pread_(fd, r, 40, offs[i] + 100 + 1000) == 40 && zeros(r, 40));      /* a hole behind each piece */
     }
     CHECK(fstat(fd, &st) == 0 && st.st_size == offs[7] + 100);
     CHECK(st.st_blocks * 512 < st.st_size / 100);                                  /* sparse: only the touched blocks */
@@ -161,7 +161,7 @@ static void test_special(void) {
     CHECK(mknod_(P("blk"), S_IFBLK | 0600, (8UL << 8) | 1) == 0 && stat(P("blk"), &st) == 0 && S_ISBLK(st.st_mode) && st.st_rdev == ((8UL << 8) | 1));
     CHECK(mknod_(P("big"), S_IFCHR | 0600, (300UL << 8) | 70000) == 0 && stat(P("big"), &st) == 0);   /* needs the 32 bit encoding */
     CHECK(mknod_(P("sock"), 0140000 | 0600, 0) == 0 && stat(P("sock"), &st) == 0 && (st.st_mode & S_IFMT) == 0140000);
-    CHECK(mknod_(P("fifo"), S_IFIFO | 0600, 0) < 0 && errno == EEXIST);
+    CHECK(mknod_(P("fifo"), S_IFIFO | 0600, 0) == -EEXIST);
     CHECK(unlink(P("fifo")) == 0 && unlink(P("chr")) == 0 && unlink(P("blk")) == 0 && unlink(P("big")) == 0 && unlink(P("sock")) == 0);
 }
 
@@ -185,7 +185,7 @@ static void test_rename(void) {
     CHECK(rename(P("r1"), P("r2/moved")) < 0 && errno == ENOTEMPTY);
     CHECK(make(P("a"), "AAA", 3) == 0 && make(P("b"), "BB", 2) == 0);
     CHECK(rename(P("a"), P("b")) == 0 && size_of(P("b")) == 3 && size_of(P("a")) < 0);   /* replaces */
-    CHECK(make(P("a"), "AAA", 3) == 0 && renameat2_(P("a"), P("b"), 1) < 0 && errno == EEXIST);   /* RENAME_NOREPLACE */
+    CHECK(make(P("a"), "AAA", 3) == 0 && renameat2_(P("a"), P("b"), 1) == -EEXIST);   /* RENAME_NOREPLACE */
     CHECK(rename(P("a"), P("a")) == 0 && size_of(P("a")) == 3);
     CHECK(link(P("a"), P("a2")) == 0 && rename(P("a"), P("a2")) == 0 && size_of(P("a")) == 3);    /* same inode: no-op */
     unlink(P("a")); unlink(P("a2")); unlink(P("b"));
@@ -241,12 +241,13 @@ static void test_permissions(void) {
         _exit(fail);
     }
     CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && (st & 0x7f) == 0 && ((st >> 8) & 0xff) == 0);
+    if (((st >> 8) & 0xff) != 0) printf("ext2_test: permission child failed with bits %d\n", (st >> 8) & 0xff);
     {
         struct stat s;
         CHECK(stat(P("newfile_by_user"), &s) == 0 && s.st_uid == 2000 && s.st_gid == 2000);
     }
     /* writes by a non-owner clear the setuid bit */
-    CHECK(make(P("suid"), "abc", 3) == 0 && chmod(P("suid"), 06666) == 0);
+    CHECK(make(P("suid"), "abc", 3) == 0 && chmod(P("suid"), 06777) == 0);
     pid = fork();
     if (pid == 0) {
         if (__sc(SYS_SETUID, 3000, 0, 0, 0, 0)) _exit(90);
@@ -323,7 +324,7 @@ static void test_statfs_and_sync(void) {
     CHECK(fsync(fd) == 0 && fdatasync_(fd) == 0 && syncfs_(fd) == 0);
     sync();
     CHECK(statfs(g_dir, &b) == 0 && a.f_bfree - b.f_bfree >= 64 && a.f_bfree - b.f_bfree <= 70 && a.f_ffree - b.f_ffree == 1);
-    CHECK(fallocate_(fd, 0, 0, 100 * BLK) == 0 || errno == EOPNOTSUPP);
+    CHECK(fallocate_(fd, 0, 0, 100 * BLK) == 0 || fallocate_(fd, 0, 0, 100 * BLK) == -EOPNOTSUPP);
     close(fd);
     CHECK(unlink(P("sync")) == 0);
     CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree && b.f_ffree == a.f_ffree);
@@ -352,6 +353,7 @@ int main(int argc, char **argv) {
 
     if (argc > 1) snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
     mkdir(g_dir, 0755);
+    chmod(g_dir, 0777);                                     /* the permission test creates files as an ordinary user */
     if (statfs(g_dir, &sf) != 0 || sf.f_type != EXT2_MAGIC) {
         printf("ext2_test: %s is not on ext2\n", g_dir);
         return 1;

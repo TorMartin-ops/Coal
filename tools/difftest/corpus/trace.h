@@ -104,10 +104,10 @@ static void init(void) {
 }
 
 static void rmtree_(const char *path);
-/* Scratch directory unique to the program, removed and recreated, set as cwd. */
+/* Scratch directory unique to the program, removed and recreated, set as cwd. An absolute name is used as given. */
 static char scratch_[64];
 static void scratch(const char *name) {
-    snprintf(scratch_, sizeof scratch_, "/tmp/dt_%s", name);
+    snprintf(scratch_, sizeof scratch_, name[0] == '/' ? "%s" : "/tmp/dt_%s", name);
     rmtree_(scratch_);
     sc_(SYS_mkdir, (long)scratch_, 0755, 0, 0, 0, 0);
     sc_(SYS_chdir, (long)scratch_, 0, 0, 0, 0, 0);

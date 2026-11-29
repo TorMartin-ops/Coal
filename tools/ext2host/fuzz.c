@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
             int fb = k_open(k1, 2 | 0100, 0644);   /* O_RDWR|O_CREAT */
             a = fa < 0 ? -errno : 0; b = fb < 0 ? fb : 0;
             if (fa >= 0 && fb >= 0) {
-                long off = rnd(12) == 0 ? (long)rnd(1u << 30) : rnd(4) == 0 ? (long)rnd(1 << 22) : (long)rnd(70000);
+                long off = rnd(40) == 0 ? (long)rnd(1u << 31) + (long)rnd(1u << 31) + (long)rnd(1u << 31) : rnd(12) == 0 ? (long)rnd(1u << 30) : rnd(4) == 0 ? (long)rnd(1 << 22) : (long)rnd(70000);
                 unsigned n = rnd(5) == 0 ? rnd(1 << 17) : rnd(9000);
                 fillbuf(wb, n);
                 long ra = pwrite(fa, wb, n, off); if (ra < 0) ra = -errno; long rbv = k_pwrite(fb, wb, n, off);

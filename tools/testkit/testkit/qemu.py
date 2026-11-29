@@ -67,6 +67,7 @@ class GuestSpec:
     cmdline: list = field(default_factory=list)
     accel: str = "tcg"             # tcg (deterministic) | kvm (fast, not repeatable)
     files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto the private copy of the disk image
+    log_writes: str = ""           # path: QEMU's blklogwrites records every write and flush of the disk there (crash suite)
 
 
 @dataclass
@@ -129,8 +130,12 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     hangs with sleep=off."""
     cmdline = kernel_cmdline(spec, seed)
     machine = ["-machine", "pc"]
-    drive = ["-drive", "file=%s,if=none,%sid=img-direct,format=raw" % (disk, "" if persist else "snapshot=on,"),
-             "-drive", "driver=blkreplay,if=none,image=img-direct,id=img"]
+    if spec.log_writes and persist:
+        drive = ["-drive", "driver=blklogwrites,if=none,id=img-direct,file.driver=file,file.filename=%s,"
+                 "log.driver=file,log.filename=%s,log-sector-size=512" % (disk, spec.log_writes)]
+    else:
+        drive = ["-drive", "file=%s,if=none,%sid=img-direct,format=raw" % (disk, "" if persist else "snapshot=on,")]
+    drive += ["-drive", "driver=blkreplay,if=none,image=img-direct,id=img"]
     if spec.profile == "ide":
         drive += ["-device", "ide-hd,drive=img,bus=ide.0,unit=0"]
     elif spec.profile == "virtio":

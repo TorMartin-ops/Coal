@@ -8,7 +8,10 @@ cut at many seeded points, and check it:
   3. the repaired image mounts and every file that an fsync had made durable reads back with the right contents.
 
 usage: crash.py --image IMG [--seeds N] [--rounds N] [--cuts N] [--mode prefix|reorder|both] [--harness DIR]
-The workload runs in the user-space harness (tools/ext2host); suites.py registers this as a testkit test.
+       crash.py --image IMG --qemu --build DIR [--guest-verify N] ...
+The workload runs in the user-space harness (tools/ext2host), or with --qemu in a Coal guest whose disk is wrapped in
+QEMU's blklogwrites (the log is then QEMU's own); step 3 can also be done by a guest (--guest-verify N cuts per seed).
+suites.py registers both as testkit tests.
 """
 import argparse
 import re
@@ -31,6 +34,28 @@ def run_workload(harness, pristine, work, log, seed, rounds):
     return r.stdout
 
 
+def run_workload_qemu(build, pristine, work_dir, seed, rounds):
+    """Runs the workload in a guest. Returns (events text, path of QEMU's write log, the guest's result)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testkit"))
+    from testkit import qemu
+    log = os.path.join(work_dir, "writes.log")
+    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_crash", str(seed), str(rounds)], budget_s=300, log_writes=log)
+    res = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), pristine, seed, workdir=work_dir, keep=True)
+    if res.verdict != "PASS":
+        raise RuntimeError("guest workload %s (seed %d): %s\n%s" % (res.verdict, seed, res.detail, res.serial[-1500:]))
+    return res.serial, log
+
+
+def verify_guest(build, image, manifest_text, work_dir, seed):
+    """Boots Coal on the repaired image and runs ext2_verify there; returns (status, output)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testkit"))
+    from testkit import qemu
+    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_verify", "/var/manifest", "/crash"], budget_s=120,
+                          files={"/var/manifest": manifest_text.encode()})
+    res = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), image, seed, workdir=work_dir, keep=False)
+    return (0 if res.verdict == "PASS" else 1), res.detail + "\n" + res.serial[-600:]
+
+
 def verify(harness, image, manifest_text, tmp):
     mf = os.path.join(tmp, "manifest")
     with open(mf, "w") as f:
@@ -50,6 +75,9 @@ def check_cut(harness, img, events, g, tmp, tally, label):
 
 
 KEEP = None
+
+
+GUEST = None                  # (build dir, cuts per seed, counter) when a guest also verifies some repaired images
 
 
 def check_cut_(harness, img, events, g, tmp, tally, label):
@@ -74,9 +102,16 @@ def check_cut_(harness, img, events, g, tmp, tally, label):
     if rc:
         problems.append("%s: still damaged after e2fsck -fy: %s" % (label, text[-300:].replace("\n", " | ")))
         return problems
-    rc, err = verify(harness, fixed, replay.manifest_for(events, g), tmp)
+    manifest = replay.manifest_for(events, g)
+    rc, err = verify(harness, fixed, manifest, tmp)
     if rc:
         problems.append("%s: repaired image does not match what was fsynced (round %d durable): %s" % (label, g, err.strip()[-400:]))
+    elif GUEST and GUEST["left"] > 0:
+        GUEST["left"] -= 1
+        rc, err = verify_guest(GUEST["build"], fixed, manifest, os.path.join(tmp, "guest"), 1)
+        tally["guest_verified"] += 1
+        if rc:
+            problems.append("%s: Coal does not read the repaired image back (round %d durable): %s" % (label, g, err.strip()[-400:]))
     os.unlink(fixed)
     return problems
 
@@ -90,18 +125,30 @@ def main():
     ap.add_argument("--rounds", type=int, default=14)
     ap.add_argument("--cuts", type=int, default=24)
     ap.add_argument("--mode", default="both", choices=("prefix", "reorder", "both"))
+    ap.add_argument("--qemu", action="store_true", help="run the workload in a Coal guest and take QEMU's own write log")
+    ap.add_argument("--build", default=None, help="coaltest build directory (kernel.bin, disk.pristine.img) for --qemu")
+    ap.add_argument("--guest-verify", type=int, default=0, help="cuts per seed that a guest verifies after e2fsck -fy")
     ap.add_argument("--keep", default=None, help="directory that receives the image, log and events of every failing cut")
     a = ap.parse_args()
-    global KEEP
+    global KEEP, GUEST
     KEEP = a.keep
-    harness = a.harness or os.environ.get("EXT2HOST_BUILD", "/tmp/eh")
-    tally = {"leak": collections.Counter(), "order": collections.Counter(), "fatal": collections.Counter(), "cuts_with_order": 0}
+    harness = a.harness or os.path.join(a.build or tempfile.gettempdir(), "ext2host")
+    if not a.harness:
+        subprocess.run(["sh", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ext2host", "build.sh"), harness],
+                       check=True)
+    tally = collections.defaultdict(collections.Counter)
+    tally["cuts_with_order"] = tally["guest_verified"] = 0
     problems, ncuts = [], 0
     modes = ("prefix", "reorder") if a.mode == "both" else (a.mode,)
     with tempfile.TemporaryDirectory(prefix="ext2crash-") as tmp:
         for seed in range(a.seed, a.seed + a.seeds):
             work, log = os.path.join(tmp, "work.img"), os.path.join(tmp, "log")
-            events = replay.parse_events(run_workload(harness, a.image, work, log, seed, a.rounds))
+            if a.qemu:
+                text, log = run_workload_qemu(a.build, a.image, tmp, seed, a.rounds)
+            else:
+                text = run_workload(harness, a.image, work, log, seed, a.rounds)
+            events = replay.parse_events(text)
+            GUEST = {"build": a.build, "left": a.guest_verify} if a.guest_verify else None
             if KEEP:
                 os.makedirs(KEEP, exist_ok=True)
                 replay.copy(log, os.path.join(KEEP, "seed%d.log" % seed))
@@ -118,7 +165,7 @@ def main():
                     img = os.path.join(tmp, "cut.img")
                     replay.copy(run, img)
                     replay.apply(img, log, entries, 0, 0, cut.subset)
-                    g = replay.durable_round(marks, cut.upto)
+                    g = replay.durable_round(marks, cut.upto, cut.subset)
                     label = "seed %d %s cut %d%s" % (seed, mode, cut.upto, "+%d" % len(cut.subset) if cut.subset else "")
                     problems += check_cut(harness, img, events, g, tmp, tally, label)
                     ncuts += 1
@@ -127,7 +174,7 @@ def main():
     for kind in ("leak", "order", "fatal"):
         for name, n in tally[kind].most_common():
             print("  %-6s %5d  %s" % (kind, n, name))
-    print("cuts with write-order damage: %d" % tally["cuts_with_order"])
+    print("cuts with write-order damage: %d, repaired images read back by a guest: %d" % (tally["cuts_with_order"], tally["guest_verified"]))
     for p in problems[:20]:
         print("FAIL " + p)
     print("crash: %d cuts, %d problems" % (ncuts, len(problems)))

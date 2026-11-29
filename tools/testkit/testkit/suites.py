@@ -21,7 +21,8 @@ SH = "/bin/sh"
 # guest program name (as in add_user_program) -> why it is not a test of its own
 NOT_TESTS = {"coalbox": "applet multi-call binary", "init": "PID 1", "shell": "installed as /bin/sh", "snake": "game",
              "agentd": "exercised by the gateway suites", "coalbench": "bench suite", "coalbench_null": "bench helper",
-             "ksan_test": "debug kernel only: run by the debug suite", "fuzz_executor": "debug kernel only: the fuzzer's guest"}
+             "ksan_test": "debug kernel only: run by the debug suite", "fuzz_executor": "debug kernel only: the fuzzer's guest",
+             "ext2_crash": "the workload of ext2/crash_qemu", "ext2_verify": "the reader of ext2/crash_qemu"}
 
 
 def oom_rounds(text):
@@ -151,6 +152,18 @@ def debug_tests():
             host("debug", "sanitizer_selftest", [k, "selftest"], 150, tags=t, qemu=True, count=None)]
 
 
+def ext2_tests():
+    img = "{build}/disk.pristine.img"
+    t = ("ext2", "host-io")
+    return [host("ext2", "fuzz_host", ["tools/ext2host/fuzz.py", "--ops", "500"], 120, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
+                 count=re.compile(r"ext2host fuzz: (\d+) checks, 0 failed")),
+            host("ext2", "crash_host", ["tools/ext2crash/crash.py", "--image", img, "--seeds", "3", "--cuts", "24"], 60, tags=t,
+                 deterministic=True, needs=("gcc", "e2fsprogs"), count=re.compile(r"crash: (\d+) cuts, 0 problems")),
+            host("ext2", "crash_qemu", ["tools/ext2crash/crash.py", "--image", img, "--qemu", "--build", "{build}", "--seeds", "2",
+                                        "--cuts", "16", "--guest-verify", "3"], 240, tags=t + ("crash",), qemu=True,
+                 deterministic=True, needs=("e2fsprogs", "gcc"), count=re.compile(r"crash: (\d+) cuts, 0 problems"))]
+
+
 def fuzz_tests():
     k = "tools/sanitizers/kit.py"
     return [host("fuzz", "seeded_5min", [k, "fuzz", "300"], 400, tags=("host-io", "fuzz"), qemu=True, count=None),
@@ -171,6 +184,8 @@ def all_suites():
          Suite("microvm", "the same programs on QEMU's microvm machine with virtio-mmio",
                ("guest", "microvm", "deterministic"), (SRC + "/kernel/drivers/virtio", SRC + "/kernel/drivers/timer"),
                [t for t in virtio_tests() if t.guest.profile == "microvm"]),
+         Suite("ext2", "ext2 driver in a user-space harness (differential fuzz, power-cut replay) and under QEMU's write log",
+               ("ext2", "host-io"), (SRC + "/kernel/fs", "tools/ext2host", "tools/ext2crash", SRC + "/scripts/mkext2.py"), ext2_tests()),
          Suite("gateway", "the agent protocol and agentd against the real kernel (host-driven)", ("host-io", "gateway"),
                ("tools/coal-gateway", SRC + "/userspace/agentd", "docs/agent-vm"), gateway_tests()),
          Suite("smoke", "coal-mcp end to end: build, boot, commands, files, jobs, snapshots, network (host-driven)",
