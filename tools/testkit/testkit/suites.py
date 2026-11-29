@@ -126,6 +126,16 @@ def net_regressions(text):
     return None
 
 
+def net_loss_tests():
+    """The guest's TCP and ARP survive lost SYNs and a lost ARP request: the connection comes up on a retransmission (1 s,
+    then 2 s), the transfer completes, and nothing needs more than the RTO schedule allows. The link drops are counted, so the
+    run proves the losses happened."""
+    return [host("net", "syn_arp_loss", ["tools/bench/netbench.py", "{build}", "--loss", "0", "--runs", "1", "--size-mib", "1",
+                                          "--drop-syn", "2", "--drop-arp", "1", "--max-s", "15"], 60,
+                 tags=("host-io", "network"), qemu=True, count=re.compile(r"^(loss 0\.0% run)", re.M),
+                 expect=r"\(dropped [3-9]\d* frames\)")]
+
+
 def conformance_tests():
     from . import conformance
     net = host("conformance", "net_vs_host", ["tools/harness/conformance/run.py", "--target", "both", "--category", "net",
@@ -181,6 +191,8 @@ def all_suites():
          Suite("dynamic", "dynamically linked musl and glibc programs: interpreter, relocations, TLS, dlopen, fork+exec through the loader",
                ("dynamic", "deterministic"), ("tools/testkit/guest", "tools/testkit/testkit/dynamic_suites.py", SRC + "/kernel", SRC + "/include"),
                dynamic_suites.tests()),
+         Suite("net", "TCP and ARP under injected loss: lost SYNs and a lost ARP request (host-driven, through a frame filter)",
+               ("net", "host-io", "network"), ("tools/bench/netbench.py", SRC + "/kernel/net", SRC + "/include"), net_loss_tests()),
          Suite("python", "CPython 3.12 (pinned python-build-standalone, musl) in a guest: threads, subprocess, json, os, sockets, unittest, pytest",
                ("python", "deterministic"), ("tools/testkit/guest", "tools/testkit/testkit/python_suite.py", SRC + "/kernel", SRC + "/include"),
                python_suite.tests()),
