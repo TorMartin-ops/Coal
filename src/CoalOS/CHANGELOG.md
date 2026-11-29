@@ -21,6 +21,22 @@
 - Test kit: `/tmp` is tmpfs, so the conformance, difftest and fuzz suites stage their files under `/conf`,
   `/dt` and `/fz`. New corpus programs `vfsat`, `locks`, `perm` and `usock2`; the conformance cases
   `files/symlink`, `files/hard_link` and `files/chmod_exec_bit` pass.
+- Threads: `clone` and `clone3` with the pthread flag set, thread groups (`getpid` is the group id,
+  `gettid` the thread id), per-thread signal masks and pending sets with process-wide pending signals,
+  `tkill`/`tgkill`, `exit` versus `exit_group`, `execve` from a thread, `wait4` on groups,
+  `/proc/<pid>/task`, `set_tid_address`, `set_robust_list`/`get_robust_list` with owner-died handling at
+  thread exit, `CLONE_CHILD_CLEARTID` wake-ups, `CLONE_VFORK`, `sched_getaffinity`/`sched_setaffinity` for the
+  single CPU, `rseq` answers `ENOSYS`. Descriptor table, handlers and cwd are shared by reference count.
+- `MAP_GROWSDOWN` mappings grow on fault like the stack, keeping a 1 MiB gap to the mapping below; `RLIMIT_CORE` is stored.
+- `futex` (`WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, private and
+  shared, absolute and relative timeouts).
+- `epoll` (`epoll_create`, `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `epoll_pwait2`), `eventfd`,
+  `timerfd`, `signalfd`, `ppoll`, `pause`, `rt_sigsuspend`, `rt_sigpending`, `rt_sigtimedwait`.
+- `prctl`, `sched_*` parameter calls, `getrusage`, `alarm`, `setitimer`/`getitimer`, `mremap`, `msync`, the
+  `mlock` family, `MADV_DONTNEED` that zeroes private pages, and the clocks `CLOCK_MONOTONIC_RAW`,
+  `CLOCK_BOOTTIME`, the coarse clocks and the process and thread CPU-time clocks.
+- Tests: `threads` suite (static musl and glibc programs: pthreads, raw clone and thread-group semantics,
+  epoll and the small calls).
 - Port to x86_64, replacing the i386 kernel. Boot: Multiboot2 (GRUB) and Xen PVH (`qemu-system-x86_64 -kernel`)
   share one 32 to 64 bit trampoline. Kernel at -2 GiB, 4-level paging with a direct map of physical memory
   (no highmem), NX on data, SMEP/SMAP with `stac`/`clac` in the user copy routines, per-CPU data in GS,

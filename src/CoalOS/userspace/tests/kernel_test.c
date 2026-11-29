@@ -821,6 +821,7 @@ struct krlimit { unsigned long cur, max; };
 
 #define RLIMIT_CPU   0
 #define RLIMIT_CORE  4
+#define RLIMIT_RSS   5
 #define RLIMIT_NPROC 6
 #define RLIMIT_AS    9
 #define MB           (1ul << 20)
@@ -864,9 +865,10 @@ static void test_rlimit(void) {
     unsigned long long pl[2] = { 0, 0 }, nl[2] = { 50, 60 };
 
     CHECK(get_limit(RLIMIT_CPU, &l) == 0 && l.cur == ~0ul && l.max == ~0ul);
-    CHECK(get_limit(RLIMIT_CORE, &l) == 0 && l.cur == ~0ul);        /* not enforced: reported as unlimited */
+    CHECK(get_limit(RLIMIT_CORE, &l) == 0 && l.cur == ~0ul);        /* Coal writes no core files, so any value holds */
     CHECK(get_limit(99, &l) == -EINVAL);
-    CHECK(set_limit(RLIMIT_CORE, 0, 0) == -EINVAL);                 /* not enforced: refused, not faked */
+    CHECK(set_limit(RLIMIT_CORE, 0, 0) == 0 && get_limit(RLIMIT_CORE, &l) == 0 && l.cur == 0);   /* kept and read back */
+    CHECK(set_limit(RLIMIT_RSS, 0, 0) == -EINVAL);                  /* limits that are not enforced are refused, not faked */
 
     /* cur above max is invalid; raising the hard limit is not permitted; values read back */
     pid_t kid = fork();

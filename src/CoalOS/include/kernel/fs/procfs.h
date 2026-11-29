@@ -15,7 +15,8 @@
 #include <kernel/core/types.h>
 
 typedef struct proc_info {
-    uint32_t pid;
+    uint32_t pid, tgid;
+    uint32_t nthreads;
     uint32_t ppid, pgid, sid;
     uint32_t uid[3], gid[3];        /* real, effective, saved */
     char     state;                 /* Linux letter: R running, S sleeping, Z zombie */
@@ -27,6 +28,8 @@ typedef struct proc_info {
 
 /** Fill `out` for `pid`. Returns 0 or -ESRCH. */
 int proc_info_get(uint32_t pid, proc_info_t *out);
+/** Store the thread ids of group `pid` in `tids`; returns how many, or -ESRCH. */
+int proc_info_tasks(uint32_t pid, uint32_t *tids, int max);
 /** Store up to `max` live pids in `pids`; returns how many were stored. */
 int proc_info_list(uint32_t *pids, int max);
 

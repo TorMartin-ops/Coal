@@ -45,4 +45,7 @@ void drv_wake_all(drv_waitq_t *q);
 /** Queue of tasks waiting in poll(2); woken by every drv_wake_all(). */
 extern drv_waitq_t drv_poll_queue;
 
+/** Counts drv_wake_all() calls: a changed value means something may have become ready (epoll edge triggering). */
+extern uint32_t drv_wake_gen;
+
 #endif /* KERNEL_DRIVERS_WAIT_H */

@@ -689,7 +689,7 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
                 m->nfiles = 0;
             }
             msg_free(m);
-            if (rc == -EPIPE && !(flags & MSG_NOSIGNAL)) signal_send(get_current_process(), SIGPIPE);
+            if (rc == -EPIPE && !(flags & MSG_NOSIGNAL)) signal_send_thread(get_current_process(), SIGPIPE);
             if (sent) rc = 0;
             break;
         }

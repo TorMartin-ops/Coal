@@ -59,9 +59,14 @@ stack, so a handler finds it with `user_regs()`.
 
 ## Processes and scheduling
 
-- `pcb_t` (`include/kernel/process/process.h`) holds ids, the address space, 32
-  descriptors, cwd, close-on-exec bits, signal state and the user FS/GS bases.
-  Everything per process lives in the PCB; fork copies it, execve resets it.
+- A process is a thread group (`tgroup_t`: group id, parent, children, process group and session, exit
+  status, resource limits, CPU time, the real-time interval timer, signals aimed at the group). Each thread
+  is a `pcb_t` (`include/kernel/process/process.h`) with its own id, signal mask and pending set, FS/GS
+  bases, `clear_child_tid` and robust list. The address space (`mm->users`), descriptor table (256),
+  signal dispositions and cwd/umask are separate reference-counted objects that `clone` shares or
+  copies; fork copies them, execve replaces the address space and closes `O_CLOEXEC` descriptors.
+  The task list, the group lists and the child links are protected by one spinlock (`tasklist_lock`);
+  a task that sleeps drops it first. Shared objects are counted with atomics and have their own locks.
 - EEVDF scheduler (`scheduler.c`): Linux nice weights, eligibility by lag, earliest virtual
   deadline first, two red-black trees, 3 ms slices (0.75 ms for tasks that sleep a lot). A running
   task keeps the CPU until its slice ends. System calls run with interrupts on, so a task in the
@@ -83,7 +88,28 @@ stack, so a handler finds it with `user_regs()`.
   follow Linux. Signals use the Linux layout (mask bit n-1, 64 signals): default actions in
   `signal.c`, user handlers on an x86_64 `rt_sigframe` (ucontext, siginfo, FXSAVE image, 128-byte
   red zone skipped, `sigaltstack` honoured) built on return from system calls and interrupts
-  (`syscall_signal.c`). `rt_sigaction` requires `SA_RESTORER`, as the kernel has no restorer of its own.
+  (`syscall_signal.c`). A handler without `SA_RESTORER` is accepted but delivery raises `SIGSEGV` (no kernel restorer), as on Linux.
+
+Threads (`process_clone` in `process.c`): `clone` and `clone3` take the `CLONE_*` flags Linux needs for
+pthreads (`VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`, `SYSVSEM`, `SETTLS`, `PARENT_SETTID`, `CHILD_SETTID`,
+`CHILD_CLEARTID`) plus `VFORK` and `PARENT`. A thread's exit clears and wakes `clear_child_tid` and walks
+its robust list (`futex.c`). `exit` ends one thread, `exit_group` or a fatal signal ends the group by
+sending every other thread `SIGKILL`; the group becomes a zombie when its last thread is gone and
+`wait4` reaps it as a unit. `execve` in a thread (`process_de_thread`) kills the others, takes over the
+group id and unshares the descriptor table, handlers and cwd. A signal to the process is claimed
+atomically by the first thread that does not block it; `tkill` and `tgkill` aim at one thread.
+
+Futex (`futex.c`): 64 hash buckets, each with a spinlock. A private futex is keyed by (address space,
+address), a shared one by its physical page. The user word is read through the kernel direct map while the
+bucket lock is held, and a waker marks the waiter and wakes it under the same lock, so a wake cannot fall
+between the check and the sleep. Timeouts use the task's sleep timer.
+
+Events (`fs/vfs/event.c`, `cpu/syscall_event.c`): `eventfd`, `timerfd` and `signalfd` are anonymous vnodes
+installed in the descriptor table; `epoll` keeps a list of (descriptor, open file) items and asks each
+file's `poll` hook for its state. A waiter sleeps on `drv_poll_queue`, which every wake-up of any wait
+queue also wakes, then rescans. Edge triggering compares with the state at the previous scan and treats
+every ready item as new after a wake-up (`drv_wake_gen`). This costs a scan per wake-up and gives no
+per-file back-pointers; `epoll` over thousands of descriptors is not cheap.
 
 ## System calls
 

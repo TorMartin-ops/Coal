@@ -260,7 +260,7 @@ static int lookup_last(struct nameidata *nd, struct dentry **out) {
     return lookup_child_locked(nd->path.dentry, nd->last, strlen(nd->last), out);
 }
 
-static uint32_t current_umask(void) { pcb_t *p = get_current_process(); return p ? p->umask : 0; }
+static uint32_t current_umask(void) { pcb_t *p = get_current_process(); return p ? p->fs->umask : 0; }
 
 /* A path for the child d of dir (d's reference moves in, the mount gets a new one). */
 static struct path path_child(const struct path *dir, struct dentry *d) {
@@ -383,7 +383,7 @@ static bool regular_or_dir(const file_t *f) { return S_ISREG(f->vnode->type) || 
 static uint64_t fsize_limit(void) {
     pcb_t *p = get_current_process();
 
-    return p ? p->rlim[RL_FSIZE].cur : RLIM_INFINITY;
+    return p ? p->tg->rlim[RL_FSIZE].cur : RLIM_INFINITY;
 }
 
 ssize_t vfs_pread(file_t *f, void *buf, size_t len, off_t pos) {
@@ -410,7 +410,7 @@ ssize_t vfs_pwrite(file_t *f, const void *buf, size_t len, off_t pos) {
 
             if (vfs_fstat(f, &st) == 0) pos = st.st_size;
         }
-        if ((uint64_t)pos >= lim) { signal_send(get_current_process(), SIGXFSZ); return -EFBIG; }
+        if ((uint64_t)pos >= lim) { signal_send_thread(get_current_process(), SIGXFSZ); return -EFBIG; }
         if ((uint64_t)pos + len > lim) len = (size_t)(lim - (uint64_t)pos);
         if (v->inode && (uint64_t)pos + len > v->inode->sb->maxbytes) {
             if ((uint64_t)pos >= v->inode->sb->maxbytes) return -EFBIG;
@@ -563,7 +563,7 @@ int vfs_ftruncate(file_t *f, off_t len) {
     if (f->flags & O_PATH) return -EBADF;
     if (len < 0) return -EINVAL;
     if (!S_ISREG(v->type) || (f->flags & O_ACCMODE) == O_RDONLY) return -EINVAL;
-    if ((uint64_t)len > lim) { signal_send(get_current_process(), SIGXFSZ); return -EFBIG; }
+    if ((uint64_t)len > lim) { signal_send_thread(get_current_process(), SIGXFSZ); return -EFBIG; }
     if (v->inode && (uint64_t)len > v->inode->sb->maxbytes) return -EFBIG;
     return v->fs_driver->truncate ? v->fs_driver->truncate(v, len) : -EINVAL;
 }
@@ -577,7 +577,7 @@ int vfs_fallocate(file_t *f, int mode, off_t off, off_t len) {
     if ((f->flags & O_ACCMODE) == O_RDONLY) return -EBADF;
     if (S_ISDIR(v->type)) return -EISDIR;
     if (!S_ISREG(v->type)) return -ENODEV;
-    if ((uint64_t)off + (uint64_t)len > lim && !(mode & FALLOC_FL_KEEP_SIZE)) { signal_send(get_current_process(), SIGXFSZ); return -EFBIG; }
+    if ((uint64_t)off + (uint64_t)len > lim && !(mode & FALLOC_FL_KEEP_SIZE)) { signal_send_thread(get_current_process(), SIGXFSZ); return -EFBIG; }
     return v->fs_driver->fallocate ? v->fs_driver->fallocate(v, mode, off, len) : -EOPNOTSUPP;
 }
 
@@ -707,14 +707,14 @@ int vfs_access_at(const struct path *start, const char *name, int mask, unsigned
 
 int vfs_chdir_path(const struct path *p) {
     pcb_t *me = get_current_process();
-    struct path old = me->cwd;
+    struct path old = me->fs->cwd;
     int rc;
 
     if (!d_is_dir(p->dentry)) return -ENOTDIR;
     rc = inode_permission(p->dentry->inode, MAY_EXEC);
     if (rc < 0) return rc;
-    me->cwd = *p;
-    path_get(&me->cwd);
+    me->fs->cwd = *p;
+    path_get(&me->fs->cwd);
     path_put(&old);
     return 0;
 }

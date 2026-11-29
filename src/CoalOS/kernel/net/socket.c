@@ -337,7 +337,7 @@ static ssize_t send_stream(struct sock *s, const uint8_t *buf, size_t len, int f
         if (n < 0) {
             rc = n;
             if (n == -EPIPE && !(flags & MSG_NOSIGNAL) && get_current_process())
-                process_kill((int)get_current_process()->pid, SIGPIPE);
+                signal_send_thread(get_current_process(), SIGPIPE);
         } else if (n > 0) {
             done += (size_t)n;
         } else if (nonblocking(s, flags)) {

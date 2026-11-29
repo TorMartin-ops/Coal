@@ -50,8 +50,23 @@ def parse(output, exit_code, signal, timed_out):
     return {"verdict": verdict, "exit": exit_code, "signal": signal or None, **counts, "first": first[:200]}
 
 
+_ISOLATE = []
+
+
+def isolation():
+    """Namespaces for host runs when `unshare` works here (it needs privileges, and fails in some restarted sandboxes);
+    otherwise a session of its own, so the verdicts do not silently become "none"."""
+    if not _ISOLATE:
+        base = ["unshare", "-pf", "--mount-proc", "--uts", "--ipc"]
+        ok = subprocess.run(base + ["true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        _ISOLATE.append(base if ok else ["setsid"])
+        if not ok:
+            print("warning: unshare is unavailable; host LTP runs are not isolated", file=sys.stderr)
+    return _ISOLATE[0]
+
+
 def run_host(path, timeout):
-    cmd = ["unshare", "-pf", "--mount-proc", "--uts", "--ipc", "timeout", "-s", "KILL", str(timeout), os.path.abspath(path)]   # the test runs in a scratch directory
+    cmd = isolation() + ["timeout", "-s", "KILL", str(timeout), os.path.abspath(path)]   # the test runs in a scratch directory
     tmp = tempfile.mkdtemp(prefix="ltp-host-")
     try:
         p = subprocess.run(cmd, cwd=tmp, env=dict(os.environ, TMPDIR=tmp), stdin=subprocess.DEVNULL,
@@ -86,6 +101,7 @@ def run(machine, ext, only=None, host=True, timeout=30):
             test = "%s/%s" % (d, n)
             if test in gone:
                 res["tests"][test] = {"coal": {"verdict": "none", "first": "upload failed"}}
+                print("%-34s coal=%-7s host=-" % (test, "none"), file=sys.stderr)      # still a row: a lost test must be counted
                 continue
             entry = {"coal": run_guest(machine, d, n, timeout)}
             if host:

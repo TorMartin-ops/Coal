@@ -70,14 +70,22 @@ class GatewayMachine:
         missing = []
         try:
             for i in range(0, len(rel_paths), 16):
-                chunk = rel_paths[i:i + 16]
-                cmd = "; ".join("mkdir -p %s/%s; wget -q -O %s/%s http://10.0.2.2:%d/%s && chmod 755 %s/%s" % (
-                    guest_dir, os.path.dirname(p) or ".", guest_dir, p, port, p, guest_dir, p) for p in chunk)
-                self.run(cmd, timeout_s=120)
-                for p in chunk:
-                    out = self.run("test -s %s/%s && echo ok" % (guest_dir, p))["stdout"]
-                    if "ok" not in out:
-                        missing.append(p)
+                todo = rel_paths[i:i + 16]
+                for attempt in range(3):        # a failed transfer is retried: the first attempt's wget error is shown
+                    cmd = "; ".join("mkdir -p %s/%s; wget -q -O %s/%s http://10.0.2.2:%d/%s 2>>/tmp/wget.err && chmod 755 %s/%s" % (
+                        guest_dir, os.path.dirname(p) or ".", guest_dir, p, port, p, guest_dir, p) for p in todo)
+                    self.run("rm -f /tmp/wget.err; " + cmd, timeout_s=120)
+                    bad = []
+                    for p in todo:
+                        if "ok" not in self.run("test -s %s/%s && echo ok" % (guest_dir, p))["stdout"]:
+                            bad.append(p)
+                    if bad:
+                        err = self.run("cat /tmp/wget.err 2>&1 | tail -3")["stdout"]
+                        print("upload attempt %d failed for %s: %s" % (attempt + 1, ", ".join(bad), err.strip()), file=sys.stderr)
+                    todo = bad
+                    if not todo:
+                        break
+                missing += todo
         finally:
             srv.shutdown()
         return missing

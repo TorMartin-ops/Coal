@@ -12,16 +12,14 @@
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/lib/string.h>
 
-#define POLL_MAX    128
+#define POLL_MAX    256
 #define FD_SETSIZE  1024
 #define SET_WORDS   (FD_SETSIZE / 32)
 
 /* Scans the descriptors once with IRQs off, so no wake-up can slip in before the task blocks.
  * Returns the number of ready descriptors, or -errno. */
-typedef long (*scan_fn)(void *ctx);
-
 /* timeout_ms: < 0 waits for ever, 0 only scans. A signal ends the wait with -EINTR. */
-static long poll_wait(scan_fn scan, void *ctx, int32_t timeout_ms) {
+long poll_wait(scan_fn scan, void *ctx, int32_t timeout_ms) {
     uint64_t deadline = timeout_ms > 0 ? timer_uptime_ms() + (uint32_t)timeout_ms : 0;
 
     for (;;) {
@@ -54,6 +52,9 @@ static int16_t poll_one(const struct linux_pollfd *p) {
     if (!sf) return POLLNVAL;
     uint32_t r = vfs_poll(sf->vfs_file);
     sys_file_put(sf);
+    if (r & POLLIN) r |= POLLRDNORM;
+    if (r & POLLOUT) r |= POLLWRNORM;
+    if (r & POLLHUP) r |= POLLRDHUP;
     return (int16_t)(r & (p->events | POLLERR | POLLHUP));
 }
 
@@ -68,7 +69,7 @@ static long poll_scan(void *arg) {
     return ready;
 }
 
-long sc_poll(uintptr_t ufds, unsigned long nfds, int32_t timeout_ms) {
+static long do_poll(uintptr_t ufds, unsigned long nfds, int32_t timeout_ms) {
     struct linux_pollfd fds[POLL_MAX];
     struct poll_ctx c = { fds, (uint32_t)nfds };
 
@@ -80,6 +81,26 @@ long sc_poll(uintptr_t ufds, unsigned long nfds, int32_t timeout_ms) {
         if (copy_to_user((char *)ufds + i * sizeof(fds[0]) + __builtin_offsetof(struct linux_pollfd, revents), &fds[i].revents, sizeof(int16_t)) != 0)
             return -EFAULT;
     return ready;
+}
+
+long sc_poll(uintptr_t ufds, unsigned long nfds, int32_t timeout_ms) { return do_poll(ufds, nfds, timeout_ms); }
+
+/* Milliseconds for a seconds + sub-second pair, rounded up; saturates at "no limit". */
+static int32_t to_ms(int64_t sec, int64_t sub, int32_t sub_per_ms);
+
+long sc_ppoll(uintptr_t ufds, unsigned long nfds, uintptr_t uts, uintptr_t usig, size_t sigsize) {
+    struct linux_timespec ts;
+    int32_t timeout = -1;
+
+    if (uts) {
+        if (copy_from_user(&ts, (const void *)uts, sizeof(ts)) != 0) return -EFAULT;
+        if ((timeout = to_ms(ts.tv_sec, ts.tv_nsec, 1000000)) == -2) return -EINVAL;
+    }
+    if (usig) {
+        long rc = signal_mask_swap(usig, sigsize);
+        if (rc) return rc;
+    }
+    return do_poll(ufds, nfds, timeout);
 }
 
 //============================================================================

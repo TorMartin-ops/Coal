@@ -142,7 +142,8 @@ static bool update_curr(tcb_t *t, uint64_t now) {
     if (t == IDLE || (int64_t)(now - t->exec_start) <= 0) return false;   /* `now` may predate a charge made by a wake-up */
     delta = now - t->exec_start;
     t->exec_start = now;
-    rlimit_charge(t->process, delta);
+    t->process->cpu_ns += delta;
+    if (t->process->tg) rlimit_charge(t->process->tg, delta);     /* a thread that is exiting has left its group */
     t->ran_ns = delta > 0xFFFFFFFFu - t->ran_ns ? 0xFFFFFFFFu : t->ran_ns + (uint32_t)delta;
     dv = to_virtual(delta, t);
     t->vruntime += dv;
@@ -272,7 +273,8 @@ static void start_running(tcb_t *next, uint64_t now) {
     if (next == IDLE) return;
     next->protect = true;
     if (queued()) clockevent_request(now + slice_left_ns(next));
-    if (next->process->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(next->process));
+    if (next->process->tg && next->process->tg->cpu_next != RLIMIT_CPU_NEVER)
+        clockevent_request(now + rlimit_cpu_left_ns(next->process->tg));
 }
 
 void schedule(void) {
@@ -455,7 +457,7 @@ void scheduler_timer_event(uint64_t now) {
         if (used_up && queued()) g_need_reschedule = true;
         else if (queued()) clockevent_request(now + slice_left_ns(cur));
         /* The event that fired may have been the slice end: arm the next CPU limit again. */
-        if (cur->process->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(cur->process));
+        if (cur->process->tg->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(cur->process->tg));
     }
     if (g_need_reschedule) schedule();
 }

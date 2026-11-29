@@ -47,20 +47,42 @@ long sc_gettimeofday(uintptr_t tv, uintptr_t tz) {
     return copy_to_user((void *)tv, &t, sizeof(t)) ? -EFAULT : 0;
 }
 
+#define CLOCK_MONOTONIC_RAW     4
+#define CLOCK_REALTIME_COARSE   5
+#define CLOCK_MONOTONIC_COARSE  6
+#define CLOCK_BOOTTIME          7
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID 3
+
+/* One clock source: monotonic time is also the time since boot and has no slewing, so those ids share it. */
+static bool clock_read(uint32_t clk, uint64_t *ns) {
+    pcb_t *p = get_current_process();
+
+    switch (clk) {
+    case CLOCK_REALTIME: case CLOCK_REALTIME_COARSE: *ns = clock_realtime_ns(); return true;
+    case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_MONOTONIC_COARSE: case CLOCK_BOOTTIME:
+        *ns = clock_monotonic_ns();
+        return true;
+    case CLOCK_PROCESS_CPUTIME_ID: *ns = (uint64_t)p->tg->cpu_ms * 1000000ull + p->tg->cpu_ns_rem; return true;
+    case CLOCK_THREAD_CPUTIME_ID: *ns = p->cpu_ns; return true;
+    default: return false;
+    }
+}
+
 long sc_clock_gettime(uint32_t clk, uintptr_t uts) {
     uint64_t ns;
 
-    if (clk == CLOCK_REALTIME) ns = clock_realtime_ns();
-    else if (clk == CLOCK_MONOTONIC) ns = clock_monotonic_ns();
-    else return -EINVAL;
+    if (!clock_read(clk, &ns)) return -EINVAL;
     struct linux_timespec ts = { ns / NSEC_PER_SEC, ns % NSEC_PER_SEC };
     return copy_to_user((void *)uts, &ts, sizeof(ts)) ? -EFAULT : 0;
 }
 
 long sc_clock_getres(uint32_t clk, uintptr_t uts) {
-    struct linux_timespec ts = { 0, 1 };
+    bool coarse = clk == CLOCK_REALTIME_COARSE || clk == CLOCK_MONOTONIC_COARSE;
+    struct linux_timespec ts = { 0, coarse ? 1000000 : 1 };
+    uint64_t ns;
 
-    if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC) return -EINVAL;
+    if (!clock_read(clk, &ns)) return -EINVAL;
     return uts && copy_to_user((void *)uts, &ts, sizeof(ts)) ? -EFAULT : 0;
 }
 
@@ -107,7 +129,7 @@ long sc_clock_nanosleep(uint32_t clk, uint32_t flags, uintptr_t ureq, uintptr_t 
     struct linux_timespec req;
     long rc = read_timespec(ureq, &req);
 
-    if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC) return -EINVAL;
+    if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC && clk != CLOCK_BOOTTIME) return -EINVAL;
     if (rc) return rc;
     if (flags & TIMER_ABSTIME) {
         int64_t now = (int64_t)(clk == CLOCK_REALTIME ? clock_realtime_ns() : clock_monotonic_ns());
@@ -219,10 +241,33 @@ long sc_arch_prctl(int code, uintptr_t addr) {
     }
 }
 
-/* Single-threaded: there is no thread-exit futex to clear, so only the tid is reported. */
 long sc_set_tid_address(uintptr_t ptr) {
-    (void)ptr;
-    return get_current_process()->pid;
+    pcb_t *p = get_current_process();
+
+    p->clear_child_tid = ptr;
+    return p->pid;
+}
+
+#define ROBUST_HEAD_SIZE 24
+
+long sc_set_robust_list(uintptr_t head, size_t len) {
+    if (len != ROBUST_HEAD_SIZE) return -EINVAL;
+    get_current_process()->robust_list = head;
+    return 0;
+}
+
+long sc_get_robust_list(int32_t tid, uintptr_t uhead, uintptr_t ulen) {
+    uintptr_t head = 0;
+    size_t len = ROBUST_HEAD_SIZE;
+    long rc = 0;
+
+    uintptr_t fl = tasklist_lock();
+    pcb_t *t = tid ? process_find((uint32_t)tid) : get_current_process();
+    if (t) head = t->robust_list; else rc = -ESRCH;
+    tasklist_unlock(fl);
+    if (rc) return rc;
+    if (copy_to_user((void *)uhead, &head, sizeof(head)) != 0 || copy_to_user((void *)ulen, &len, sizeof(len)) != 0) return -EFAULT;
+    return 0;
 }
 
 long sc_getrandom(uintptr_t ubuf, size_t len, uint32_t flags) {
@@ -252,9 +297,9 @@ long sc_sysinfo(uintptr_t uinfo) {
     } si = { 0 };
     unsigned nproc = 0;
 
-    uintptr_t fl = local_irq_save();
-    for (pcb_t *p = process_all(); p; p = p->all_next) nproc++;
-    local_irq_restore(fl);
+    uintptr_t fl = tasklist_lock();
+    for (tgroup_t *g = tg_all(); g; g = g->all_next) nproc += !g->zombie;
+    tasklist_unlock(fl);
     si.uptime = clock_monotonic_ns() / NSEC_PER_SEC;
     si.totalram = (buddy_total_pages(ZONE_LOW) + buddy_total_pages(ZONE_HIGH)) * PAGE_SIZE;
     si.freeram = (buddy_free_pages_count(ZONE_LOW) + buddy_free_pages_count(ZONE_HIGH)) * PAGE_SIZE;

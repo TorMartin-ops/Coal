@@ -162,7 +162,7 @@ int vfs_walk(const struct path *start, const char *name, unsigned flags, struct 
     nd->trailing_slash = false;
     nd->last[0] = '\0';
     nd->path = (struct path){ NULL, NULL };
-    if (*name != '/' && !start) start = get_current_process() ? &get_current_process()->cwd : &vfs_root;
+    if (*name != '/' && !start) start = get_current_process() ? &get_current_process()->fs->cwd : &vfs_root;
     if (!*name) {
         if (!(flags & LOOKUP_EMPTY)) return -ENOENT;
         cur = *start;

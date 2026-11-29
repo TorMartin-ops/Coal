@@ -99,7 +99,7 @@ struct files_struct *files_copy(struct files_struct *src) {
 
 unsigned sys_fd_limit(void) {
     pcb_t *p = get_current_process();
-    uint64_t lim = p ? p->rlim[RL_NOFILE].cur : RLIM_INFINITY;
+    uint64_t lim = p ? p->tg->rlim[RL_NOFILE].cur : RLIM_INFINITY;
 
     return lim > FD_CAP ? FD_CAP : (unsigned)lim;
 }

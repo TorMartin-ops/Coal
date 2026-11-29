@@ -10,7 +10,9 @@ report. Pluggable: `run_suite(build_dir, ...)` returns the same dict.
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,13 +30,19 @@ TESTS = [  # name, command, timeout, success marker (stdout) or None for exit st
 ]
 
 
-def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logout=None):
-    g = Guest(build_dir, cmdline=cmdline, memory_mb=memory_mb)
+def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logout=None, extra=(), files=None):
+    """`extra` adds tests (same tuples as TESTS); `files` (guest path -> bytes) are put on a private copy of the disk."""
+    disk = None
+    if files:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "testkit"))
+        from testkit.qemu import with_files
+        disk = with_files(os.path.join(build_dir, "disk.img"), files, os.path.join(tempfile.mkdtemp(prefix="coalsuite-"), "root.img"))
+    g = Guest(build_dir, cmdline=cmdline, memory_mb=memory_mb, disk=disk)
     res = {"build": build_dir, "cmdline": cmdline, "tests": [], "kernel_reports": [], "passed": False}
     try:
         g.boot()
         res["boot_seconds"] = round(g.boot_seconds, 1)
-        for name, cmd, timeout, marker in TESTS:
+        for name, cmd, timeout, marker in list(TESTS) + list(extra):
             if only and name not in only:
                 continue
             t0 = time.monotonic()
@@ -62,6 +70,8 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
             with open(logout, "w") as f:
                 f.write(g.log())
         (g.stop if keep else g.cleanup)()
+        if disk:
+            shutil.rmtree(os.path.dirname(disk), ignore_errors=True)
     return res
 
 

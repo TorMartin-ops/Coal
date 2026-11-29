@@ -638,7 +638,7 @@ static long fd_setattr(int fd, const struct iattr *ia, bool path_ok) {
     sys_file_t *sf;
     long r;
 
-    if (fd == AT_FDCWD && path_ok) return vfs_notify_change(get_current_process()->cwd.dentry, ia);
+    if (fd == AT_FDCWD && path_ok) return vfs_notify_change(get_current_process()->fs->cwd.dentry, ia);
     sf = sys_file_get(fd);
     if (!sf) return -EBADF;
     if (path_ok && (sf->vfs_file->flags & O_PATH) && sf->vfs_file->path.dentry) r = vfs_notify_change(sf->vfs_file->path.dentry, ia);
@@ -815,9 +815,9 @@ long sc_ftruncate(uint32_t fd, int64_t len) {
 
 long sc_umask(uint32_t mask) {
     pcb_t *p = get_current_process();
-    uint32_t old = p->umask;
+    uint32_t old = p->fs->umask;
 
-    p->umask = mask & 0777;
+    p->fs->umask = mask & 0777;
     return old;
 }
 
@@ -931,7 +931,7 @@ long sc_getcwd(uintptr_t buf, size_t size) {
     int len;
 
     if (!k) return -ENOMEM;
-    len = d_path(&get_current_process()->cwd, k, PATH_MAX_SYS);
+    len = d_path(&get_current_process()->fs->cwd, k, PATH_MAX_SYS);
     if (len > 0 && (size_t)len > size) len = -ERANGE;
     if (len > 0 && copy_to_user((void *)buf, k, len) != 0) len = -EFAULT;
     kfree(k);
@@ -978,7 +978,7 @@ static long stat_common(int dirfd, uintptr_t path, uint32_t flags, struct kstat 
     if (rc) return rc;
     if (!name[0]) {
         kfree(name);
-        if (dirfd == AT_FDCWD) return vfs_getattr(&get_current_process()->cwd, st);
+        if (dirfd == AT_FDCWD) return vfs_getattr(&get_current_process()->fs->cwd, st);
         sys_file_t *sf = sys_file_get(dirfd);
 
         if (!sf) return -EBADF;

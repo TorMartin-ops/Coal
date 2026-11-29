@@ -15,6 +15,7 @@
 #define PAGE_FAULT_PRESENT  (1u << 0)  /* protection violation (else not present) */
 #define PAGE_FAULT_WRITE    (1u << 1)
 #define PAGE_FAULT_USER     (1u << 2)
+#define PAGE_FAULT_INSTR    (1u << 4)  /* instruction fetch */
 
 /* Results of mm_fault() */
 #define VM_FAULT_OK    0

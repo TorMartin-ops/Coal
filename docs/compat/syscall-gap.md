@@ -5,57 +5,38 @@ syscalls it used are compared by name with Coal's table (`kernel/cpu/syscall.c`,
 Workloads start through `sh -c`, as an agent runs them, so the shell's own calls count too.
 To regenerate: `tools/harness/syscall_gap.py --collect /tmp/gap-logs --markdown docs/compat/syscall-gap.md`.
 
-Coal implements 106 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
+Coal implements 168 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
 
 ## Workloads
 
 | Workload | Syscalls used | Missing | Coverage |
 | --- | ---: | ---: | ---: |
-| python3-c | 43 | 5 | 88.4% |
-| node-e | 51 | 13 | 74.5% |
-| gcc-hello | 44 | 8 | 81.8% |
-| git-init-commit-log | 74 | 18 | 75.7% |
-| pytest-tiny | 51 | 7 | 86.3% |
-| make-j | 43 | 7 | 83.7% |
+| python3-c | 43 | 2 | 95.3% |
+| node-e | 51 | 4 | 92.2% |
+| gcc-hello | 44 | 2 | 95.5% |
+| git-init-commit-log | 74 | 6 | 91.9% |
+| pytest-tiny | 51 | 2 | 96.1% |
+| make-j | 43 | 1 | 97.7% |
 
 ## Missing syscalls, ranked by workloads needing them
 
 | # | Syscall | Workloads | Calls | Needed by |
 | ---: | --- | ---: | ---: | --- |
-| 1 | `futex` | 6/6 | 156 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 2 | `pread64` | 6/6 | 62 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 3 | `set_robust_list` | 6/6 | 39 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 4 | `rseq` | 6/6 | 37 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 5 | `clone3` | 3/6 | 15 | node-e, git-init-commit-log, make-j |
-| 6 | `epoll_create1` | 3/6 | 5 | node-e, git-init-commit-log, pytest-tiny |
-| 7 | `readlinkat` | 3/6 | 3 | python3-c, git-init-commit-log, pytest-tiny |
-| 8 | `epoll_pwait` | 2/6 | 18 | node-e, git-init-commit-log |
-| 9 | `chmod` | 2/6 | 6 | gcc-hello, git-init-commit-log |
-| 10 | `faccessat2` | 2/6 | 5 | gcc-hello, git-init-commit-log |
-| 11 | `eventfd2` | 2/6 | 4 | node-e, git-init-commit-log |
-| 12 | `sched_getaffinity` | 2/6 | 4 | node-e, git-init-commit-log |
-| 13 | `prctl` | 2/6 | 2 | node-e, git-init-commit-log |
-| 14 | `ftruncate` | 1/6 | 16 | pytest-tiny |
-| 15 | `capget` | 1/6 | 15 | node-e |
-| 16 | `epoll_ctl` | 1/6 | 13 | git-init-commit-log |
-| 17 | `setresgid` | 1/6 | 4 | make-j |
-| 18 | `setresuid` | 1/6 | 4 | make-j |
-| 19 | `dup3` | 1/6 | 3 | git-init-commit-log |
-| 20 | `io_uring_enter` | 1/6 | 3 | node-e |
-| 21 | `io_uring_setup` | 1/6 | 3 | node-e |
-| 22 | `waitid` | 1/6 | 3 | git-init-commit-log |
-| 23 | `getrusage` | 1/6 | 2 | gcc-hello |
-| 24 | `umask` | 1/6 | 2 | gcc-hello |
-| 25 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
-| 26 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
+| 1 | `rseq` | 6/6 | 37 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
+| 2 | `readlinkat` | 3/6 | 3 | python3-c, git-init-commit-log, pytest-tiny |
+| 3 | `faccessat2` | 2/6 | 5 | gcc-hello, git-init-commit-log |
+| 4 | `capget` | 1/6 | 15 | node-e |
+| 5 | `io_uring_enter` | 1/6 | 3 | node-e |
+| 6 | `io_uring_setup` | 1/6 | 3 | node-e |
+| 7 | `waitid` | 1/6 | 3 | git-init-commit-log |
+| 8 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
+| 9 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
 
 ## In the table but incomplete
 
 These return `-ENOSYS` for some arguments, so a workload using them can still fail:
 
-- `clone`: `return -ENOSYS;`
-- `fork`: `* stores are skipped (single-threaded: tgkill ignores the TID); threads and CLONE_VM give -ENOSYS. */`
-- `mmap`: `if (!(flags & MAP_ANONYMOUS) || fd != -1) return -ENOSYS;   /* file mappings are not supported */`
+- `mmap`: `if (file && (flags & MAP_SHARED)) return -ENOSYS;           /* shared file mappings are not supported */`
+- `mremap`: `if (flags & MREMAP_FIXED) return -ENOSYS;`
 - `newfstatat`: `if (dirfd != AT_FDCWD) return -ENOSYS;          /* AT_SYMLINK_NOFOLLOW is moot: no symbolic links */`
 - `openat`: `if (dirfd != AT_FDCWD) return -ENOSYS;          /* directory-relative lookup is not supported */`
-- `vfork`: `* stores are skipped (single-threaded: tgkill ignores the TID); threads and CLONE_VM give -ENOSYS. */`

@@ -23,7 +23,9 @@
 static drv_waitq_t g_released;
 
 /* Killed or exiting: its memory is about to come back. */
-static bool going_away(const pcb_t *p) { return p->exiting || p->oom_victim || (p->pending_signals & SIGBIT(SIGKILL)); }
+static bool going_away(const tgroup_t *g) { return g->group_exit || g->oom_victim || (g->shared_pending & SIGBIT(SIGKILL)); }
+
+static mm_struct_t *group_mm(const tgroup_t *g) { return g->threads ? g->threads->mm : NULL; }
 
 static unsigned g_teardowns;                           /* address spaces being freed; touched with IRQs off */
 
@@ -41,10 +43,14 @@ void oom_teardown_end(void) {
 }
 
 /* Some process other than me is on its way out and still holds its address space. IRQs off. */
-static bool victim_still_holds_memory(const pcb_t *me) {
-    for (const pcb_t *p = process_all(); p; p = p->all_next)
-        if (p != me && p->pid > 1 && p->mm && p->task.state != TASK_ZOMBIE && going_away(p)) return true;
-    return false;
+static bool victim_still_holds_memory(const tgroup_t *me) {
+    uintptr_t flags = tasklist_lock();
+    bool found = false;
+
+    for (const tgroup_t *g = tg_all(); g && !found; g = g->all_next)
+        found = g != me && g->tgid > 1 && !g->zombie && group_mm(g) && going_away(g);
+    tasklist_unlock(flags);
+    return found;
 }
 
 static size_t resident_pages(mm_struct_t *mm) {
@@ -63,34 +69,37 @@ static size_t resident_pages(mm_struct_t *mm) {
 }
 
 bool oom_make_room(void) {
-    pcb_t *me = get_current_process(), *victim = NULL;
+    pcb_t *me = get_current_process();
+    tgroup_t *victim = NULL;
     size_t most = 0;
     bool dying = false;
 
     if (pc_shrink(OOM_CACHE_PAGES)) return true;       /* cached file pages go before any process does */
 
-    if (!me || going_away(me)) return false;           /* nothing to wait for if we are doomed */
-    uintptr_t irq = local_irq_save();                   /* choose, mark and wait as one step: no lost wake-up, no second pick */
-    for (pcb_t *p = process_all(); p; p = p->all_next) {
-        if (p->pid <= 1 || !p->mm || p->task.state == TASK_ZOMBIE) continue;
-        if (going_away(p)) { dying = true; continue; }
-        size_t n = resident_pages(p->mm);
-        if (n >= most) { most = n; victim = p; }
+    if (!me || going_away(me->tg)) return false;       /* nothing to wait for if we are doomed */
+    uintptr_t irq = tasklist_lock();                    /* choose, mark and wait as one step: no lost wake-up, no second pick */
+    for (tgroup_t *g = tg_all(); g; g = g->all_next) {
+        mm_struct_t *mm = group_mm(g);
+        if (g->tgid <= 1 || !mm || g->zombie) continue;
+        if (going_away(g)) { dying = true; continue; }
+        size_t n = resident_pages(mm);
+        if (n >= most) { most = n; victim = g; }
     }
     dying |= g_teardowns != 0;                          /* pages of a dead process are still on their way back */
     if (!dying && victim) {
         victim->oom_victim = true;
-        if (victim == me) signal_force(SIGKILL);        /* ends it when it next returns to user mode */
-        else process_kill((int)victim->pid, SIGKILL);
-        LOG_WARN("out of memory: killing pid %u (%s), %u KiB resident", (unsigned)victim->pid, victim->name,
-                 (unsigned)(most * (PAGE_SIZE / 1024)));
+        if (victim == me->tg) signal_force(SIGKILL);    /* ends it when it next returns to user mode */
+        else signal_send_group_locked(victim, SIGKILL);
+        LOG_WARN("out of memory: killing pid %u (%s), %u KiB resident", (unsigned)victim->tgid,
+                 victim->threads ? victim->threads->name : "?", (unsigned)(most * (PAGE_SIZE / 1024)));
     }
-    if (!dying && (!victim || victim == me)) {            /* nothing left to kill, or we are the biggest user */
-        local_irq_restore(irq);
+    if (!dying && (!victim || victim == me->tg)) {        /* nothing left to kill, or we are the biggest user */
+        tasklist_unlock(irq);
         return false;
     }
+    tasklist_unlock(irq & ~(uintptr_t)0x200);           /* off the lock, interrupts still off */
     uint64_t deadline = timer_uptime_ms() + OOM_WAIT_MS;
-    while ((g_teardowns || victim_still_holds_memory(me)) && timer_uptime_ms() < deadline) {
+    while ((g_teardowns || victim_still_holds_memory(me->tg)) && timer_uptime_ms() < deadline) {
         if (drv_wait_timeout(&g_released, OOM_WAIT_MS) == -EINTR) {   /* a signal is pending: do not spin on it */
             local_irq_restore(irq);
             asm volatile("sti");
