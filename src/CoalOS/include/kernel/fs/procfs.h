@@ -24,6 +24,7 @@ typedef struct proc_info {
     char     cmdline[128];          /* arguments separated by NUL bytes */
     uint32_t cmdline_len;           /* bytes used in cmdline */
     uint32_t rl_hits;               /* resource limits that stopped it or a child (RL_HIT mask) */
+    char     exe[256];              /* absolute path of the executable, empty if unknown */
 } proc_info_t;
 
 /** Fill `out` for `pid`. Returns 0 or -ESRCH. */
@@ -32,6 +33,10 @@ int proc_info_get(uint32_t pid, proc_info_t *out);
 int proc_info_tasks(uint32_t pid, uint32_t *tids, int max);
 /** Store up to `max` live pids in `pids`; returns how many were stored. */
 int proc_info_list(uint32_t *pids, int max);
+
+/** readlink of /proc/self/exe and /proc/<pid>/exe (path is the absolute name asked for). -ENOENT if it is not such a link,
+ *  else the bytes copied into buf (no NUL). */
+long procfs_readlink(const char *path, char *buf, size_t size);
 
 /** Register the driver (mount it at /proc). */
 int procfs_init(void);

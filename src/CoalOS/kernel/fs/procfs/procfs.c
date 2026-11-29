@@ -20,9 +20,10 @@
 
 #define MAX_PIDS 64
 #define SNAPSHOT_MAX 640
+#define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS };
 
 struct node {
     enum kind kind;
@@ -110,6 +111,10 @@ static size_t render(const struct node *n, char *out) {
         return (size_t)pf(out, SNAPSHOT_MAX, "processor\t: 0\nvendor_id\t: Coal\nmodel name\t: Coal virtual CPU\n");
     case K_PIDMAX:
         return (size_t)pf(out, SNAPSHOT_MAX, "32768\n");
+    case K_MAPS: {                                  /* the calling process's own address space (see open_node) */
+        pcb_t *cur = get_current_process();
+        return cur && cur->mm ? mm_render_maps(cur->mm, out, MAPS_MAX) : 0;
+    }
     case K_CMDLINE:
         if (proc_info_get(n->pid, &pi) < 0) return 0;
         memcpy(out, pi.cmdline, pi.cmdline_len);
@@ -145,7 +150,7 @@ static int open_node(enum kind kind, uint32_t pid, int flags, vnode_t *v) {
     n->kind = kind;
     n->pid = pid;
     if (kind >= K_MEMINFO) {
-        n->text = kmalloc(SNAPSHOT_MAX);
+        n->text = kmalloc(kind == K_MAPS ? MAPS_MAX : SNAPSHOT_MAX);
         if (!n->text) { kfree(n); return -ENOMEM; }
         n->len = render(n, n->text);
     }
@@ -213,6 +218,11 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
                 if (cl[leaf] == 6 && !strncmp(c[leaf], "status", 6)) kind = K_STATUS;
                 else if (cl[leaf] == 7 && !strncmp(c[leaf], "cmdline", 7)) kind = K_CMDLINE;
                 else if (cl[leaf] == 4 && !strncmp(c[leaf], "stat", 4)) kind = K_STAT;
+                else if (cl[leaf] == 4 && !strncmp(c[leaf], "maps", 4)) {      /* only the caller's own: another mm may go away under us */
+                    pcb_t *cur = get_current_process();
+                    if (!cur || cur->tg->tgid != pi.tgid) return -EACCES;
+                    kind = K_MAPS;
+                }
                 else return -ENOENT;
             } else if (nc > leaf + 1 || (nc == leaf + 1 && kind == K_TASKDIR && nc != 2)) {
                 return -ENOENT;
@@ -239,7 +249,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
     static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
-    static const char *const pid_names[] = { "status", "cmdline", "stat", "task" };
+    static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
     out->type = DT_DIR;
@@ -259,9 +269,9 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
         out->type = n->kind == K_SYSDIR ? DT_DIR : DT_REG;
         out->ino = 200 + n->kind;
     } else if (n->kind == K_PIDDIR) {
-        if (i - 2 >= 4) return 0;
+        if (i - 2 >= 5) return 0;
         strcpy(out->name, pid_names[i - 2]);
-        out->type = i - 2 == 3 ? DT_DIR : DT_REG;
+        out->type = i - 2 == 4 ? DT_DIR : DT_REG;
         out->ino = 100 + i;
     } else if (i - 2 < 9) {
         strcpy(out->name, root_names[i - 2]);
@@ -303,5 +313,31 @@ static vfs_driver_t procfs_driver = {
     .readdir = procfs_readdir,
     .getattr = procfs_getattr,
 };
+
+long procfs_readlink(const char *path, char *buf, size_t size) {
+    uint32_t pid = 0;
+    const char *p = path;
+    proc_info_t pi;
+
+    if (strncmp(p, "/proc/", 6)) return -ENOENT;
+    p += 6;
+    if (!strncmp(p, "self/", 5)) {
+        pcb_t *cur = get_current_process();
+        if (!cur) return -ENOENT;
+        pid = cur->tg->tgid;
+        p += 5;
+    } else {
+        size_t n = 0;
+        while (p[n] >= '0' && p[n] <= '9') n++;
+        if (!parse_pid(p, n, &pid) || p[n] != '/') return -ENOENT;
+        p += n + 1;
+    }
+    if (strcmp(p, "exe")) return -ENOENT;
+    if (proc_info_get(pid, &pi) < 0 || !pi.exe[0]) return -ENOENT;
+    size_t len = strlen(pi.exe);
+    if (len > size) len = size;
+    memcpy(buf, pi.exe, len);
+    return (long)len;
+}
 
 int procfs_init(void) { return vfs_register_driver(&procfs_driver); }

@@ -6,6 +6,7 @@
 #include "syscall_internal.h"
 #include <kernel/memory/mm.h>
 #include <kernel/memory/paging.h>
+#include <kernel/memory/kmalloc.h>
 
 #define MAP_GROWSDOWN   0x0100
 #define MAP_NORESERVE   0x4000
@@ -30,17 +31,37 @@ long sc_brk(uintptr_t addr) {
     return mm_brk(p->mm, addr);
 }
 
+/* Records the file a mapping came from, for /proc/self/maps. */
+static void name_mapping(mm_struct_t *mm, uintptr_t at, size_t len, int fd, long off) {
+    sys_file_t *sf = sys_file_get((uint32_t)fd);
+    char *path;
+
+    if (!sf) return;
+    path = kmalloc(PATH_MAX_SYS);
+    if (path && sf->vfs_file->path.dentry && d_path(&sf->vfs_file->path, path, PATH_MAX_SYS) > 0)
+        mm_name_range(mm, at, at + len, mm_intern_name(path), (uint64_t)off);
+    kfree(path);
+    sys_file_put(sf);
+}
+
 /* Anonymous memory, or for a private file mapping a copy of the file range taken now. */
 long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, long off) {
     bool file = !(flags & MAP_ANONYMOUS);
     uint32_t rights = vm_rights(prot);
     uint32_t vm = VM_ANONYMOUS | VM_USER | (file ? (VM_READ | VM_WRITE) : rights);
 
-    if (file && (flags & MAP_SHARED)) return -ENOSYS;           /* shared file mappings are not supported */
     if (!len) return -EINVAL;
     if (file && (off < 0 || (off & (PAGE_SIZE - 1)))) return -EINVAL;
     len = PAGE_ALIGN_UP(len);
-    if (flags & MAP_SHARED) vm |= VM_SHARED;
+    if (flags & MAP_SHARED) vm |= VM_SHARED | (file ? VM_SHFILE : 0);
+    if (file && (flags & MAP_SHARED) && (prot & PROT_WRITE)) {      /* writing needs a descriptor that may write */
+        sys_file_t *sf = sys_file_get(fd);
+        int acc = sf ? (int)(sf->vfs_file->flags & O_ACCMODE) : -1;
+
+        if (sf) sys_file_put(sf);
+        if (!sf) return -EBADF;
+        if (acc != O_RDWR) return -EACCES;
+    }
     if (flags & MAP_GROWSDOWN) vm |= VM_GROWS_DOWN;
 
     if (!rlimit_vm_allowed(get_current_process(), len)) return -ENOMEM;
@@ -55,6 +76,8 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
     if (at < 0 || !file) return at;
 
     long n = sc_pread64((uint32_t)fd, (uintptr_t)at, len, off);
+    if (n >= 0) name_mapping(mm, (uintptr_t)at, len, fd, off);
+    if (n >= 0 && (vm & VM_SHFILE)) mm_clean_range(mm, (uintptr_t)at, (uintptr_t)at + len);      /* the fill is not a write by the program */
     long rc = n < 0 ? n : (rights == (VM_READ | VM_WRITE) ? 0 : mm_protect(mm, (uintptr_t)at, len, rights));
     if (rc < 0) { remove_vma_range(mm, (uintptr_t)at, len); return rc == -ESPIPE ? -ENODEV : rc; }
     return at;
@@ -62,6 +85,7 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
 
 long sc_munmap(uintptr_t addr, size_t len) {
     if (!user_range(addr, PAGE_ALIGN_UP(len))) return -EINVAL;
+    mm_file_sync(get_current_process()->mm, addr, addr + PAGE_ALIGN_UP(len));         /* shared file mappings keep what was written */
     return remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
 }
 
@@ -95,9 +119,34 @@ long sc_mlockall(int flags) { return flags & ~7 || !(flags & 3) ? -EINVAL : 0; }
 long sc_munlockall(void) { return 0; }
 
 long sc_msync(uintptr_t addr, size_t len, int flags) {
-    (void)len;
     if ((addr & (PAGE_SIZE - 1)) || (flags & ~7) || ((flags & 1) && (flags & 4))) return -EINVAL;
-    return 0;                                       /* nothing is file-backed and shared, so nothing to write back */
+    if (!len) return 0;
+    if (addr + len < addr || addr + len > USER_SPACE_MAX) return -ENOMEM;
+    for (uintptr_t a = addr; a < addr + len; a += PAGE_SIZE)
+        if (!mm_vma_flags(get_current_process()->mm, a)) return -ENOMEM;
+    return mm_file_sync(get_current_process()->mm, addr, addr + PAGE_ALIGN_UP(len));
+}
+
+/* mincore(2): one byte per page, bit 0 set when the page is in memory. Unmapped pages are ENOMEM. */
+long sc_mincore(uintptr_t addr, size_t len, uintptr_t vec) {
+    mm_struct_t *mm = get_current_process()->mm;
+    size_t pages = (len + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint8_t *k;
+    long rc = 0;
+
+    if (addr & (PAGE_SIZE - 1)) return -EINVAL;
+    if (addr + len < addr || addr + pages * PAGE_SIZE > USER_SPACE_MAX) return -ENOMEM;
+    if (!pages) return 0;
+    k = kmalloc(pages);
+    if (!k) return -ENOMEM;
+    for (size_t i = 0; i < pages && !rc; i++) {
+        int r = mm_page_state(mm, addr + i * PAGE_SIZE);
+        if (r < 0) rc = -ENOMEM;
+        else k[i] = (uint8_t)r;
+    }
+    if (!rc && copy_to_user((void *)vec, k, pages) != 0) rc = -EFAULT;
+    kfree(k);
+    return rc;
 }
 
 #define MREMAP_MAYMOVE  1

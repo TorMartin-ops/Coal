@@ -95,7 +95,11 @@ class GuestResult:
 def with_files(disk, files, out):
     """A private copy of the disk image with `files` (guest path -> bytes) added; the original is never touched."""
     subprocess.run(["cp", "--sparse=always", disk, out], check=True)
-    dirs = sorted({os.path.dirname(p) for p in files if os.path.dirname(p) not in ("", "/")})
+    dirs = set()
+    for p in files:                                 # every ancestor, shallowest first: mmd does not create parents
+        parts = os.path.dirname(p).strip("/").split("/")
+        dirs.update("/" + "/".join(parts[:i + 1]) for i in range(len(parts)) if parts[0])
+    dirs = sorted(dirs, key=lambda d: (d.count("/"), d))
     for d in dirs:
         subprocess.run(["mmd", "-i", out, "::" + d], stderr=subprocess.DEVNULL)      # exists already: fine
     for path, data in files.items():

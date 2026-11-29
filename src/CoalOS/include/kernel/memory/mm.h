@@ -28,6 +28,7 @@
 #define VM_USER         0x00000080
 #define VM_HEAP         0x00000100
 #define VM_STACK        0x00000200
+#define VM_SHFILE       0x00000400  /* MAP_SHARED mapping of a file: dirty pages are written back (mm_file.c) */
 
 #define MM_STACK_MAX    (8ul * 1024 * 1024)     /* a VM_GROWS_DOWN VMA may grow to this size */
 #define MM_BRK_MAX      (256ul * 1024 * 1024)
@@ -41,6 +42,8 @@ typedef struct vma_struct {
     uint64_t page_prot;         /* PTE flags, derived from vm_flags */
     struct rb_node rb_node;
     struct mm_struct *vm_mm;
+    const char *name;           /* the mapped file's path or [vdso], interned (never freed); NULL for anonymous memory */
+    uint64_t pgoff;             /* byte offset in the file of vm_start */
 } vma_struct_t;
 
 typedef struct mm_struct {
@@ -53,6 +56,7 @@ typedef struct mm_struct {
     uintptr_t start_data, end_data;
     uintptr_t start_brk, end_brk;   /* program break (see mm_brk()) */
     uintptr_t start_stack;
+    uintptr_t mmap_base;        /* where the search for free address space starts (randomised by exec) */
 } mm_struct_t;
 
 /** New empty address space around an existing page directory. */
@@ -82,6 +86,24 @@ uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr);
 /** Free all VMAs, user pages and user page tables and the mm itself. The page
  *  directory frame is not freed; its owner releases it with put_frame(). */
 void destroy_mm(mm_struct_t *mm);
+
+/** A string that lives for ever and is shared by all VMAs naming the same file; NULL when the table is full. */
+const char *mm_intern_name(const char *path);
+
+/** Names the VMAs of [start, end) (the file a mapping comes from, for /proc/self/maps). */
+void mm_name_range(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char *name, uint64_t pgoff);
+
+/** 1 if the page at addr is mapped and present, 0 if mapped but not yet touched, -1 if no VMA covers it. */
+int mm_page_state(mm_struct_t *mm, uintptr_t addr);
+
+/** Shared file mappings (mm_file.c): write the dirty pages of [start, end) back to the files; forget the dirty marks of a
+ *  freshly filled range; does the mm have any such mapping. */
+int mm_file_sync(mm_struct_t *mm, uintptr_t start, uintptr_t end);
+void mm_clean_range(mm_struct_t *mm, uintptr_t start, uintptr_t end);
+bool mm_has_shared_file(mm_struct_t *mm);
+
+/** The Linux /proc/<pid>/maps text of mm, at most cap bytes. @return the length. */
+size_t mm_render_maps(mm_struct_t *mm, char *out, size_t cap);
 
 /** Add a VMA. start and end must be page aligned with start < end and lie in
  *  [USER_SPACE_MIN, USER_SPACE_MAX). NULL on overlap, bad range or OOM. */

@@ -9,6 +9,9 @@
 #include <kernel/process/oom.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
+#include <kernel/cpu/vdso_abi.h>
+#include <libc/stdarg.h>
+#include <kernel/drivers/display/terminal.h>
 
 #define FAULT_AROUND 4                  /* pages mapped by one demand-zero fault, at most */
 
@@ -80,6 +83,7 @@ mm_struct_t *create_mm(void *pgd_phys) {
     mm->users = 1;
     rb_tree_init(&mm->vma_tree);
     spinlock_init(&mm->lock);
+    mm->mmap_base = MM_MMAP_BASE;
     return mm;
 }
 
@@ -160,10 +164,15 @@ mm_struct_t *dup_mm(mm_struct_t *parent) {
     child->start_data = parent->start_data;   child->end_data = parent->end_data;
     child->start_brk = parent->start_brk;     child->end_brk = parent->end_brk;
     child->start_stack = parent->start_stack;
+    child->mmap_base = parent->mmap_base;
 
     for (struct rb_node *n = rb_tree_first(&parent->vma_tree); n; n = rb_node_next(n)) {
         vma_struct_t *pv = rb_entry(n, vma_struct_t, rb_node);
         vma_struct_t *cv = insert_locked(child, pv->vm_start, pv->vm_end, pv->vm_flags);
+        if (cv) {
+            cv->name = pv->name;
+            cv->pgoff = pv->pgoff;
+        }
         if (!cv) {
             spinlock_release_irqrestore(&parent->lock, flags);
             destroy_mm(child);
@@ -173,6 +182,74 @@ mm_struct_t *dup_mm(mm_struct_t *parent) {
     }
     spinlock_release_irqrestore(&parent->lock, flags);
     return child;
+}
+
+/* --- Names (for /proc/self/maps) ---------------------------------------------------------------------------------- */
+
+#define NAME_SLOTS 128
+static char *g_names[NAME_SLOTS];
+static spinlock_t g_names_lock;
+
+const char *mm_intern_name(const char *path) {
+    size_t len = strlen(path);
+    char *copy = len < 256 ? kmalloc(len + 1) : NULL;
+    const char *found = NULL;
+
+    if (!copy)
+        return NULL;
+    memcpy(copy, path, len + 1);
+    uintptr_t flags = spinlock_acquire_irqsave(&g_names_lock);
+    for (int i = 0; i < NAME_SLOTS && !found; i++) {
+        if (!g_names[i]) {
+            g_names[i] = copy;
+            copy = NULL;
+            found = g_names[i];
+        } else if (!strcmp(g_names[i], path)) {
+            found = g_names[i];
+        }
+    }
+    spinlock_release_irqrestore(&g_names_lock, flags);
+    kfree(copy);
+    return found;
+}
+
+void mm_name_range(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char *name, uint64_t pgoff) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    for (uintptr_t a = start; a < end;) {
+        vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, a);
+        if (!v)
+            break;
+        v->name = name;
+        v->pgoff = pgoff + (a - start);
+        a = v->vm_end;
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+}
+
+static int pf(char *buf, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static int pf(char *buf, size_t size, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = _vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+size_t mm_render_maps(mm_struct_t *mm, char *out, size_t cap) {
+    size_t len = 0;
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+
+    for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n && len + 130 < cap; n = rb_node_next(n)) {
+        vma_struct_t *v = rb_entry(n, vma_struct_t, rb_node);
+        const char *name = v->name ? v->name : (v->vm_flags & VM_GROWS_DOWN) && v->vm_end == VVAR_BASE ? "[stack]" :
+                           (v->vm_flags & VM_HEAP) ? "[heap]" : "";
+        len += (size_t)pf(out + len, cap - len, "%08lx-%08lx %c%c%c%c %08lx 00:00 0 %s%s\n", (unsigned long)v->vm_start,
+                                (unsigned long)v->vm_end, (v->vm_flags & VM_READ) ? 'r' : '-', (v->vm_flags & VM_WRITE) ? 'w' : '-',
+                                (v->vm_flags & VM_EXEC) ? 'x' : '-', (v->vm_flags & VM_SHARED) ? 's' : 'p', (unsigned long)v->pgoff,
+                                name[0] ? "                   " : "", name);
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return len;
 }
 
 /* --- munmap / brk / mmap ------------------------------------------------------ */
@@ -191,12 +268,14 @@ static int remove_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, vma_st
         } else if (v->vm_start < start && v->vm_end > end) {
             **spare = *v;
             (*spare)->vm_start = end;
+            (*spare)->pgoff += end - v->vm_start;
             v->vm_end = start;
             vma_link(mm, *spare);
             *spare = NULL;
         } else if (v->vm_start < start) {
             v->vm_end = start;
         } else {
+            v->pgoff += end - v->vm_start;
             v->vm_start = end;
         }
     }
@@ -244,6 +323,7 @@ intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t 
 static void vma_split(mm_struct_t *mm, vma_struct_t *v, uintptr_t addr, vma_struct_t *upper) {
     *upper = *v;
     upper->vm_start = addr;
+    upper->pgoff += addr - v->vm_start;
     v->vm_end = addr;
     vma_link(mm, upper);
 }
@@ -356,7 +436,7 @@ intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_f
         addr = hint;
     } else {
         /* First fit between the existing VMAs of the mmap window. */
-        uintptr_t cursor = MM_MMAP_BASE;
+        uintptr_t cursor = mm->mmap_base;
         for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n; n = rb_node_next(n)) {
             vma_struct_t *v = rb_entry(n, vma_struct_t, rb_node);
             if (v->vm_end <= cursor)
@@ -577,6 +657,16 @@ uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr) {
     return pte && (*pte & PAGE_PRESENT) ? (*pte & PAGING_ADDR_MASK) | (addr & PAGING_OFFSET_MASK) : 0;
 }
 
+int mm_page_state(mm_struct_t *mm, uintptr_t addr) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
+    pte_t *pte = v ? paging_pte(mm->pgd_phys, addr, false) : NULL;
+    int r = !v ? -1 : (pte && (*pte & PAGE_PRESENT)) ? 1 : 0;
+
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return r;
+}
+
 uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr) {
     uintptr_t f = spinlock_acquire_irqsave(&mm->lock);
     vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
@@ -638,7 +728,7 @@ intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, 
         } else if (!may_move) {
             rc = -ENOMEM;
         } else {
-            uintptr_t cursor = MM_MMAP_BASE;                    /* first fit for the new range */
+            uintptr_t cursor = mm->mmap_base;                    /* first fit for the new range */
             for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n; n = rb_node_next(n)) {
                 vma_struct_t *w = rb_entry(n, vma_struct_t, rb_node);
                 if (w->vm_end <= cursor)

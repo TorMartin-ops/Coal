@@ -9,6 +9,7 @@
 
 #include "syscall_internal.h"
 #include <kernel/memory/kmalloc.h>
+#include <kernel/fs/procfs.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/process/rlimit.h>
 #include <kernel/lib/string.h>
@@ -548,6 +549,8 @@ long sc_readlinkat(int dirfd, uintptr_t path, uintptr_t ubuf, long size) {
         rc = dirfd == AT_FDCWD ? -ENOENT : sf ? (sf->vfs_file->path.dentry ? 0 : -EINVAL) : -EBADF;
         if (!rc) rc = vfs_readlink_at(&sf->vfs_file->path, "", kbuf, size);
         if (sf) sys_file_put(sf);
+    } else if ((rc = (int)procfs_readlink(name, kbuf, size)) != -ENOENT) {
+        /* /proc/<pid>/exe: procfs has no symlinks of its own, the name is answered here */
     } else {
         rc = base_get(dirfd, name, &b);
         if (!rc) { rc = vfs_readlink_at(b.start, name, kbuf, size); base_put(&b); }

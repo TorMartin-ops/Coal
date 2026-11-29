@@ -145,6 +145,7 @@
 #define SYS_SCHED_GETAFFINITY  204
 #define SYS_MREMAP             25
 #define SYS_MSYNC              26
+#define SYS_MINCORE            27
 #define SYS_PAUSE            34
 #define SYS_RT_SIGPENDING    127
 #define SYS_RT_SIGTIMEDWAIT  128
