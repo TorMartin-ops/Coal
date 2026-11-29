@@ -5,7 +5,8 @@
 /**
  * Initialise the VFS, register the FAT, devfs and procfs drivers, mount the
  * root disk on / and devfs and procfs on /dev and /proc. The root disk is
- * "hda" unless the command line says root=/dev/<name> (e.g. root=/dev/vda).
+ * the virtio disk "vda" if there is one, else "hda", unless the command line says root=/dev/<name>; rootfstype=ext2|fat
+ * picks the driver, else the superblock decides.
  * Returns 0 or a negative errno (only a failed root mount is fatal).
  */
 int fs_init(void);
@@ -19,5 +20,9 @@ void fs_start_flusher(void);
  * disk is always attached. Returns 0 or -ENODEV when there is no such drive.
  */
 int fs_attach_disk(const char *name);
+
+/** The attached disk of that name, or NULL. */
+struct disk;
+struct disk *fs_disk(const char *name);
 
 #endif

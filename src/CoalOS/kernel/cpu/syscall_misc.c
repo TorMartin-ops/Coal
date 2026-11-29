@@ -274,12 +274,12 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     switch (cmd) {
     case LINUX_REBOOT_CMD_POWER_OFF:
     case LINUX_REBOOT_CMD_HALT:
-        vfs_sync();
+        vfs_shutdown();
         outw(0x604, 0x2000);            /* QEMU ACPI PM1a */
         outw(0xB004, 0x2000);           /* Bochs / old QEMU */
         for (;;) __asm__ volatile("cli; hlt");
     case LINUX_REBOOT_CMD_RESTART:
-        vfs_sync();
+        vfs_shutdown();
         outb(0x64, 0xFE);               /* pulse the CPU reset line through the keyboard controller */
         for (;;) __asm__ volatile("cli; hlt");
     default:

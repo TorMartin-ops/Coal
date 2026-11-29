@@ -12,13 +12,13 @@
 #include <kernel/fs/vfs/fs_init.h>
 #include <kernel/fs/vfs/vfs.h>
 #include <kernel/fs/fat/fat.h>
+#include <kernel/fs/ext2.h>
 #include <kernel/fs/devfs.h>
 #include <kernel/fs/procfs.h>
 #include <kernel/fs/tmpfs.h>
 #include <kernel/drivers/storage/disk.h>
 #include <kernel/drivers/storage/buffer_cache.h>
 
-#define DEFAULT_ROOT "hda"
 #define MAX_DISKS    6
 #define NAME_LEN     8
 
@@ -43,6 +43,12 @@ int fs_attach_disk(const char *name) {
     return attach(name) ? 0 : -ENODEV;
 }
 
+disk_t *fs_disk(const char *name) {
+    for (int i = 0; i < MAX_DISKS; i++)
+        if (g_disks[i].disk.initialized && strcmp(g_disks[i].name, name) == 0) return &g_disks[i].disk;
+    return NULL;
+}
+
 /* Writes cached changes to the disk every few seconds, so a crash loses only a short window. */
 #define FLUSH_INTERVAL_MS 5000
 
@@ -60,15 +66,23 @@ void fs_start_flusher(void) {
 int fs_init(void) {
     vfs_init();
     int rc = fat_register_driver();
+    if (rc == 0) rc = ext2_init();
     if (rc == 0) rc = devfs_init();
     if (rc == 0) rc = procfs_init();
     if (rc == 0) rc = tmpfs_init();
     if (rc < 0) { LOG_ERROR("driver registration failed: %d", rc); return rc; }
 
-    char root[NAME_LEN + 5] = DEFAULT_ROOT;                 /* root=/dev/vda or root=vda */
-    if (cmdline_get("root", 0, root, sizeof(root)) && strncmp(root, "/dev/", 5) == 0) memmove(root, root + 5, strlen(root) - 4);
+    char root[NAME_LEN + 5];                                /* root=/dev/vda or root=vda; else the virtio disk, else the first ATA disk */
+    if (!cmdline_get("root", 0, root, sizeof(root))) strcpy(root, attach("vda") ? "vda" : "hda");
+    else if (strncmp(root, "/dev/", 5) == 0) memmove(root, root + 5, strlen(root) - 4);
     if (!attach(root)) rc = -ENODEV;
-    if (rc == 0) rc = vfs_mount("/", "fat", root, NULL);
+    if (rc == 0) {
+        char type[8];                                       /* rootfstype=ext2|fat, else whatever the disk holds */
+
+        if (!cmdline_get("rootfstype", 0, type, sizeof(type))) strcpy(type, ext2_probe(fs_disk(root)) ? "ext2" : "fat");
+        if (strcmp(type, "vfat") == 0) strcpy(type, "fat");
+        rc = vfs_mount("/", type, root, cmdline_has("ro") ? "ro" : NULL);
+    }
     if (rc < 0) { LOG_ERROR("cannot mount root from %s: %d", root, rc); return rc; }
 
     if (vfs_mount("/dev", "devfs", NULL, NULL) < 0) LOG_WARN("/dev not mounted");

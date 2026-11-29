@@ -341,6 +341,7 @@ struct vfs_driver {
     int   (*fallocate)(vnode_t *v, int mode, off_t off, off_t len);
     int   (*fsync)(vnode_t *v);
     int   (*sync)(void *fs);                        /* flush the whole file system */
+    void  (*shutdown)(void *fs);                    /* power-off: flush, leave the volume marked clean, accept no more changes */
     int   (*ioctl)(vnode_t *v, uint32_t cmd, void *arg);
     int   (*utime)(vnode_t *v, uint32_t atime, uint32_t mtime);
     /** Store the permission bits the file system can represent. */

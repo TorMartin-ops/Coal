@@ -194,9 +194,11 @@ void vfs_sync(void) {
 
 void vfs_shutdown(void) {
     vfs_sync();
-    for (int i = MAX_MOUNTS - 1; i >= 0; i--)
-        if (mounts[i].used && !mounts[i].dying && mounts[i].parent) vfs_umount(mounts[i].path);
-    vfs_sync();
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        struct mount *m = &mounts[i];
+
+        if (m->used && !m->dying && m->sb->drv->shutdown && m->sb->ctx) m->sb->drv->shutdown(m->sb->ctx);
+    }
 }
 
 /* ---- open files ---------------------------------------------------------------- */
@@ -904,9 +906,9 @@ int vfs_rename_at(const struct path *ostart, const char *oname, const struct pat
     rc = may_create(odi);
     if (rc == 0) rc = may_create(ndi);
     if (rc < 0) goto put_new;
+    if (S_ISDIR(oi->mode) && is_ancestor(od, nn.path.dentry)) { rc = -EINVAL; goto put_new; }
+    if (nd_ && is_ancestor(nd_, on.path.dentry)) { rc = -ENOTEMPTY; goto put_new; }     /* the target holds the source */
     if (S_ISDIR(oi->mode)) {
-        if (is_ancestor(od, nn.path.dentry)) { rc = -EINVAL; goto put_new; }
-        if (nd_ && is_ancestor(nd_, on.path.dentry)) { rc = -ENOTEMPTY; goto put_new; }
         if (!same_dir || exchange) { rc = inode_permission(oi, MAY_WRITE); if (rc < 0) goto put_new; }
     }
     if (exchange && S_ISDIR(nd_->inode->mode) && !same_dir) { rc = inode_permission(nd_->inode, MAY_WRITE); if (rc < 0) goto put_new; }
