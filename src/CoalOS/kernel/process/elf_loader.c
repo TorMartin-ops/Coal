@@ -116,7 +116,10 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, elf_info_t *info) {
             uintptr_t file_end = vaddr + p->p_filesz;
             uintptr_t hi = pg + PAGE_SIZE < file_end ? pg + PAGE_SIZE : file_end;
             size_t n = hi > lo ? hi - lo : 0;
-            int r = load_page(mm->pgd_phys, pg, pg < mapped_end, flags,
+            int r;
+
+            if (!n && pg >= mapped_end) continue;       /* no file bytes: the anonymous VMA below faults in zero pages */
+            r = load_page(mm->pgd_phys, pg, pg < mapped_end, flags,
                               base + p->p_offset + (lo - vaddr), n, lo - pg);
             if (r) return r;
         }

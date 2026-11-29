@@ -8,6 +8,7 @@
 #include <kernel/process/elf_loader.h>
 #include <kernel/process/fpu.h>
 #include <kernel/process/vdso.h>
+#include <kernel/process/rlimit.h>
 #include <kernel/process/futex.h>
 #include <kernel/cpu/vdso_abi.h>
 #include <kernel/fs/vfs/fs_errno.h>
@@ -239,6 +240,11 @@ static int build_image(const char *path, const char *const *argv, const char *co
     }
     ret = build_stack(mm, path, argv, envp, &ei, &img->sp);
     if (!ret) ret = vdso_map(mm);
+    if (!ret) {                                         /* the new image counts against RLIMIT_AS like any mapping */
+        uint64_t limit = get_current_process()->tg->rlim[RL_AS].cur;
+
+        if (limit != RLIM_INFINITY && mm_total_vm(mm) > limit) ret = -ENOMEM;
+    }
     if (ret) goto fail;
     img->mm = mm;
     img->entry = ei.entry;
