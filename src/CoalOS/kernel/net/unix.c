@@ -1060,7 +1060,7 @@ static bool gc_pass(void) {
     struct umsg *garbage = NULL;
     unsigned with_files = 0;
 
-    spinlock_acquire(&unix_lock);               /* interrupts stay on: the scan can be long, and no handler takes this lock */
+    uintptr_t fl = lock();                      /* interrupts off: a tick must not switch to a task that takes this lock */
     for (struct usock *u = all_socks; u; u = u->list_next) { u->gc_in = 0; u->gc_sf = NULL; u->gc_live = u->gc_acc = false; }
     for (struct usock *u = all_socks; u; u = u->list_next) {
         for (unsigned i = 0; i < u->acc_n; i++) u->accq[i]->gc_acc = true;
@@ -1091,7 +1091,7 @@ static bool gc_pass(void) {
         for (unsigned i = 0; i < u->acc_n; i++) gc_drain(u->accq[i], &garbage);
     }
     __atomic_store_n(&queued_fd_msgs, with_files, __ATOMIC_RELAXED);
-    spinlock_release(&unix_lock);
+    unlock(fl);
     if (garbage) { free_list(garbage); return true; }
     return false;
 }
