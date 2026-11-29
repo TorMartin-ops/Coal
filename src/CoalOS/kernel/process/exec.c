@@ -142,7 +142,7 @@ static int build_stack(mm_struct_t *mm, const char *path, const char *const *arg
 
     vecsz = (1 + argc + 1 + envc + 1 + 2 * NAUX) * sizeof(uintptr_t);
     size = PAGE_ALIGN_UP(strsz + vecsz + 32);
-    base = USER_STACK_TOP - size - (aslr_pages(STACK_RANDOM_BITS) << 12);
+    base = mm->start_stack - size;
     buf = kmalloc(size);
     vec = kmalloc(vecsz);
     if (!buf || !vec) { ret = -ENOMEM; goto out; }
@@ -297,8 +297,8 @@ static int build_image(const char *path, const char *const *argv, const char *co
     if (ret) goto fail;
 
     mm->start_brk = mm->end_brk = ei.brk + (aslr_pages(BRK_RANDOM_BITS) << 12);
-    mm->start_stack = USER_STACK_TOP;
-    if (!insert_vma(mm, USER_STACK_BOTTOM, USER_STACK_TOP,
+    mm->start_stack = USER_STACK_TOP - (aslr_pages(STACK_RANDOM_BITS) << 12);      /* the pages above it stay unmapped */
+    if (!insert_vma(mm, mm->start_stack - MM_STACK_MAX, mm->start_stack,
                     VM_READ | VM_WRITE | VM_USER | VM_GROWS_DOWN | VM_ANONYMOUS)) {
         ret = -ENOMEM;
         goto fail;

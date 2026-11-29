@@ -56,6 +56,8 @@ typedef struct mm_struct {
     uintptr_t start_data, end_data;
     uintptr_t start_brk, end_brk;   /* program break (see mm_brk()) */
     uintptr_t start_stack;
+    struct mm_struct *shf_next;  /* list of address spaces with shared file mappings (mm_file.c) */
+    bool shf_listed;
     uintptr_t mmap_base;        /* where the search for free address space starts (randomised by exec) */
 } mm_struct_t;
 
@@ -89,6 +91,8 @@ void destroy_mm(mm_struct_t *mm);
 
 /** A string that lives for ever and is shared by all VMAs naming the same file; NULL when the table is full. */
 const char *mm_intern_name(const char *path);
+/** The interned copy of path if one exists, else NULL. */
+const char *mm_find_name(const char *path);
 
 /** Names the VMAs of [start, end) (the file a mapping comes from, for /proc/self/maps). */
 void mm_name_range(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char *name, uint64_t pgoff);
@@ -99,6 +103,13 @@ int mm_page_state(mm_struct_t *mm, uintptr_t addr);
 /** Shared file mappings (mm_file.c): write the dirty pages of [start, end) back to the files; forget the dirty marks of a
  *  freshly filled range; does the mm have any such mapping. */
 int mm_file_sync(mm_struct_t *mm, uintptr_t start, uintptr_t end);
+void mm_file_register(mm_struct_t *mm);
+void mm_file_unregister(mm_struct_t *mm);
+/** Called by the VFS: before a file is read, the shared mappings of it get written back; after a write, the clean pages of
+ *  the mappings take the new contents. This keeps read/write and mmap coherent at system call granularity. */
+struct file;
+void mm_file_before_read(struct file *f);
+void mm_file_after_write(struct file *f, uint64_t pos, int64_t n);
 void mm_clean_range(mm_struct_t *mm, uintptr_t start, uintptr_t end);
 bool mm_has_shared_file(mm_struct_t *mm);
 

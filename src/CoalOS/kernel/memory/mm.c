@@ -93,6 +93,7 @@ static void free_vma_cb(vma_struct_t *v, void *unused) {
 }
 
 void destroy_mm(mm_struct_t *mm) {
+    mm_file_unregister(mm);
     if (!mm)
         return;
     rbtree_postorder_traverse(mm->vma_tree.root, free_vma_cb, NULL);
@@ -213,6 +214,17 @@ const char *mm_intern_name(const char *path) {
     return found;
 }
 
+const char *mm_find_name(const char *path) {
+    const char *found = NULL;
+    uintptr_t flags = spinlock_acquire_irqsave(&g_names_lock);
+
+    for (int i = 0; i < NAME_SLOTS && g_names[i] && !found; i++)
+        if (!strcmp(g_names[i], path))
+            found = g_names[i];
+    spinlock_release_irqrestore(&g_names_lock, flags);
+    return found;
+}
+
 void mm_name_range(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char *name, uint64_t pgoff) {
     uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
     for (uintptr_t a = start; a < end;) {
@@ -241,7 +253,7 @@ size_t mm_render_maps(mm_struct_t *mm, char *out, size_t cap) {
 
     for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n && len + 130 < cap; n = rb_node_next(n)) {
         vma_struct_t *v = rb_entry(n, vma_struct_t, rb_node);
-        const char *name = v->name ? v->name : (v->vm_flags & VM_GROWS_DOWN) && v->vm_end == VVAR_BASE ? "[stack]" :
+        const char *name = v->name ? v->name : (v->vm_flags & VM_GROWS_DOWN) && v->vm_end == mm->start_stack ? "[stack]" :
                            (v->vm_flags & VM_HEAP) ? "[heap]" : "";
         len += (size_t)pf(out + len, cap - len, "%08lx-%08lx %c%c%c%c %08lx 00:00 0 %s%s\n", (unsigned long)v->vm_start,
                                 (unsigned long)v->vm_end, (v->vm_flags & VM_READ) ? 'r' : '-', (v->vm_flags & VM_WRITE) ? 'w' : '-',

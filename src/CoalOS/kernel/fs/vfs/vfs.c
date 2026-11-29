@@ -15,6 +15,7 @@
 #include <kernel/process/signal.h>
 #include <kernel/lib/string.h>
 #include <kernel/fs/vfs/flock.h>
+#include <kernel/memory/mm.h>
 
 #define MAX_DRIVERS   8
 #define MAX_MOUNTS    16
@@ -391,6 +392,7 @@ ssize_t vfs_pread(file_t *f, void *buf, size_t len, off_t pos) {
     if (S_ISDIR(v->type)) return -EISDIR;
     if (!v->fs_driver->read) return -EINVAL;
     if (len > IO_MAX) len = IO_MAX;
+    mm_file_before_read(f);
     return v->fs_driver->read(v, pos, buf, len);
 }
 
@@ -415,7 +417,9 @@ ssize_t vfs_pwrite(file_t *f, const void *buf, size_t len, off_t pos) {
             len = (size_t)(v->inode->sb->maxbytes - (uint64_t)pos);
         }
     }
-    return v->fs_driver->write(v, pos, buf, len);
+    ssize_t r = v->fs_driver->write(v, pos, buf, len);
+    mm_file_after_write(f, (uint64_t)pos, r);
+    return r;
 }
 
 ssize_t vfs_read(file_t *f, void *buf, size_t len) {

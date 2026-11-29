@@ -54,6 +54,14 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
     if (file && (off < 0 || (off & (PAGE_SIZE - 1)))) return -EINVAL;
     len = PAGE_ALIGN_UP(len);
     if (flags & MAP_SHARED) vm |= VM_SHARED | (file ? VM_SHFILE : 0);
+    if (file) {                                                     /* the descriptor must be open for reading */
+        sys_file_t *rf = sys_file_get(fd);
+
+        if (!rf) return -EBADF;
+        int racc = (int)(rf->vfs_file->flags & O_ACCMODE);
+        sys_file_put(rf);
+        if (racc == O_WRONLY) return -EACCES;
+    }
     if (file && (flags & MAP_SHARED) && (prot & PROT_WRITE)) {      /* writing needs a descriptor that may write */
         sys_file_t *sf = sys_file_get(fd);
         int acc = sf ? (int)(sf->vfs_file->flags & O_ACCMODE) : -1;
@@ -77,7 +85,10 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
 
     long n = sc_pread64((uint32_t)fd, (uintptr_t)at, len, off);
     if (n >= 0) name_mapping(mm, (uintptr_t)at, len, fd, off);
-    if (n >= 0 && (vm & VM_SHFILE)) mm_clean_range(mm, (uintptr_t)at, (uintptr_t)at + len);      /* the fill is not a write by the program */
+    if (n >= 0 && (vm & VM_SHFILE)) {
+        mm_clean_range(mm, (uintptr_t)at, (uintptr_t)at + len);
+        mm_file_register(mm);
+    }      /* the fill is not a write by the program */
     long rc = n < 0 ? n : (rights == (VM_READ | VM_WRITE) ? 0 : mm_protect(mm, (uintptr_t)at, len, rights));
     if (rc < 0) { remove_vma_range(mm, (uintptr_t)at, len); return rc == -ESPIPE ? -ENODEV : rc; }
     return at;

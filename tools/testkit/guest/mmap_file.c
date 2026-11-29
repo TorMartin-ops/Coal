@@ -97,6 +97,22 @@ static void shared_fork(void) {
     close(fd);
 }
 
+static void coherent_with_io(void) {            /* read and write on the file see the mapping, and the mapping sees them */
+    int fd = make_file();
+    char *p = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char b = 0;
+
+    CHECK(p != MAP_FAILED);
+    p[7] = 'M';
+    CHECK(pread(fd, &b, 1, 7) == 1 && b == 'M');            /* no msync in between */
+    b = 'W';
+    CHECK(pwrite(fd, &b, 1, PAGE + 3) == 1);
+    CHECK(p[PAGE + 3] == 'W');                              /* a write to the file shows in the mapping */
+    CHECK(lseek(fd, 100, SEEK_SET) == 100 && read(fd, &b, 1) == 1 && b == 'A');
+    munmap(p, PAGES * PAGE);
+    close(fd);
+}
+
 static void exit_writes_back(void) {
     pid_t c = fork();
     if (c == 0) {
@@ -144,6 +160,7 @@ int main(void) {
     RUN(private_map);
     RUN(shared_map);
     RUN(shared_fork);
+    RUN(coherent_with_io);
     RUN(exit_writes_back);
     RUN(truncated);
     RUN(residency);
