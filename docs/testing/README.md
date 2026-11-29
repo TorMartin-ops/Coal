@@ -44,7 +44,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | Suite | What | Deterministic |
 | --- | --- | --- |
 | `unit` | host-only: gateway codec, HTTP, agentd on a pty, MCP server, fuzzing, conformance corpus on this host, syscall numbers, the kit's own tests | verdict (frames: output too) |
-| `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
+| `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `sec_test` (one case per security finding; `sec_test NAME` runs one), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
 | `virtio` | `hello`, `syscall_test`, `fs_stress` on a virtio-blk root | verdict and output |
 | `microvm` | the same on `-M microvm` with virtio-mmio | verdict and output |
 | `gateway` | agent protocol and agentd against the real kernel over COM2, virtio console, vsock | verdict only |
