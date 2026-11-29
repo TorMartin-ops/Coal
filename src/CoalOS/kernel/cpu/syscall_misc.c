@@ -345,6 +345,14 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     case COAL_REBOOT_CMD_STALL_DUMP:
         stall_dump("requested", NULL);
         return 0;
+#ifdef COAL_DEBUG_KERNEL
+    case COAL_REBOOT_CMD_DEADLOCK:
+        stall_selftest_deadlock((int)magic2);
+        return 0;
+    case COAL_REBOOT_CMD_UNLOCK:
+        stall_selftest_release();
+        return 0;
+#endif
     default:
         return -EINVAL;
     }
