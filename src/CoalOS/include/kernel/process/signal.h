@@ -86,6 +86,8 @@ void signal_send_thread(struct pcb *p, int sig);
 void signal_send_thread_from(struct pcb *p, int sig, struct sigsrc src);
 /** Queues sig for a thread group (kill): the first thread that does not block it takes it. Not for interrupt context unless it holds no lock. */
 struct tgroup;
+/** May the process `me` signal group g (kill(2) permission rules)? me == NULL: the kernel itself. */
+bool signal_permitted(const struct pcb *me, int sig, const struct tgroup *g);
 void signal_send_group(struct tgroup *tg, int sig);
 void signal_send_group_locked(struct tgroup *tg, int sig);
 void signal_send_group_locked_from(struct tgroup *tg, int sig, struct sigsrc src);       /* the tasklist lock is held */

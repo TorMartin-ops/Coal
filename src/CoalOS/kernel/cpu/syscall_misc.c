@@ -314,6 +314,7 @@ long sc_sysinfo(uintptr_t uinfo) {
 
 long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     (void)magic2;
+    if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
     if (magic1 != LINUX_REBOOT_MAGIC1) return -EINVAL;
 
     switch (cmd) {
@@ -332,13 +333,17 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     }
 }
 
-long sc_syslog(int type, uintptr_t ubuf, size_t len) {
+/* The kernel log is the superuser's, as with kernel.dmesg_restrict=1: every action, before the type is looked at. */
+long sc_syslog(int type, uintptr_t ubuf, int len) {
+    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (type == SYSLOG_ACTION_CLOSE || type == SYSLOG_ACTION_OPEN) return 0;
     if (type == SYSLOG_ACTION_SIZE_BUFFER) return KLOG_RING_SIZE;
     if (type == SYSLOG_ACTION_CLEAR) { klog_ring_clear(); return 0; }
     if (type != SYSLOG_ACTION_READ_ALL && type != SYSLOG_ACTION_READ_CLEAR) return -EINVAL;
+    if (len < 0) return -EINVAL;
 
     size_t size = klog_ring_size();
-    if (len < size) size = len;
+    if ((size_t)len < size) size = (size_t)len;
     char *kbuf = kmalloc(size ? size : 1);
     if (!kbuf) return -ENOMEM;
 

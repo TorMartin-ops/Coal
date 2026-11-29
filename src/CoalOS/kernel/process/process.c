@@ -340,6 +340,7 @@ static long clone_check(const struct clone_args *a) {
     if ((fl & CLONE_SIGHAND) && !(fl & CLONE_VM)) return -EINVAL;
     if ((fl & CLONE_THREAD) && (fl & CLONE_PARENT)) return -EINVAL;
     if (a->exit_signal > NSIG) return -EINVAL;
+    if ((fl & CLONE_SETTLS) && a->tls >= USER_SPACE_MAX) return -EPERM;       /* a non-canonical FS base faults when it is loaded */
     if ((fl & CLONE_PARENT_SETTID) && !access_ok(VERIFY_WRITE, (void *)a->parent_tid, 4)) return -EFAULT;
     if ((fl & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && !access_ok(VERIFY_WRITE, (void *)a->child_tid, 4)) return -EFAULT;
     return 0;
@@ -610,21 +611,33 @@ int process_de_thread(pcb_t *me) {
 
 /* ---- sessions and groups --------------------------------------------------- */
 
+/* A process that leads a group cannot start a session: the group and the session would share an id. */
 int process_setsid(pcb_t *p) {
     tgroup_t *tg = p->tg;
-    int rc;
+    int rc = 0;
 
     uintptr_t flags = tasklist_lock();
-    if (tg->pgid == tg->tgid && tg->sid == tg->tgid) rc = -EPERM;      /* already a leader */
-    else rc = (int)(tg->sid = tg->pgid = tg->tgid);
+    for (tgroup_t *g = tg_all(); g; g = g->all_next)
+        if (g->pgid == tg->tgid) { rc = -EPERM; break; }
+    if (!rc) rc = (int)(tg->sid = tg->pgid = tg->tgid);
     tasklist_unlock(flags);
     return rc;
 }
 
-int process_setpgid(tgroup_t *tg, uint32_t pgid) {
-    if (!pgid) pgid = tg->tgid;
-    if (tg->sid == tg->tgid && tg->tgid != pgid) return -EPERM;      /* session leaders keep their group */
-    tg->pgid = pgid;
+/* setpgid(2) with the tasklist lock held: `me` moves t (itself or a child that has not run execve) into group pgid. */
+int process_setpgid(tgroup_t *me, tgroup_t *t, uint32_t pgid) {
+    if (t != me) {
+        if (t->sid != me->sid) return -EPERM;
+        if (t->execed) return -EACCES;
+    }
+    if (t->sid == t->tgid) return -EPERM;                           /* a session leader keeps its group */
+    if (pgid != t->tgid) {                                          /* an existing group of the same session */
+        tgroup_t *g = tg_all();
+
+        while (g && g->pgid != pgid) g = g->all_next;
+        if (!g || g->sid != me->sid) return -EPERM;
+    }
+    t->pgid = pgid;
     return 0;
 }
 

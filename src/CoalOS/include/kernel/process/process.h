@@ -55,6 +55,7 @@ typedef struct tgroup {
     uint32_t nr_live;
     bool     zombie;                                /* every thread has exited; waiting to be reaped */
     bool     group_exit;                            /* exit_group() or a fatal signal: the others are being killed */
+    bool     execed;                                /* has run execve: setpgid on it is refused (Linux: EACCES) */
     bool     oom_victim;                            /* chosen by the OOM killer; its memory is on the way back */
     int      exit_status;                           /* Linux wait status encoding */
     uint32_t exit_signal;                           /* sent to the parent when the group dies (SIGCHLD for fork) */
@@ -106,6 +107,7 @@ typedef struct pcb {
     bool     vfork_pending;
     uint32_t uid[3], gid[3];          /* real, effective, saved */
     bool     no_new_privs;
+    void    *unix_release;            /* net/unix.c: the descriptor releases in progress on this task, so they do not nest */
 
     struct fs_info *fs;
     struct files_struct *files;       /* descriptor table, shared by tasks created with CLONE_FILES */
@@ -118,6 +120,9 @@ typedef struct pcb {
 } pcb_t;
 
 pcb_t *get_current_process(void);
+
+/** Credentials: euid 0 is the superuser and passes every check below (there are no capability sets). */
+static inline bool cred_is_root(const pcb_t *p) { return p->uid[1] == 0; }
 
 /** The register frame the current task entered the kernel with (a system call or interrupt from user mode). */
 static inline isr_frame_t *user_regs_of(pcb_t *p) { return (isr_frame_t *)p->kernel_stack_vaddr_top - 1; }
@@ -206,7 +211,7 @@ void process_vfork_release(pcb_t *p);
 void process_reap_orphans(void);
 
 int process_setsid(pcb_t *proc);
-int process_setpgid(tgroup_t *tg, uint32_t pgid);      /* tasklist lock held */
+int process_setpgid(tgroup_t *me, tgroup_t *t, uint32_t pgid);   /* tasklist lock held */
 
 /** Sends sig (1..NSIG, or 0 to probe) to the thread group pid, or to every group of a process group for pid <= 0. */
 int process_kill(int pid, int sig);

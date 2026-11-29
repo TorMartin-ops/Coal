@@ -107,38 +107,62 @@ void signal_send_group(tgroup_t *tg, int sig) {
     tasklist_unlock(flags);
 }
 
-static int kill_locked(int pid, int sig, struct sigsrc src) {
-    pcb_t *me = get_current_process();
+/* Linux kill_ok_by_cred(): the sender's real or effective uid is the target's real or saved uid. SIGCONT also goes
+ * to the sender's own session. The superuser may signal anyone. */
+bool signal_permitted(const pcb_t *me, int sig, const tgroup_t *g) {
+    const pcb_t *t = g->threads;
+
+    if (!me || !t || cred_is_root(me)) return true;
+    if (me->uid[1] == t->uid[0] || me->uid[1] == t->uid[2] || me->uid[0] == t->uid[0] || me->uid[0] == t->uid[2]) return true;
+    return sig == SIGCONT && me->tg->sid == g->sid;
+}
+
+/* A caller with `from` set is a process sending the signal and is subject to the permission rules. */
+static int kill_locked(int pid, int sig, struct sigsrc src, bool from_user) {
+    pcb_t *cur = get_current_process(), *me = from_user ? cur : NULL;
     tgroup_t *g;
-    int hits = 0;
+    int retval, hits = 0;
 
     if (sig < 0 || sig > NSIG) return -EINVAL;
-    if (pid == 0 && !me) return -ESRCH;
+    if (pid == 0 && !cur) return -ESRCH;
     if (pid > 0) {
         g = tg_find((uint32_t)pid);
         if (!g) return -ESRCH;
+        if (!signal_permitted(me, sig, g)) return -EPERM;
         if (sig) signal_send_group_locked_from(g, sig, src);
         return 0;
     }
-    uint32_t pgid = pid == 0 ? me->tg->pgid : (uint32_t)-pid;
+    if (pid == -1) {                                /* everything but init and the caller: the last real error counts, EPERM does not */
+        retval = 0;
+        for (g = tg_all(); g; g = g->all_next) {
+            if (g->tgid <= 1 || (me && g == me->tg)) continue;
+            hits++;
+            if (!signal_permitted(me, sig, g)) continue;
+            if (sig) signal_send_group_locked_from(g, sig, src);
+        }
+        return hits ? retval : -ESRCH;
+    }
+    uint32_t pgid = pid == 0 ? cur->tg->pgid : 0u - (uint32_t)pid;      /* not -pid: INT_MIN */
+    retval = -ESRCH;
     for (g = tg_all(); g; g = g->all_next) {
-        if (pid == -1 ? g->tgid <= 1 || (me && g == me->tg) : g->pgid != pgid) continue;
-        hits++;
+        if (g->pgid != pgid) continue;
+        if (!signal_permitted(me, sig, g)) { if (retval == -ESRCH) retval = -EPERM; continue; }
+        retval = 0;
         if (sig) signal_send_group_locked_from(g, sig, src);
     }
-    return hits ? 0 : -ESRCH;
+    return retval;
 }
 
 int process_kill_from(int pid, int sig, uint32_t from) {
     uintptr_t flags = tasklist_lock();
-    int r = kill_locked(pid, sig, (struct sigsrc){ SI_USER, from });
+    int r = kill_locked(pid, sig, (struct sigsrc){ SI_USER, from }, true);
     tasklist_unlock(flags);
     return r;
 }
 
 int process_kill(int pid, int sig) {
     uintptr_t flags = tasklist_lock();
-    int r = kill_locked(pid, sig, (struct sigsrc){ SI_KERNEL, 0 });
+    int r = kill_locked(pid, sig, (struct sigsrc){ SI_KERNEL, 0 }, false);
     tasklist_unlock(flags);
     return r;
 }

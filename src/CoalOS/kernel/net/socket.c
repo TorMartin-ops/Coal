@@ -213,6 +213,7 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
     if (s->lport) rc = -EINVAL;
     else if (addr && addr != net_if.ip && addr != IP4_BROADCAST && !net_is_loopback(addr)) rc = -EADDRNOTAVAIL;
     else if (!port) rc = autobind(s);
+    else if (port < 1024 && !cred_is_root(get_current_process())) rc = -EACCES;        /* privileged ports */
     else {
         for (int i = 0; i < NET_MAX_SOCKS && !rc; i++) {
             struct sock *o = net_socks[i];
