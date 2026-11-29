@@ -25,8 +25,18 @@ static void run_threads(void *(*fn)(void *), int n) {
     pthread_t t[16];
     long ids[16];
 
-    for (int i = 0; i < n; i++) { ids[i] = i; pthread_create(&t[i], NULL, fn, (void *)ids[i]); }
-    for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
+    int created[16] = { 0 };
+
+    for (int i = 0; i < n; i++) {
+        int rc;
+
+        ids[i] = i;
+        rc = pthread_create(&t[i], NULL, fn, (void *)ids[i]);
+        created[i] = rc == 0;
+        if (rc) printf("  pthread_create(%d) failed: %d\n", i, rc);
+        CHECK(rc == 0);
+    }
+    for (int i = 0; i < n; i++) if (created[i]) CHECK(pthread_join(t[i], NULL) == 0);
 }
 
 /* ---- many threads write into the same fresh pages ----------------------------------------------------------------- */
@@ -386,6 +396,58 @@ static void exec_with_threads(void) {
     }
 }
 
+/* ---- many live threads, created by several threads at once --------------------------------------------------------- */
+
+/* Every live thread owns a kernel stack in a window of virtual addresses that grows by a slot at a time; each 2 MiB crossed
+ * needs a new page table, made by whichever creator gets there first. Creators running at once must all keep their stacks. */
+#define SG_CREATORS 4
+#define SG_PER 130
+static volatile int sg_go, sg_up, sg_ran;
+static int sg_pipe[2];
+
+static void *sg_child(void *arg) {
+    char c;
+
+    (void)arg;
+    __atomic_fetch_add(&sg_up, 1, __ATOMIC_ACQ_REL);
+    if (read(sg_pipe[0], &c, 1) == 1) __atomic_fetch_add(&sg_ran, 1, __ATOMIC_ACQ_REL);
+    return NULL;
+}
+
+static void *sg_creator(void *arg) {
+    pthread_t t[SG_PER];
+    int n = 0;
+
+    (void)arg;
+    while (!sg_go) sched_yield();
+    for (int i = 0; i < SG_PER; i++)
+        if (pthread_create(&t[n], NULL, sg_child, NULL) == 0) n++;
+    for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
+    return (void *)(long)n;
+}
+
+static void stack_growth(void) {
+    pthread_t c[SG_CREATORS];
+    long made = 0;
+
+    CHECK(pipe(sg_pipe) == 0);
+    sg_go = sg_up = sg_ran = 0;
+    for (int i = 0; i < SG_CREATORS; i++) pthread_create(&c[i], NULL, sg_creator, NULL);
+    sg_go = 1;
+    while (sg_up < SG_CREATORS * SG_PER) {              /* all of them alive at the same time */
+        struct timespec ts = { 0, 2000000 };
+        nanosleep(&ts, NULL);
+        static int idle;
+        static int last;
+        if (sg_up == last) { if (++idle > 3000) break; } else { idle = 0; last = sg_up; }
+    }
+    CHECK(sg_up == SG_CREATORS * SG_PER);
+    for (int i = 0; i < SG_CREATORS * SG_PER; i++) CHECK(write(sg_pipe[1], "x", 1) == 1);
+    for (int i = 0; i < SG_CREATORS; i++) { void *r; pthread_join(c[i], &r); made += (long)r; }
+    CHECK(made == SG_CREATORS * SG_PER && sg_ran == made);
+    close(sg_pipe[0]); close(sg_pipe[1]);
+}
+
 int main(int argc, char **argv) {
     self_path = argv[0];
     if (argc > 1 && !strcmp(argv[1], "exec-child")) _exit(42);
@@ -397,6 +459,7 @@ int main(int argc, char **argv) {
     RUN(fixed_replace);
     RUN(remap_brk_madvise);
     RUN(fork_siblings);
+    RUN(stack_growth);
     RUN(exec_with_threads);
     REPORT("thr_stress");
 }

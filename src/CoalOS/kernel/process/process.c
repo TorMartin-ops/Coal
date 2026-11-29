@@ -83,6 +83,11 @@ static bool kstack_alloc(pcb_t *p) {
             return false;
         }
     }
+    for (int i = 0; i < KSTACK_PAGES; i++) {            /* the mapping just made must be there */
+        pte_t *pte = paging_pte(kpd, va + PAGE_SIZE * (i + 1), false);
+
+        KERNEL_ASSERT(pte && (*pte & PAGE_PRESENT), "new kernel stack page not mapped");
+    }
     p->kernel_stack_vaddr_top = (void *)(va + KSTACK_SLOT);
     return true;
 }
@@ -94,6 +99,8 @@ static void kstack_free_pages(pcb_t *p) {
     if (!p->kernel_stack_vaddr_top) return;
     paging_unmap_range(kpd, va + PAGE_SIZE, KSTACK_PAGES * PAGE_SIZE);   /* drops the frames */
     flags = local_irq_save();
+    for (unsigned i = 0; i < kstack_nfree; i++)
+        KERNEL_ASSERT(kstack_free[i] != va, "kernel stack freed twice");
     if (kstack_nfree < KSTACK_FREE_MAX) kstack_free[kstack_nfree++] = va;
     local_irq_restore(flags);
     p->kernel_stack_vaddr_top = NULL;
