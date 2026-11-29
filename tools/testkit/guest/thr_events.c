@@ -117,6 +117,46 @@ static void *delayed_event(void *arg) {
     return 0;
 }
 
+/* Edge triggered: a wake-up on some other file must not make a file that was already reported look new. */
+static volatile int noise_stop;
+
+static void *noise_thread(void *arg) {
+    int *fd = arg;
+    char c = 'n', sink[16];
+
+    while (!noise_stop) {                           /* wake-ups all over the system: pipe, eventfd, futex, timer */
+        if (write(fd[1], &c, 1) == 1) (void)!read(fd[0], sink, sizeof sink);
+        sched_yield();
+    }
+    return NULL;
+}
+
+static void test_epoll_edge_unrelated_wakes(void) {
+    int ep = epoll_create1(0), pp[2], other[2], misses = 0, spurious = 0;
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLET }, out[4];
+    pthread_t t;
+
+    CHECK(ep >= 0 && pipe(pp) == 0 && pipe(other) == 0);
+    ev.data.fd = pp[0];
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, pp[0], &ev) == 0);
+    noise_stop = 0;
+    pthread_create(&t, NULL, noise_thread, other);
+    CHECK(write(pp[1], "x", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);          /* the one edge */
+    for (int i = 0; i < 3000; i++) {
+        if (epoll_wait(ep, out, 4, 0) != 0) spurious++;      /* nothing new happened on pp */
+        if ((i & 63) == 0) {
+            char c;
+            (void)!read(pp[0], &c, 1);
+            (void)!write(pp[1], "y", 1);
+            if (epoll_wait(ep, out, 4, 0) != 1) misses++;   /* a real new edge must still show */
+        }
+    }
+    noise_stop = 1;
+    pthread_join(t, NULL);
+    CHECK(spurious == 0 && misses == 0);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -326,6 +366,7 @@ static void test_mm(void) {
 int main(void) {
     RUN(test_eventfd);
     RUN(test_epoll);
+    RUN(test_epoll_edge_unrelated_wakes);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);

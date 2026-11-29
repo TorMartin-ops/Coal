@@ -35,6 +35,7 @@ struct pipe {
     uint32_t    ropens, wopens;             /* ends ever opened, for a FIFO open that waits for the other side */
     struct inode *ino;                      /* the FIFO inode, NULL for an anonymous pipe */
     drv_waitq_t wait;
+    uint64_t    seq;                        /* readiness events so far (for edge-triggered epoll) */
 };
 
 /* An open end: the ring it reads from and the one it writes to (the same one for a read-write FIFO). */
@@ -43,6 +44,12 @@ struct pipe_end {
     bool rd, wr;
     bool nonblock;
 };
+
+/* Every change a poller could care about goes through here. */
+static void pipe_wake(struct pipe *p) {
+    __atomic_add_fetch(&p->seq, 1, __ATOMIC_RELAXED);
+    drv_wake_all(&p->wait);
+}
 
 static uint32_t room(const struct pipe *p) { return PIPE_SIZE - p->count; }
 
@@ -82,7 +89,7 @@ static ssize_t pipe_read(vnode_t *v, off_t pos, void *out, size_t len) {
     }
     if (done) {
         if (!p->count) drained(p);
-        drv_wake_all(&p->wait);
+        pipe_wake(p);
     }
     spinlock_release_irqrestore(&p->lock, fl);
     return done ? (ssize_t)done : rc;
@@ -103,7 +110,7 @@ static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
         size_t need = len <= PIPE_BUF ? len : 1;        /* a small write waits for room for all of it */
         if (room(p) < need) {
             if (e->nonblock) { rc = -EAGAIN; break; }
-            drv_wake_all(&p->wait);                     /* let readers drain what is already in */
+            pipe_wake(p);                     /* let readers drain what is already in */
             rc = drv_wait_locked(&p->wait, &p->lock);
             continue;
         }
@@ -116,7 +123,7 @@ static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
         p->count += n;
         done += n;
     }
-    if (done) drv_wake_all(&p->wait);
+    if (done) pipe_wake(p);
     spinlock_release_irqrestore(&p->lock, fl);
     if (rc == -EPIPE) signal_send_thread(get_current_process(), SIGPIPE);
     return done ? (ssize_t)done : rc;
@@ -139,7 +146,7 @@ static int pipe_close(vnode_t *v) {
     if (e->rd) p->readers--;
     if (e->wr) p->writers--;
     last = !p->readers && !p->writers;
-    drv_wake_all(&p->wait);
+    pipe_wake(p);
     spinlock_release_irqrestore(&p->lock, fl);
     if (ino) {
         if (last) ino->fifo = NULL;
@@ -190,6 +197,12 @@ static int pipe_open_none(void *fs, const char *path, int flags, mode_t mode, vn
     return -ENOENT;
 }
 
+static uint64_t pipe_poll_seq(vnode_t *v) {
+    struct pipe_end *e = v->data;
+
+    return e && e->p ? __atomic_load_n(&e->p->seq, __ATOMIC_RELAXED) : 0;
+}
+
 static vfs_driver_t pipe_driver = {
     .fs_name = "pipefs",
     .magic = 0x50495045,                            /* PIPEFS_MAGIC */
@@ -200,6 +213,7 @@ static vfs_driver_t pipe_driver = {
     .getattr = pipe_getattr,
     .set_nonblock = pipe_set_nonblock,
     .poll = pipe_poll,
+    .poll_seq = pipe_poll_seq,
     .ioctl = pipe_ioctl,
 };
 
@@ -224,7 +238,7 @@ static int attach_end(struct pipe *p, int oflags, vnode_t *v) {
     fl = spinlock_acquire_irqsave(&p->lock);
     if (e->rd) { p->readers++; p->ropens++; }
     if (e->wr) { p->writers++; p->wopens++; }
-    drv_wake_all(&p->wait);
+    pipe_wake(p);
     spinlock_release_irqrestore(&p->lock, fl);
     v->data = e;
     v->fs_driver = &pipe_driver;

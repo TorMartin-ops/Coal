@@ -357,6 +357,7 @@ struct epitem {
     const file_t *file;             /* identifies the open file; no reference is held */
     uint32_t events, last;          /* last: the events seen at the previous scan, for edge triggering */
     uint32_t gen;                   /* drv_wake_gen at that scan: after a wake-up everything ready counts as a new edge */
+    uint64_t seq;                   /* the file's poll_seq at that scan, when it has one (then it replaces gen) */
     uint64_t data;
     bool disabled;                  /* EPOLLONESHOT fired */
 };
@@ -400,8 +401,20 @@ static int epoll_scan_locked(struct epoll *ep, struct epoll_event *out, int max)
         ev &= it->events | EPOLLERR | EPOLLHUP;
         if (it->disabled || n >= max) { if (it->events & EPOLLET) it->last = ev; continue; }
         uint32_t gen = __atomic_load_n(&drv_wake_gen, __ATOMIC_RELAXED);
-        uint32_t report = (it->events & EPOLLET) ? ev & ~(gen == it->gen ? it->last : 0) : ev;
-        if (it->events & EPOLLET) it->last = ev, it->gen = gen;
+        uint64_t seq = 0;
+        bool same = gen == it->gen;
+
+        if (it->events & EPOLLET) {
+            sys_file_t *sf = sys_file_get(it->fd);
+
+            if (sf && sf->vfs_file == it->file && sf->vfs_file->vnode->fs_driver->poll_seq) {
+                seq = sf->vfs_file->vnode->fs_driver->poll_seq(sf->vfs_file->vnode);
+                same = seq == it->seq;
+            }
+            if (sf) sys_file_put(sf);
+        }
+        uint32_t report = (it->events & EPOLLET) ? ev & ~(same ? it->last : 0) : ev;
+        if (it->events & EPOLLET) it->last = ev, it->gen = gen, it->seq = seq;
         if (!report) continue;
         out[n++] = (struct epoll_event){ .events = ev, .data = it->data };
         if (it->events & EPOLLONESHOT) it->disabled = true;

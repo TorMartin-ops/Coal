@@ -350,6 +350,9 @@ struct vfs_driver {
     void  (*set_nonblock)(vnode_t *v, bool on);     /* fcntl(F_SETFL) changed O_NONBLOCK */
     /** Readiness: POLLIN/POLLOUT/POLLHUP bits. Must not block. Without it a file is always ready. */
     uint32_t (*poll)(vnode_t *v);
+    /** Optional: a counter that changes whenever something happened that could make the file newly ready (edge-triggered epoll
+     *  reports a ready file again only when it changed; without it any wake-up in the system counts). */
+    uint64_t (*poll_seq)(vnode_t *v);
     int   (*unlink)(void *fs, const char *path);
     int   (*mkdir)(void *fs, const char *path, mode_t mode);
     int   (*rmdir)(void *fs, const char *path);
