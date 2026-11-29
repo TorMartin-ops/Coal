@@ -42,10 +42,9 @@ def parse_log(path):
         pos = sz
         for _ in range(nr):
             f.seek(pos)
-            sector, nsec, flags, dlen = struct.unpack("<QQQQ", f.read(32))
-            data_sectors = (dlen + sz - 1) // sz
-            entries.append(Entry(sector, dlen // SECTOR if dlen else 0, flags, pos + sz))
-            pos += sz * (1 + data_sectors)
+            sector, nsec, flags, extra = struct.unpack("<QQII", f.read(24))
+            entries.append(Entry(sector, nsec, flags, pos + sz))
+            pos += sz * (1 + (nsec * SECTOR + sz - 1) // sz + (extra + sz - 1) // sz)
     return entries, sz
 
 

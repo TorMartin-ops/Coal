@@ -12,17 +12,20 @@ static int g_img = -1;
 static unsigned long g_sectors;
 unsigned long g_flushes, g_writes;
 
-/* Write log in the format of QEMU's blklogwrites: a super sector, then per event one entry sector and its data. */
+/* Write log in the format of QEMU's blklogwrites: a super sector, then per event one entry sector (sector, nr_sectors, flags, extra data length) and nr_sectors of data. */
 static FILE *g_log;
 static unsigned long long g_log_entries;
 
 static void log_put(unsigned long long sector, unsigned long long nsec, unsigned long long flags, const void *data) {
-    unsigned long long e[4] = { sector, nsec, flags, nsec * 512 }, sup[3] = { 0x6a736677736872ull, 1, ++g_log_entries };
+    unsigned long long sup[3] = { 0x6a736677736872ull, 1, ++g_log_entries };
     unsigned char pad[512] = { 0 };
-    unsigned sz = 512;
+    unsigned sz = 512, fl = (unsigned)flags, extra = 0;
 
     fseek(g_log, 0, SEEK_END);
-    memcpy(pad, e, sizeof e);
+    memcpy(pad, &sector, 8);
+    memcpy(pad + 8, &nsec, 8);
+    memcpy(pad + 16, &fl, 4);
+    memcpy(pad + 20, &extra, 4);
     fwrite(pad, 1, 512, g_log);
     if (data) fwrite(data, 1, nsec * 512, g_log);
     memset(pad, 0, sizeof pad);

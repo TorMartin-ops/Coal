@@ -132,6 +132,7 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     cmdline = kernel_cmdline(spec, seed)
     machine = ["-machine", "pc"]
     if spec.log_writes and persist:
+        open(spec.log_writes, "wb").close()                 # blklogwrites opens the log, it does not create it
         drive = ["-drive", "driver=blklogwrites,if=none,id=img-direct,file.driver=file,file.filename=%s,"
                  "log.driver=file,log.filename=%s,log-sector-size=512" % (disk, spec.log_writes)]
     else:

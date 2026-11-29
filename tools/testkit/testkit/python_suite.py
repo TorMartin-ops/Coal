@@ -127,7 +127,7 @@ def _image(base_disk):
     """The base disk's files plus /py on a bigger ext2 image, cached per base disk, size and recipe."""
     from . import ext2img
     key = hashlib.sha256(("%s %d %d" % (_sha256(base_disk), IMAGE_MB, RECIPE)).encode()).hexdigest()[:16]
-    img = os.path.join(CACHE, "image-%dm.img" % IMAGE_MB)
+    img = os.path.join(CACHE, "image-ext2-%dm.img" % IMAGE_MB)
     os.makedirs(CACHE, exist_ok=True)
     with open(img + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
