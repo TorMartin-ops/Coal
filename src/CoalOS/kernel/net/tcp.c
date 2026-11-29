@@ -681,7 +681,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
             conns[i].rport == sport && conns[i].rip == src) { c = &conns[i]; break; }
 
     if (!c) {
-        struct sock *l = (flags & (SYN | ACK | RST)) == SYN ? sock_find_listener(dport) : NULL;
+        struct sock *l = (flags & (SYN | ACK | RST)) == SYN ? sock_find_listener(dport, dst) : NULL;
         if (l) new_connection(l, src, dst, h, seg + sizeof(*h), hl - sizeof(*h));
         else if (!(flags & RST)) send_reset(dst, src, h, seg_len);
         return;

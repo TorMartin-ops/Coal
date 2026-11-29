@@ -109,10 +109,10 @@ static uint16_t alloc_port(uint8_t type) {
     return 0;
 }
 
-struct sock *sock_find_listener(uint16_t port) {
+struct sock *sock_find_listener(uint16_t port, uint32_t dst) {
     for (int i = 0; i < NET_MAX_SOCKS; i++) {
         struct sock *s = net_socks[i];
-        if (s && s->listening && s->lport == port) return s;
+        if (s && s->listening && s->lport == port && (s->laddr == 0 || s->laddr == dst)) return s;
     }
     return NULL;
 }
