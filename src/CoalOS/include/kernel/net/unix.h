@@ -45,8 +45,13 @@ int  unix_setopt(sys_file_t *sf, int level, int name, const void *val, size_t le
 int  unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len);
 /** The largest single message: unlimited (-1) for streams. */
 int  unix_msg_limit(sys_file_t *sf, size_t *limit);
-/** Descriptor cycles: true when messages carrying descriptors may be queued; unix_gc() frees what only they keep alive. */
-bool unix_gc_pending(void);
+/**
+ * Descriptor cycles. A socket that is only reachable through descriptors in flight is garbage. It can appear only when
+ * a holder of a socket's open file goes away: unix_gc_watch() says before the drop whether that is a case to look at,
+ * unix_gc_note() records it afterwards, and unix_gc() frees what only the queues keep alive.
+ */
+bool unix_gc_watch(sys_file_t *sf);
+void unix_gc_note(void);
 void unix_gc(void);
 void unix_ctl_release(struct unix_ctl *ctl);
 

@@ -138,7 +138,7 @@ static long parse_control(uintptr_t ucontrol, size_t clen, struct unix_ctl *ctl)
         struct cmsghdr_k h;
 
         memcpy(&h, k + off, sizeof(h));
-        if (h.len < CMSG_HDR || off + h.len > clen) { r = -EINVAL; break; }
+        if (h.len < CMSG_HDR || h.len > clen - off) { r = -EINVAL; break; }     /* off <= clen here: no wrap */
         if (h.level == SOL_SOCKET && h.type == SCM_RIGHTS) {
             size_t n = (h.len - CMSG_HDR) / sizeof(int32_t);
 
@@ -231,7 +231,7 @@ long ux_recvmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags) {
     struct unix_ctl *ctl;
     uint8_t ka[UNIX_ADDR_MAX];
     uint8_t *kbuf = NULL, *cbuf = NULL;
-    size_t total = 0, klen = 0, coff = 0, got;
+    size_t total = 0, klen = 0, coff = 0, cbsize = 0, got;
     int mflags = 0, out_flags = 0;
     long r;
 
@@ -270,10 +270,17 @@ long ux_recvmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags) {
         if (klen) { nl = (uint32_t)klen; if (copy_to_user((void *)m.name, ka, have < nl ? have : nl) != 0) r = -EFAULT; }
         if (copy_to_user((char *)umsg + offsetof(struct linux_msghdr, namelen), &nl, sizeof(nl)) != 0) r = -EFAULT;
     }
-    /* control messages: credentials first, then descriptors */
-    if (m.control && m.controllen) cbuf = kmalloc(m.controllen);
-    if (ctl->has_cred && !(ctl->nfiles == 0 && false)) {
-        if (cbuf && coff + CMSG_HDR + sizeof(struct ucred) <= m.controllen) {
+    /* control messages: credentials first, then descriptors. The buffer is zeroed so that padding leaks nothing. */
+    if (m.control && m.controllen) {
+        size_t need = CMSG_ALIGN(CMSG_HDR + sizeof(struct ucred)) + CMSG_ALIGN(CMSG_HDR + UNIX_MAX_FDS * sizeof(int32_t));
+        size_t size = m.controllen < need ? m.controllen : need;
+
+        cbuf = kmalloc(size);
+        if (cbuf) memset(cbuf, 0, size);
+        cbsize = cbuf ? size : 0;
+    }
+    if (ctl->has_cred) {
+        if (coff + CMSG_HDR + sizeof(struct ucred) <= cbsize) {
             struct cmsghdr_k h = { CMSG_HDR + sizeof(struct ucred), SOL_SOCKET, SCM_CREDENTIALS };
 
             memcpy(cbuf + coff, &h, sizeof(h));
@@ -282,25 +289,24 @@ long ux_recvmsg(sys_file_t *sf, uintptr_t umsg, uint32_t flags) {
         } else out_flags |= MSG_CTRUNC;
     }
     if (ctl->nfiles) {
-        size_t room = cbuf && m.controllen > coff + CMSG_HDR ? (m.controllen - coff - CMSG_HDR) / sizeof(int32_t) : 0;
-        size_t n = (size_t)ctl->nfiles < room ? (size_t)ctl->nfiles : room;
-        struct cmsghdr_k h = { CMSG_HDR + n * sizeof(int32_t), SOL_SOCKET, SCM_RIGHTS };
-        size_t i;
+        size_t room = cbsize > coff + CMSG_HDR ? (cbsize - coff - CMSG_HDR) / sizeof(int32_t) : 0;
+        size_t want = (size_t)ctl->nfiles < room ? (size_t)ctl->nfiles : room, i;
 
-        if (n < (size_t)ctl->nfiles) out_flags |= MSG_CTRUNC;
-        if (n) {
-            memcpy(cbuf + coff, &h, sizeof(h));
-            for (i = 0; i < n; i++) {
-                int32_t fd = sys_install_sfile(ctl->files[i], (flags & MSG_CMSG_CLOEXEC) != 0);
+        for (i = 0; i < want; i++) {                    /* a descriptor that cannot be installed ends the list */
+            int32_t fd = sys_install_sfile(ctl->files[i], (flags & MSG_CMSG_CLOEXEC) != 0);
 
-                ctl->files[i] = NULL;
-                memcpy(cbuf + coff + CMSG_HDR + i * sizeof(fd), &fd, sizeof(fd));
-                if (fd < 0) { n = i; break; }
-            }
-            coff += CMSG_ALIGN(CMSG_HDR + n * sizeof(int32_t));
-            if (n < i) { }
+            ctl->files[i] = NULL;                       /* installed, or released by the failed install */
+            if (fd < 0) break;
+            memcpy(cbuf + coff + CMSG_HDR + i * sizeof(fd), &fd, sizeof(fd));
         }
-        for (i = n; i < (size_t)ctl->nfiles; i++)
+        if (i < (size_t)ctl->nfiles) out_flags |= MSG_CTRUNC;
+        if (i) {
+            struct cmsghdr_k h = { CMSG_HDR + i * sizeof(int32_t), SOL_SOCKET, SCM_RIGHTS };
+
+            memcpy(cbuf + coff, &h, sizeof(h));
+            coff += CMSG_ALIGN(h.len);
+        }
+        for (i = 0; i < (size_t)ctl->nfiles; i++)
             if (ctl->files[i]) sys_file_put(ctl->files[i]);
         ctl->nfiles = 0;
     }
