@@ -152,7 +152,6 @@ struct ext2_sb_info {
     mutex_t     sb_lock;                        /* superblock fields (orphan list, state) */
     uint32_t    sync_owner;                     /* pid inside sync_lock, for ext2_debug.c */
     mutex_t     sync_lock;                      /* one flush at a time */
-    mutex_t     ialloc_lock;                    /* inode number choice (group scan) */
 
     spinlock_t  bc_lock;                        /* block cache */
     struct ebuf *bc_hash[1u << EXT2_BC_HASH_BITS];
@@ -232,7 +231,6 @@ void ext2_nlink_add(struct inode *i, int delta);
 void ext2_nlink_set(struct inode *i, uint32_t n);
 int  ext2_orphan_add(struct inode *i);
 int  ext2_orphan_cleanup(struct ext2_sb_info *sbi);
-void ext2_inode_free_all(struct inode *i);
 
 /* ---- ext2_dir.c ------------------------------------------------------------------------------------------ */
 int  ext2_dir_lookup(struct inode *dir, const char *name, size_t len, uint32_t *ino);
@@ -259,7 +257,6 @@ int  ext2_symlink_read(struct inode *i, char *buf, size_t size);
 /* ---- ext2.c ---------------------------------------------------------------------------------------------- */
 int  ext2_sync_fs(struct ext2_sb_info *sbi);
 int  ext2_settle(struct ext2_sb_info *sbi);                         /* file data, then the blocks that renames tie together */
-void ext2_gd_dirty(struct ext2_sb_info *sbi, uint32_t g);
 struct ext2_super *ext2_sb_get(struct ext2_sb_info *sbi, struct ebuf **hold);
 extern const struct inode_ops ext2_iops;
 

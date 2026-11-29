@@ -58,7 +58,8 @@ def build(build_dir, jobs):
 
 
 def qemu_cmd(args, iso, disk, com1, com2):
-    cmd = [args.qemu, "-display", "none", "-m", str(args.memory), "-cdrom", str(iso), "-hda", str(disk),
+    cmd = [args.qemu, "-display", "none", "-m", str(args.memory), "-cdrom", str(iso),
+           "-drive", "file=%s,if=none,id=root,format=raw" % disk, "-device", "virtio-blk-pci,drive=root,disable-legacy=on",
            "-boot", "d", "-snapshot", "-no-reboot", "-nic", "user,model=e1000",
            "-serial", "unix:%s,server=on,wait=off" % com1, "-serial", "unix:%s,server=on,wait=off" % com2,
            "-monitor", "none"]
