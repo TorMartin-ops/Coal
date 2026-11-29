@@ -335,6 +335,94 @@ static void test_virtio_liar(void) {
     CHECK(r == 0);
 }
 
+//============================================================================
+// M2: a failed vsock connect must give its receive ring back
+//============================================================================
+
+static unsigned long free_ram(void) {
+    unsigned long si[16] = { 0 };
+    __sc(SYS_SYSINFO, (long)si, 0, 0, 0, 0);
+    return si[5];                                               /* freeram follows uptime, loads[3] and totalram */
+}
+
+static void test_vsock_connect_leak(void) {
+    struct { unsigned short fam, pad; unsigned port, cid; unsigned char zero[4]; } a = { 40, 0, 4999, 2, { 0 } };
+    int fd = (int)__sc(SYS_SOCKET, 40, SOCK_STREAM, 0, 0, 0);
+
+    if (fd < 0) { printf("sec_test: vsock_connect_leak skipped (no vsock device)\n"); return; }
+    unsigned long before = free_ram();
+    for (int i = 0; i < 40; i++) __sc(SYS_CONNECT, fd, (long)&a, sizeof a, 0, 0);       /* nobody listens: refused */
+    unsigned long used = before - free_ram();
+    CHECK(used < 40ul * 65536 / 4);                             /* 40 leaked 64 KiB rings would be 2.5 MiB */
+    close(fd);
+}
+
+//============================================================================
+// M4, M6, M10, M11: accounting, padding, and arithmetic on user-supplied numbers
+//============================================================================
+
+static void test_unix_empty_messages(void) {
+    int sv[2], pv[2];
+    char c;
+
+    CHECK(__sc(SYS_SOCKETPAIR, AF_UNIX, SOCK_STREAM, 0, (long)sv, 0) == 0);
+    CHECK(__sc(SYS_SENDTO, sv[0], (long)&c, 0, 0, 0) == 0);               /* queues nothing: not an end of file */
+    CHECK(__sc(SYS_RECVFROM, sv[1], (long)&c, 1, 0x40 /* MSG_DONTWAIT */, 0) == -EAGAIN);
+    CHECK(__sc(SYS_SENDTO, sv[0], (long)"x", 1, 0, 0) == 1);
+    CHECK(__sc(SYS_RECVFROM, sv[1], (long)&c, 1, 0, 0) == 1 && c == 'x');
+
+    CHECK(__sc(SYS_SOCKETPAIR, AF_UNIX, 5 /* SOCK_SEQPACKET */, 0, (long)pv, 0) == 0);
+    int queued = 0;
+    for (int i = 0; i < 100000; i++) {                                    /* the queue must fill: no unbounded growth */
+        long r = __sc(SYS_SENDTO, pv[0], (long)&c, 0, 0x40, 0);
+        if (r == -EAGAIN) break;
+        CHECK(r == 0);
+        queued++;
+    }
+    CHECK(queued > 0 && queued < 100000);
+    for (int i = 0; i < queued; i++) CHECK(__sc(SYS_RECVFROM, pv[1], (long)&c, 1, 0x40, 0) == 0);
+    CHECK(__sc(SYS_RECVFROM, pv[1], (long)&c, 1, 0x40, 0) == -EAGAIN);    /* drained: the counters are back at zero */
+    CHECK(__sc(SYS_SENDTO, pv[0], (long)&c, 0, 0x40, 0) == 0);            /* and the sender can queue again */
+    close(sv[0]); close(sv[1]); close(pv[0]); close(pv[1]);
+}
+
+static void test_getdents_padding(void) {
+    static unsigned char buf[4096];
+    int fd = (int)__sc(SYS_OPEN, (long)"/", 0, 0, 0, 0);
+    long n;
+
+    CHECK(fd >= 0);
+    memset(buf, 0xAA, sizeof buf);
+    n = __sc(SYS_GETDENTS64, fd, (long)buf, sizeof buf, 0, 0);
+    CHECK(n > 0);
+    for (long off = 0; off < n;) {
+        unsigned short reclen = *(unsigned short *)(buf + off + 16);
+        const char *name = (const char *)buf + off + 19;
+        long used = 19 + (long)strlen(name) + 1;
+
+        CHECK(reclen >= used && off + reclen <= n);
+        for (long i = used; i < reclen; i++) CHECK(buf[off + i] == 0);    /* padding must not leak stale bytes */
+        off += reclen;
+    }
+    close(fd);
+}
+
+static void test_wait_nanosleep_edges(void) {
+    struct { long sec, nsec; } far = { 0x7fffffffffffffffL, 999999999 }, bad = { 1, 1000000000L };
+
+    CHECK(__sc(SYS_WAIT4, -2147483647 - 1, 0, 1 /* WNOHANG */, 0, 0) == -ESRCH);
+    CHECK(__sc(SYS_CLOCK_NANOSLEEP, 1, 0, (long)&bad, 0, 0) == -EINVAL);
+    far.sec = 1;                                                           /* absolute deadline in the past: returns */
+    CHECK(__sc(SYS_CLOCK_NANOSLEEP, 1, 1, (long)&far, 0, 0) == 0);
+    far.sec = 0x7fffffffffffffffL;                                         /* absolute deadline that wraps: must not return at once */
+    pid_t kid = fork();
+    if (kid == 0) { __sc(SYS_CLOCK_NANOSLEEP, 1, 1, (long)&far, 0, 0); _exit(7); }
+    msleep(100);
+    CHECK(waitpid(kid, NULL, WNOHANG) == 0);                               /* still asleep */
+    kill(kid, SIGKILL);
+    waitpid(kid, NULL, 0);
+}
+
 typedef void (*test_fn)(void);
 
 int main(int argc, char **argv) {
@@ -342,7 +430,9 @@ int main(int argc, char **argv) {
         { "accept_emfile", test_accept_emfile }, { "socketpair_emfile", test_socketpair_emfile },
         { "cmsg_wrap", test_cmsg_wrap }, { "scm_chain", test_scm_chain },
         { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race },
-        { "virtio_liar", test_virtio_liar },
+        { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
+        { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
+        { "wait_nanosleep_edges", test_wait_nanosleep_edges },
     };
 
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
