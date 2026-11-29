@@ -1189,6 +1189,9 @@ static int unixfs_getattr(vnode_t *v, struct kstat *st) {
 
 static void unixfs_set_nonblock(vnode_t *v, bool on) { ((struct usock *)v->data)->nonblock = on; }
 
+/* The one queue of all unix sockets: another socket's activity can show as a new edge (a spurious extra report only). */
+static uint64_t unixfs_poll_seq(vnode_t *v) { (void)v; return __atomic_load_n(&unix_wq.gen, __ATOMIC_RELAXED); }
+
 static uint32_t unixfs_poll(vnode_t *v) {
     struct usock *u = v->data;
     uint32_t ev = 0;
@@ -1250,4 +1253,5 @@ static vfs_driver_t unixfs = {
     .ioctl = unixfs_ioctl,
     .set_nonblock = unixfs_set_nonblock,
     .poll = unixfs_poll,
+    .poll_seq = unixfs_poll_seq,
 };

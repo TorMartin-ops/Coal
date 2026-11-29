@@ -58,6 +58,11 @@ static inline uart_t *uart_get(int port) {
     return (port == SERIAL_COM1 || port == SERIAL_COM2) ? &g_uart[port] : NULL;
 }
 
+uint32_t serial_port_rx_seq(int port) {
+    uart_t *u = uart_get(port);
+    return u ? __atomic_load_n(&u->rx_wait.gen, __ATOMIC_RELAXED) : 0;
+}
+
 static inline uint32_t ring_count(uint32_t head, uint32_t tail) { return head - tail; }
 
 void serial_init(int port) {

@@ -570,6 +570,8 @@ static void sockfs_set_nonblock(vnode_t *v, bool on) {
     ((struct sock *)v->data)->nonblock = on;
 }
 
+static uint64_t sockfs_poll_seq(vnode_t *v) { return __atomic_load_n(&((struct sock *)v->data)->wq.gen, __ATOMIC_RELAXED); }
+
 static uint32_t sockfs_poll(vnode_t *v) {
     struct sock *s = v->data;
     if (s->ops) return s->ops->poll(s);
@@ -644,4 +646,5 @@ static vfs_driver_t sockfs = {
     .ioctl = sockfs_ioctl,
     .set_nonblock = sockfs_set_nonblock,
     .poll = sockfs_poll,
+    .poll_seq = sockfs_poll_seq,
 };

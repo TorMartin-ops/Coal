@@ -82,9 +82,16 @@ static int devfs_ioctl(vnode_t *v, uint32_t cmd, void *arg) {
     return o && o->ioctl ? o->ioctl(o->priv, cmd, arg) : -ENOTTY;
 }
 
+static uint64_t devfs_poll_seq(vnode_t *v);
+
 static uint32_t devfs_poll(vnode_t *v) {
     const devfs_char_ops_t *o = ops_of(v);
     return o && o->poll ? o->poll(o->priv) : POLLIN | POLLOUT;
+}
+
+static uint64_t devfs_poll_seq(vnode_t *v) {
+    const devfs_char_ops_t *o = ops_of(v);
+    return o && o->poll_seq ? o->poll_seq(o->priv) : 0;
 }
 
 static int devfs_readdir(vnode_t *dir, off_t *pos, struct vfs_dirent *out) {
@@ -129,6 +136,7 @@ static vfs_driver_t devfs_driver = {
     .write = devfs_write,
     .ioctl = devfs_ioctl,
     .poll = devfs_poll,
+    .poll_seq = devfs_poll_seq,
     .readdir = devfs_readdir,
     .getattr = devfs_getattr,
 };
@@ -168,6 +176,8 @@ static ssize_t serial_dev_write(void *priv, const void *buf, size_t len) {
 }
 
 static uint32_t console_poll(void *priv) { return POLLOUT | (tty_readable() ? POLLIN : 0); }
+static uint64_t console_poll_seq(void *priv) { return tty_poll_seq(); }
+static uint64_t serial_dev_poll_seq(void *priv) { return serial_port_rx_seq((int)(uintptr_t)priv); }
 static uint32_t serial_dev_poll(void *priv) { return POLLOUT | (serial_port_rx_available((int)(uintptr_t)priv) ? POLLIN : 0); }
 
 static ssize_t null_read(void *priv, void *buf, size_t len) { return 0; }
@@ -181,13 +191,13 @@ static ssize_t random_read(void *priv, void *buf, size_t len) {
 }
 static ssize_t random_write(void *priv, const void *buf, size_t len) { random_add(buf, len); return (ssize_t)len; }
 
-static const devfs_char_ops_t console_ops = { console_read, console_write, console_ioctl, NULL, (5 << 8) | 1, console_poll };
-static const devfs_char_ops_t null_ops    = { null_read, sink_write, NULL, NULL, (1 << 8) | 3, NULL };
-static const devfs_char_ops_t zero_ops    = { zero_read, sink_write, NULL, NULL, (1 << 8) | 5, NULL };
-static const devfs_char_ops_t random_ops  = { random_read, random_write, NULL, NULL, (1 << 8) | 8, NULL };
-static const devfs_char_ops_t urandom_ops = { random_read, random_write, NULL, NULL, (1 << 8) | 9, NULL };
-static const devfs_char_ops_t ttyS0_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM1, (4 << 8) | 64, serial_dev_poll };
-static const devfs_char_ops_t ttyS1_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM2, (4 << 8) | 65, serial_dev_poll };
+static const devfs_char_ops_t console_ops = { console_read, console_write, console_ioctl, NULL, (5 << 8) | 1, console_poll, console_poll_seq };
+static const devfs_char_ops_t null_ops    = { null_read, sink_write, NULL, NULL, (1 << 8) | 3, NULL, NULL };
+static const devfs_char_ops_t zero_ops    = { zero_read, sink_write, NULL, NULL, (1 << 8) | 5, NULL, NULL };
+static const devfs_char_ops_t random_ops  = { random_read, random_write, NULL, NULL, (1 << 8) | 8, NULL, NULL };
+static const devfs_char_ops_t urandom_ops = { random_read, random_write, NULL, NULL, (1 << 8) | 9, NULL, NULL };
+static const devfs_char_ops_t ttyS0_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM1, (4 << 8) | 64, serial_dev_poll, serial_dev_poll_seq };
+static const devfs_char_ops_t ttyS1_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM2, (4 << 8) | 65, serial_dev_poll, serial_dev_poll_seq };
 
 int devfs_init(void) {
     int rc = vfs_register_driver(&devfs_driver);

@@ -64,6 +64,8 @@ ssize_t tty_read(void *buf, size_t len);
 
 /** True when a read would not block (including end of file). */
 bool tty_readable(void);
+/** Counts input wake-ups of the console tty (edge-triggered epoll). */
+uint32_t tty_poll_seq(void);
 
 /** Writes to the screen. Returns len. */
 ssize_t tty_write(const void *buf, size_t len);

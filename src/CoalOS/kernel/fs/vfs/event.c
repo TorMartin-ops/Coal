@@ -101,12 +101,13 @@ static uint32_t eventfd_poll(vnode_t *v) {
     return ev;
 }
 
+static uint64_t eventfd_seq(vnode_t *v) { return __atomic_load_n(&((struct eventfd *)v->data)->wait.gen, __ATOMIC_RELAXED); }
 static int eventfd_close(vnode_t *v) { kfree(v->data); return 0; }
 static void eventfd_nonblock(vnode_t *v, bool on) { ((struct eventfd *)v->data)->nonblock = on; }
 
 static vfs_driver_t eventfd_driver = {
     .fs_name = "eventfd", .open = anon_open, .close = eventfd_close, .read = eventfd_read, .write = eventfd_write,
-    .getattr = anon_getattr, .poll = eventfd_poll, .set_nonblock = eventfd_nonblock,
+    .getattr = anon_getattr, .poll = eventfd_poll, .poll_seq = eventfd_seq, .set_nonblock = eventfd_nonblock,
 };
 
 int sys_eventfd(uint32_t initval, bool semaphore, int oflags) {
@@ -191,6 +192,8 @@ static uint32_t timerfd_poll(vnode_t *v) {
     return ev;
 }
 
+static uint64_t timerfd_seq(vnode_t *v) { return __atomic_load_n(&((struct timerfd *)v->data)->wait.gen, __ATOMIC_RELAXED); }
+
 static int timerfd_close(vnode_t *v) {
     struct timerfd *t = v->data;
 
@@ -203,7 +206,7 @@ static void timerfd_nonblock(vnode_t *v, bool on) { ((struct timerfd *)v->data)-
 
 static vfs_driver_t timerfd_driver = {
     .fs_name = "timerfd", .open = anon_open, .close = timerfd_close, .read = timerfd_read, .getattr = anon_getattr,
-    .poll = timerfd_poll, .set_nonblock = timerfd_nonblock,
+    .poll = timerfd_poll, .poll_seq = timerfd_seq, .set_nonblock = timerfd_nonblock,
 };
 
 int sys_timerfd_create(int clockid, int oflags) {
@@ -321,12 +324,14 @@ static ssize_t signalfd_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static uint32_t signalfd_poll(vnode_t *v) { return sigfd_ready(v->data) ? POLLIN : 0; }
+/* One queue serves every signalfd, so the counter is shared by them: another signalfd's signal can show as a new edge. */
+static uint64_t signalfd_seq(vnode_t *v) { (void)v; return __atomic_load_n(&g_sigfd_wait.gen, __ATOMIC_RELAXED); }
 static int signalfd_close(vnode_t *v) { __atomic_fetch_sub(&g_sigfds, 1, __ATOMIC_ACQ_REL); kfree(v->data); return 0; }
 static void signalfd_nonblock(vnode_t *v, bool on) { ((struct signalfd *)v->data)->nonblock = on; }
 
 static vfs_driver_t signalfd_driver = {
     .fs_name = "signalfd", .open = anon_open, .close = signalfd_close, .read = signalfd_read, .getattr = anon_getattr,
-    .poll = signalfd_poll, .set_nonblock = signalfd_nonblock,
+    .poll = signalfd_poll, .poll_seq = signalfd_seq, .set_nonblock = signalfd_nonblock,
 };
 
 int sys_signalfd(int fd, uint64_t mask, int oflags) {
@@ -356,8 +361,7 @@ struct epitem {
     int fd;
     const file_t *file;             /* identifies the open file; no reference is held */
     uint32_t events, last;          /* last: the events seen at the previous scan, for edge triggering */
-    uint32_t gen;                   /* drv_wake_gen at that scan: after a wake-up everything ready counts as a new edge */
-    uint64_t seq;                   /* the file's poll_seq at that scan, when it has one (then it replaces gen) */
+    uint64_t seq;                   /* the file's poll_seq at that scan: when it changed, everything ready counts as a new edge */
     uint64_t data;
     bool disabled;                  /* EPOLLONESHOT fired */
 };
@@ -400,9 +404,8 @@ static int epoll_scan_locked(struct epoll *ep, struct epoll_event *out, int max)
         pp = &it->next;
         ev &= it->events | EPOLLERR | EPOLLHUP;
         if (it->disabled || n >= max) { if (it->events & EPOLLET) it->last = ev; continue; }
-        uint32_t gen = __atomic_load_n(&drv_wake_gen, __ATOMIC_RELAXED);
         uint64_t seq = 0;
-        bool same = gen == it->gen;
+        bool same = true;                           /* a file without a counter reports only bits that newly became set */
 
         if (it->events & EPOLLET) {
             sys_file_t *sf = sys_file_get(it->fd);
@@ -414,7 +417,7 @@ static int epoll_scan_locked(struct epoll *ep, struct epoll_event *out, int max)
             if (sf) sys_file_put(sf);
         }
         uint32_t report = (it->events & EPOLLET) ? ev & ~(same ? it->last : 0) : ev;
-        if (it->events & EPOLLET) it->last = ev, it->gen = gen, it->seq = seq;
+        if (it->events & EPOLLET) it->last = ev, it->seq = seq;
         if (!report) continue;
         out[n++] = (struct epoll_event){ .events = ev, .data = it->data };
         if (it->events & EPOLLONESHOT) it->disabled = true;

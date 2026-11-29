@@ -128,6 +128,8 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
     return done ? (ssize_t)done : rc;
 }
 
+static uint64_t hvc_poll_seq(void *priv) { return __atomic_load_n(&((hvc_t *)priv)->rx_wait.gen, __ATOMIC_RELAXED); }
+
 static uint32_t hvc_poll(void *priv) {
     hvc_t *c = priv;
     uintptr_t fl = local_irq_save();
@@ -178,7 +180,7 @@ static int console_probe(virtio_device_t *d) {
 
     strcpy(c->name, "hvc0");
     c->name[3] = (char)('0' + g_ncons);
-    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll };
+    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq };
     if (devfs_register_char(c->name, &c->ops) != 0) return -1;
     g_cons[g_ncons++] = c;
     d->priv = c;

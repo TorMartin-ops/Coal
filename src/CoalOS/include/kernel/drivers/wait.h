@@ -16,6 +16,7 @@
 
 typedef struct drv_waitq {
     tcb_t *head;
+    uint32_t gen;               /* drv_wake_all() calls on this queue: edge-triggered epoll compares it (see poll_seq) */
 } drv_waitq_t;
 
 /** Blocks the current task until drv_wake_all(). Caller must have IRQs disabled.
@@ -44,8 +45,5 @@ void drv_wake_all(drv_waitq_t *q);
 
 /** Queue of tasks waiting in poll(2); woken by every drv_wake_all(). */
 extern drv_waitq_t drv_poll_queue;
-
-/** Counts drv_wake_all() calls: a changed value means something may have become ready (epoll edge triggering). */
-extern uint32_t drv_wake_gen;
 
 #endif /* KERNEL_DRIVERS_WAIT_H */
