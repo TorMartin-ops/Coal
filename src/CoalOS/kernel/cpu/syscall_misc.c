@@ -133,8 +133,11 @@ long sc_clock_nanosleep(uint32_t clk, uint32_t flags, uintptr_t ureq, uintptr_t 
     if (rc) return rc;
     if (flags & TIMER_ABSTIME) {
         int64_t now = (int64_t)(clk == CLOCK_REALTIME ? clock_realtime_ns() : clock_monotonic_ns());
-        int64_t left = req.tv_sec * (int64_t)NSEC_PER_SEC + req.tv_nsec - now;
+        int64_t abs_ns, left;
 
+        if (__builtin_mul_overflow(req.tv_sec, (int64_t)NSEC_PER_SEC, &abs_ns) ||
+            __builtin_add_overflow(abs_ns, req.tv_nsec, &abs_ns)) abs_ns = INT64_MAX;       /* saturate: sleep "forever" */
+        left = abs_ns - now;
         if (left <= 0) return 0;
         req = (struct linux_timespec){ left / (int64_t)NSEC_PER_SEC, left % (int64_t)NSEC_PER_SEC };
         urem = 0;                                       /* an absolute sleep reports no remainder */

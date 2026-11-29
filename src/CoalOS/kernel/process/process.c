@@ -525,7 +525,7 @@ static bool wait_matches(const tgroup_t *me, const tgroup_t *c, int pid) {
     if (pid > 0) return c->tgid == (uint32_t)pid;
     if (pid == -1) return true;
     if (pid == 0) return c->pgid == me->pgid;
-    return c->pgid == (uint32_t)-pid;
+    return c->pgid == 0u - (uint32_t)pid;
 }
 
 int process_waitpid(int pid, int *status, int options) {

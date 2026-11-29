@@ -96,6 +96,7 @@ void proc_exec_reset(pcb_t *p) {
 long sc_wait4(int32_t pid, uintptr_t ustatus, uint32_t options, uintptr_t rusage) {
     int status = 0;
 
+    if (pid == INT32_MIN) return -ESRCH;                /* -pid would overflow; Linux answers ESRCH as well */
     if (options & ~(uint32_t)(WNOHANG | WUNTRACED | WALL_OPTIONS)) return -EINVAL;
     if (ustatus && !access_ok(VERIFY_WRITE, (void *)ustatus, sizeof(status))) return -EFAULT;
 

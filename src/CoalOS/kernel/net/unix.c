@@ -670,7 +670,7 @@ int unix_shutdown(sys_file_t *sf, int how) {
 //============================================================================
 
 static bool rx_full(const struct usock *t, size_t add) {
-    if (t->type == SOCK_DGRAM) return t->rx_count >= DGRAM_QLEN || (t->rx_bytes && t->rx_bytes + add > t->rcvbuf);
+    if (t->type != SOCK_STREAM) return t->rx_count >= DGRAM_QLEN || (t->rx_bytes && t->rx_bytes + add > t->rcvbuf);
     return t->rx_bytes >= t->rcvbuf;
 }
 
@@ -698,6 +698,14 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
         if (rc) return rc;
     }
     if ((dgram || u->type == SOCK_SEQPACKET) && len > u->sndbuf - 32) { put_ref(t); return -EMSGSIZE; }
+    if (u->type == SOCK_STREAM && len == 0) {           /* Linux queues nothing: an empty message would read as end of file */
+        fl = lock();
+        t = u->peer;
+        rc = !u->connected ? -ENOTCONN : (u->shut_wr || !t || t->closed || t->shut_rd) ? -EPIPE : 0;
+        unlock(fl);
+        if (rc == -EPIPE && !(flags & MSG_NOSIGNAL)) signal_send_thread(get_current_process(), SIGPIPE);
+        return rc;
+    }
     dl_init(&dl, u->sndtimeo_ms);
     do {
         size_t n = u->type == SOCK_STREAM ? (len - sent < STREAM_CHUNK ? len - sent : STREAM_CHUNK) : len;
