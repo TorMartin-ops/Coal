@@ -135,13 +135,10 @@ def _image(base_disk):
             return img
         tree = _tree()
         with tempfile.TemporaryDirectory(dir=CACHE) as t:
-            stage = os.path.join(t, "root")
-            os.mkdir(stage)
-            subprocess.run([ext2img.mkext2().tool("debugfs"), "-R", "rdump / " + stage, base_disk], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            shutil.copytree(tree + "/bin", os.path.join(stage, "py", "bin"), symlinks=True)
-            shutil.copytree(tree + "/lib", os.path.join(stage, "py", "lib"), symlinks=True)
-            ext2img.mkext2().build(stage, img, size_mib=IMAGE_MB)
+            extra = os.path.join(t, "extra")
+            shutil.copytree(tree + "/bin", os.path.join(extra, "py", "bin"), symlinks=True)
+            shutil.copytree(tree + "/lib", os.path.join(extra, "py", "lib"), symlinks=True)
+            ext2img.rebuild(base_disk, img, extra, size_mib=IMAGE_MB)
         with open(img + ".key", "w") as f:
             f.write(key)
     return img

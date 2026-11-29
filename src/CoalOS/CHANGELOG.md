@@ -11,7 +11,8 @@
 - Tests: every guest run uses a private disk copy and must leave a clean `e2fsck -fn` image; `ext2_test`; ATA, FAT and
   microvm smoke suites; a user-space harness with a differential fuzz against the host file system; a power-cut suite
   (QEMU `blklogwrites`, seeded cuts, `e2fsck -fn/-fy`, read-back of fsynced files in Coal); an ext2 variant of the
-  difftest fuzzer.
+  difftest fuzzer; `ext2_full` (ENOSPC on blocks and inodes, 8 MiB image); `ext2/xcheck` (debugfs and mke2fs cross-checks).
+- Boot options `coal.flush=MS` (0 turns the flusher off) and `coal.ext2wd=SECONDS` (ext2 diagnostic watchdog).
 - Security audit 2026-11 (`docs/security/audit-2026-11.md`): `accept` and `socketpair` reserve the descriptor before
   consuming the connection (use after free at `EMFILE`); `rt_sigreturn` validates selectors, RFLAGS, addresses and
   the MXCSR of the FXSAVE image, and a faulting `iretq` becomes a user fault; user GS and FS bases are read without a

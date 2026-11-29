@@ -22,7 +22,8 @@ SH = "/bin/sh"
 NOT_TESTS = {"coalbox": "applet multi-call binary", "init": "PID 1", "shell": "installed as /bin/sh", "snake": "game",
              "agentd": "exercised by the gateway suites", "coalbench": "bench suite", "coalbench_null": "bench helper",
              "ksan_test": "debug kernel only: run by the debug suite", "fuzz_executor": "debug kernel only: the fuzzer's guest",
-             "ext2_crash": "the workload of ext2/crash_qemu", "ext2_verify": "the reader of ext2/crash_qemu"}
+             "ext2_crash": "the workload of ext2/crash_qemu", "ext2_verify": "the reader of ext2/crash_qemu",
+             "ext2_walk": "driven by ext2/xcheck", "ext2_full": "run on a small image by guest/ext2_full"}
 
 
 def oom_rounds(text):
@@ -31,8 +32,14 @@ def oom_rounds(text):
     return None if n == 20 else "the OOM killer logged %d lines, expected 20" % n
 
 
-def guest(name, argv, expect=None, memory=128, profile="virtio", budget=120, cost=1.0, tags=(), fs="ext2", **kw):
-    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget, fs=fs),
+def _small_image(base):
+    """The base disk's files on an 8 MiB volume with 1 KiB blocks and few inodes, so that it fills quickly."""
+    from . import ext2img
+    return ext2img.derived(base, "small-8m", size_mib=8, block_size=1024, inode_ratio=4096)
+
+
+def guest(name, argv, expect=None, memory=128, profile="virtio", budget=120, cost=1.0, tags=(), fs="ext2", image=None, **kw):
+    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget, fs=fs, image=image),
                 deterministic=kw.pop("deterministic", True), cost_s=cost, tags=("guest",) + tuple(tags),
                 needs=("qemu", "e2fsprogs") if fs == "ext2" else ("qemu", "mtools"),
                 expect=expect, count=kw.pop("count", CHECKS), **kw)
@@ -55,6 +62,8 @@ def guest_tests():
         guest("fs_stress_ext2", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
               tags=("ext2",)),
         guest("ext2_test", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=3, tags=("ext2",)),
+        guest("ext2_full", ["/usr/bin/ext2_full"], expect=r"ext2_full: \d+ checks, 0 failed", cost=5, budget=300, tags=("ext2",),
+              image=_small_image),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),
         guest("kernel_test_oom", ["/usr/bin/kernel_test", "oom"], expect=r"kernel_test: \d+ checks, 0 failed",
               cost=5, budget=600, check=oom_rounds,
@@ -166,7 +175,9 @@ def ext2_tests():
             host("ext2", "crash_qemu_flusher", ["tools/ext2crash/crash.py", "--image", img, "--qemu", "--build", "{build}", "--seeds", "4",
                                                 "--cuts", "24", "--guest-verify", "4", "--flush", "1000"], 240,
                  tags=t + ("crash",), qemu=True, deterministic=False, needs=("e2fsprogs", "gcc"),
-                 count=re.compile(r"crash: (\d+) cuts, 0 problems"))]
+                 count=re.compile(r"crash: (\d+) cuts, 0 problems")),
+            host("ext2", "xcheck", ["tools/ext2host/xcheck.py", "--build", "{build}"], 240, tags=t, qemu=True, deterministic=True,
+                 needs=("e2fsprogs", "gcc"), count=re.compile(r"xcheck: (\d+) checks, 0 failed"))]
 
 
 def fuzz_tests():

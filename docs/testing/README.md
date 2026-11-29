@@ -46,7 +46,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | `unit` | host-only: gateway codec, HTTP, agentd on a pty, MCP server, fuzzing, conformance corpus on this host, syscall numbers, the kit's own tests | verdict (frames: output too) |
 | `ata` | `hello`, `syscall_test`, `fs_stress` on an ext2 root behind the ATA controller | verdict and output |
 | `fat` | the same on a FAT16 root (`rootfstype=fat`): the FAT driver's smoke suite | verdict and output |
-| `ext2` | `fuzz_host`: the ext2 driver in a user-space harness against the host file system on mke2fs images (1/2/4 KiB blocks, 128/256 byte inodes), then `e2fsck -fn`. `crash_host`, `crash_qemu`: power-cut suite, see below | `fuzz_host`, `crash_host`: verdict and output; `crash_qemu`: verdict |
+| `ext2` | `fuzz_host`: the ext2 driver in a user-space harness against the host file system on mke2fs images (1/2/4 KiB blocks, 128/256 byte inodes), then `e2fsck -fn`. `crash_host`, `crash_qemu`, `crash_qemu_flusher`: power-cut suite, see below. `xcheck`: files written by Coal read by `debugfs`, and `mke2fs` images (1/2/4 KiB, 128/256 byte inodes, default features) read by Coal. Guest `ext2_full`: block and inode exhaustion (ENOSPC) on an 8 MiB image | `fuzz_host`, `crash_host`: verdict and output; `crash_qemu`: verdict |
 | `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `sec_test` (one case per security finding; `sec_test NAME` runs one), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
 | `virtio` | `hello`, `syscall_test`, `fs_stress` on a virtio-blk root | verdict and output |
 | `microvm` | the same on `-M microvm` with virtio-mmio | verdict and output |
@@ -144,4 +144,9 @@ of the writes since the last flush, which is what a drive with a volatile cache 
 
 `python3 tools/ext2crash/crash.py --image build/testkit/disk.pristine.img --seeds 8 --cuts 30 [--qemu --build build/testkit --guest-verify 4] [--keep DIR]`
 runs it by hand; `--keep` saves the log, the events and the image of every failing cut.
-`crash_qemu` is not bit-reproducible (the virtio completion order follows host timing), its verdict must be.
+`crash_qemu` runs with the flusher thread off (`coal.flush=0`) and a large guest budget: QEMU's `-icount sleep=off` warps virtual
+time to the next timer while the guest waits for host disk I/O, so under host load the budget is consumed by I/O latency (this was
+the seed-7 stall; it is not a deadlock, `coal.ext2wd=SECONDS` starts a watchdog that dumps lock owners and task wait states).
+The verdict and the printed output are identical between runs. The logged data bytes are not bit-identical, because guest
+timestamps in the inodes come from a clock that jumps with that warp. `crash_qemu_flusher` keeps the 1 s flusher on as a stress
+variant; its verdict must hold, its output is not compared.

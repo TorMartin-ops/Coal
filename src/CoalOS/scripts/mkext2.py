@@ -85,7 +85,7 @@ def state(image):
     return "unknown"
 
 
-def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=8192):
+def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=8192, features=FEATURES):
     tmp = tempfile.mkdtemp(prefix="mkext2-")
     stage = os.path.join(tmp, "root")
     try:
@@ -108,7 +108,7 @@ def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=
         with open(out, "wb") as f:
             f.truncate(size_mib << 20)                       # sparse
         cmd = [tool("mke2fs"), "-q", "-F", "-t", "ext2", "-b", str(block_size), "-I", str(inode_size), "-i", str(inode_ratio),
-               "-U", UUID, "-L", LABEL, "-O", FEATURES, "-E",
+               "-U", UUID, "-L", LABEL] + (["-O", features] if features else []) + ["-E",
                "hash_seed=%s,root_owner=0:0,lazy_itable_init=0,nodiscard" % HASH_SEED, "-d", stage, out]
         r = subprocess.run(cmd, capture_output=True, text=True, env=env())
         if r.returncode:
@@ -160,6 +160,7 @@ def main():
     b.add_argument("--size-mib", type=int, default=256)
     b.add_argument("--block-size", type=int, default=4096)
     b.add_argument("--inode-size", type=int, default=256)
+    b.add_argument("--features", default=FEATURES, help="mke2fs -O list (default: the driver's own set; empty: mke2fs's defaults)")
     i = sub.add_parser("inject")
     i.add_argument("image")
     i.add_argument("files", nargs="+", help="GUEST_PATH=HOST_FILE")
@@ -167,7 +168,7 @@ def main():
     c.add_argument("image")
     a = ap.parse_args()
     if a.cmd == "build":
-        build(a.tree or a.from_fat, a.out, a.size_mib, a.block_size, a.inode_size)
+        build(a.tree or a.from_fat, a.out, a.size_mib, a.block_size, a.inode_size, features=a.features)
     elif a.cmd == "inject":
         inject(a.image, dict(f.split("=", 1) for f in a.files))
     else:
