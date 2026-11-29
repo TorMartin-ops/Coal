@@ -39,8 +39,8 @@ static const virtio_transport_ops_t fake_ops = {
 static void drv_failed(virtio_device_t *d) { (void)d; g_failed_calls++; }
 static const virtio_driver_t fake_driver = { .name = "fake", .id = 0xFFFF, .failed = drv_failed };
 
-static int g_bad;
-#define EXPECT(cond) do { if (!(cond)) { LOG_ERROR("check failed: %s (line %d)", #cond, __LINE__); g_bad++; } } while (0)
+static int g_bad, g_first;
+#define EXPECT(cond) do { if (!(cond)) { LOG_ERROR("check failed: %s (line %d)", #cond, __LINE__); g_bad++; if (!g_first) g_first = __LINE__; } } while (0)
 
 /* The device completes `id` with `len`. */
 static void complete(virtqueue_t *vq, unsigned slot_idx, uint32_t id, uint32_t len) {
@@ -68,6 +68,7 @@ long virtio_selftest(void) {
     vq_sg_t out = { a, 16 }, in = { b, 32 }, two[2];
 
     g_bad = 0;
+    g_first = 0;
     if (!a || !b) return -ENOMEM;
 
     /* an honest device: chains come back in order with their cookies and the descriptors are reusable */
@@ -115,7 +116,7 @@ long virtio_selftest(void) {
     EXPECT(vq_get_buf(vq, &len) == (void *)0x31);
     complete(vq, 1, 0, 8);
     EXPECT(vq_get_buf(vq, &len) == NULL && d.failed);
-    EXPECT(vq_free(vq) == QSIZE - 4);                   /* the free list was not touched by the bogus completion */
+    EXPECT(vq_free(vq) == QSIZE - 2);                   /* the bogus completion freed nothing: only the first chain is back */
     teardown(&d);
 
     /* more bytes than the device-writable part holds */
@@ -148,5 +149,5 @@ long virtio_selftest(void) {
 
     kfree(a);
     kfree(b);
-    return g_bad;
+    return g_bad ? (long)g_first : 0;           /* the line of the first failed check */
 }

@@ -332,6 +332,7 @@ static void test_virtio_liar(void) {
     long r = __sc(0x1000, 100, 0, 0, 0, 0);
 
     if (r == -ENOSYS) { printf("sec_test: virtio_liar skipped (release kernel)\n"); return; }
+    if (r) printf("sec_test: virtio_selftest failed at line %ld\n", r);
     CHECK(r == 0);
 }
 
