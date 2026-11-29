@@ -197,6 +197,8 @@ static bool ring_readable(void) {
     return false;
 }
 
+uint32_t tty_poll_seq(void) { return __atomic_load_n(&g.waiters.gen, __ATOMIC_RELAXED); }
+
 bool tty_readable(void) {
     uintptr_t flags = local_irq_save();
     bool r = ring_readable();

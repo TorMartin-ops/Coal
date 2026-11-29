@@ -4,6 +4,7 @@
  */
 #include <kernel/fs/procfs.h>
 #include <kernel/fs/vfs/vfs.h>
+#include <kernel/fs/vfs/sys_file.h>
 #include <kernel/drivers/display/terminal.h>
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/lapic.h>
@@ -16,6 +17,7 @@
 #include <kernel/process/rlimit.h>
 #include <kernel/lib/string.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/cpu/linux_abi.h>
 #include <libc/stdarg.h>
 
 #define MAX_PIDS 64
@@ -23,7 +25,7 @@
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS };
 
 struct node {
     enum kind kind;
@@ -214,7 +216,11 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
                     leaf = 3;
                 }
             }
-            if (nc == leaf + 1 && kind == K_PIDDIR) {
+            if (nc == leaf + 1 && kind == K_PIDDIR && cl[leaf] == 2 && !strncmp(c[leaf], "fd", 2)) {   /* only the caller's own */
+                pcb_t *cur = get_current_process();
+                if (!cur || cur->tg->tgid != pi.tgid) return -EACCES;
+                kind = K_FDDIR;
+            } else if (nc == leaf + 1 && kind == K_PIDDIR) {
                 if (cl[leaf] == 6 && !strncmp(c[leaf], "status", 6)) kind = K_STATUS;
                 else if (cl[leaf] == 7 && !strncmp(c[leaf], "cmdline", 7)) kind = K_CMDLINE;
                 else if (cl[leaf] == 4 && !strncmp(c[leaf], "stat", 4)) kind = K_STAT;
@@ -249,7 +255,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
     static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
-    static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task" };
+    static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task", "fd" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
     out->type = DT_DIR;
@@ -268,10 +274,17 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
         strcpy(out->name, n->kind == K_SYSDIR ? "kernel" : "pid_max");
         out->type = n->kind == K_SYSDIR ? DT_DIR : DT_REG;
         out->ino = 200 + n->kind;
+    } else if (n->kind == K_FDDIR) {
+        int fds[256];
+        unsigned cnt = sys_fd_list(fds, 256);
+        if (i - 2 >= cnt) return 0;
+        pf(out->name, sizeof(out->name), "%d", fds[i - 2]);
+        out->type = DT_LNK;
+        out->ino = 3000 + (uint32_t)fds[i - 2];
     } else if (n->kind == K_PIDDIR) {
-        if (i - 2 >= 5) return 0;
+        if (i - 2 >= 6) return 0;
         strcpy(out->name, pid_names[i - 2]);
-        out->type = i - 2 == 4 ? DT_DIR : DT_REG;
+        out->type = i - 2 >= 4 ? DT_DIR : DT_REG;
         out->ino = 100 + i;
     } else if (i - 2 < 9) {
         strcpy(out->name, root_names[i - 2]);
@@ -314,6 +327,36 @@ static vfs_driver_t procfs_driver = {
     .getattr = procfs_getattr,
 };
 
+/* What /proc/<pid>/fd/N points to: the path of a file, or pipe:[n], socket:[n], anon_inode:[kind] for the rest. */
+static long fd_link(uint32_t pid, const char *num, char *buf, size_t size) {
+    pcb_t *cur = get_current_process();
+    uint32_t fd;
+    char *tmp;
+    int len;
+
+    if (!cur || cur->tg->tgid != pid) return -EACCES;                /* another process's table may change under us */
+    if (!parse_pid(num, strlen(num), &fd)) return -ENOENT;
+    sys_file_t *sf = sys_file_get((int)fd);
+    if (!sf) return -ENOENT;
+    if (!(tmp = kmalloc(PATH_MAX_SYS))) { sys_file_put(sf); return -ENOMEM; }
+    file_t *f = sf->vfs_file;
+    if (f->path.dentry && d_path(&f->path, tmp, PATH_MAX_SYS) >= 0) {
+        len = (int)strlen(tmp);
+    } else {
+        const char *drv = f->vnode->fs_driver && f->vnode->fs_driver->fs_name ? f->vnode->fs_driver->fs_name : "file";
+        unsigned long ino = (unsigned long)vfs_anon_ino(f->vnode);
+        if (!strcmp(drv, "pipefs")) len = pf(tmp, PATH_MAX_SYS, "pipe:[%lu]", ino);
+        else if (!strcmp(drv, "sockfs") || !strcmp(drv, "unixfs") || !strcmp(drv, "socket")) len = pf(tmp, PATH_MAX_SYS, "socket:[%lu]", ino);
+        else len = pf(tmp, PATH_MAX_SYS, "anon_inode:[%s]", drv);
+    }
+    sys_file_put(sf);
+    if (len < 0) { kfree(tmp); return -ENOENT; }
+    if ((size_t)len > size) len = (int)size;
+    memcpy(buf, tmp, (size_t)len);
+    kfree(tmp);
+    return len;
+}
+
 long procfs_readlink(const char *path, char *buf, size_t size) {
     uint32_t pid = 0;
     const char *p = path;
@@ -332,6 +375,7 @@ long procfs_readlink(const char *path, char *buf, size_t size) {
         if (!parse_pid(p, n, &pid) || p[n] != '/') return -ENOENT;
         p += n + 1;
     }
+    if (!strncmp(p, "fd/", 3)) return fd_link(pid, p + 3, buf, size);
     if (strcmp(p, "exe")) return -ENOENT;
     if (proc_info_get(pid, &pi) < 0 || !pi.exe[0]) return -ENOENT;
     size_t len = strlen(pi.exe);
@@ -341,3 +385,44 @@ long procfs_readlink(const char *path, char *buf, size_t size) {
 }
 
 int procfs_init(void) { return vfs_register_driver(&procfs_driver); }
+
+bool procfs_fd_name(const char *name, int *fd) {
+    static const struct { const char *n; int fd; } fixed[] = { { "/dev/stdin", 0 }, { "/dev/stdout", 1 }, { "/dev/stderr", 2 } };
+    const char *p = NULL;
+    uint32_t v;
+
+    for (unsigned i = 0; i < sizeof fixed / sizeof *fixed; i++)
+        if (!strcmp(name, fixed[i].n)) { *fd = fixed[i].fd; return true; }
+    if (!strncmp(name, "/dev/fd/", 8)) {
+        p = name + 8;
+    } else if (!strncmp(name, "/proc/self/fd/", 14)) {
+        p = name + 14;
+    } else if (!strncmp(name, "/proc/", 6)) {
+        pcb_t *cur = get_current_process();
+        size_t n = 0;
+        uint32_t pid;
+
+        while (name[6 + n] >= '0' && name[6 + n] <= '9') n++;
+        if (cur && parse_pid(name + 6, n, &pid) && pid == cur->tg->tgid && !strncmp(name + 6 + n, "/fd/", 4)) p = name + 6 + n + 4;
+    }
+    if (!p || !parse_pid(p, strlen(p), &v) || v > 0x7fffffff) return false;
+    *fd = (int)v;
+    return true;
+}
+
+long procfs_fd_reopen(int fd, uint32_t flags, uint32_t mode) {
+    sys_file_t *sf = sys_file_get(fd);
+    char *path = kmalloc(PATH_MAX_SYS);
+    bool by_path;
+    file_t *f;
+    long rc;
+
+    if (!path) return -ENOMEM;
+    if (!sf) { kfree(path); return -ENOENT; }
+    by_path = sf->vfs_file->path.dentry && d_path(&sf->vfs_file->path, path, PATH_MAX_SYS) >= 0;
+    sys_file_put(sf);
+    if (!by_path) { kfree(path); return sys_dupfd(fd, 0, (flags & O_CLOEXEC) != 0); }
+    rc = vfs_open_at(NULL, path, (int)(flags & ~(uint32_t)O_CLOEXEC), mode & 07777, &f);
+    kfree(path);
+    return rc ? rc : sys_install_file(f, 0, (flags & O_CLOEXEC) != 0);
+}

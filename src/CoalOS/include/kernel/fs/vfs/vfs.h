@@ -387,6 +387,7 @@ void           dput(struct dentry *d);
 void           d_delete(struct dentry *d);                                       /* unhash after unlink or rmdir */
 void           d_move(struct dentry *d, struct dentry *newparent, const char *name);
 struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len);    /* cached child, referenced */
+uint64_t       vfs_anon_ino(const vnode_t *v);                                   /* st_ino of a file without an inode */
 int            d_path(const struct path *p, char *buf, size_t size);             /* absolute path; -ENOENT if deleted */
 void           path_get(const struct path *p);
 void           path_put(struct path *p);

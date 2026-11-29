@@ -50,6 +50,8 @@ def parse(output, exit_code, signal, timed_out):
     return {"verdict": verdict, "exit": exit_code, "signal": signal or None, **counts, "first": first[:200]}
 
 
+TIMING_DIRS = {"clock_gettime"}
+ICOUNT_ARGS = "-accel tcg,thread=single -icount shift=6,sleep=on"
 _ISOLATE = []
 
 
@@ -150,13 +152,28 @@ def main(argv=None):
     from machine import GatewayMachine, slot
     dirs = sorted(d for d in os.listdir(os.path.join(a.ext, "ltp")) if not a.only or d in a.only)
     res = {"suite": "ltp", "tests": {}}
-    for i in range(0, len(dirs), a.batch):
+    # Directories whose verdict depends on how far the guest clock moves between two reads. The gateway's QEMU keeps
+    # the guest TSC on host wall time, so a busy host (CI, other slots) stalls the vCPU for tens of milliseconds and
+    # clock_gettime04's 5 ms bound fails although the kernel is right. These run in a boot of their own under
+    # -icount, where guest time follows executed instructions (sleep=on: idle time still follows the host, which the
+    # gateway's wget upload needs; sleep=off warps the clock by days while the guest waits for the host).
+    rest = [d for d in dirs if d not in TIMING_DIRS]
+    timing = [d for d in dirs if d in TIMING_DIRS]
+    batches = [(rest[i:i + a.batch], None) for i in range(0, len(rest), a.batch)] + ([(timing, ICOUNT_ARGS)] if timing else [])
+    for batch, qargs in batches:
         with slot():
+            saved = os.environ.get("COAL_QEMU_ARGS")
+            if qargs:
+                os.environ["COAL_QEMU_ARGS"] = qargs
             m = GatewayMachine(a.build_dir)
             try:
-                res["tests"].update(run(m, a.ext, dirs[i:i + a.batch], not a.no_host, a.timeout)["tests"])
+                res["tests"].update(run(m, a.ext, batch, not a.no_host, a.timeout)["tests"])
             finally:
                 m.close()
+                if saved is None:
+                    os.environ.pop("COAL_QEMU_ARGS", None)
+                else:
+                    os.environ["COAL_QEMU_ARGS"] = saved
     res["summary"] = summarize(res["tests"])
     if a.json:
         with open(a.json, "w") as f:

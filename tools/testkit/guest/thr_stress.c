@@ -83,7 +83,7 @@ static void *mm_worker(void *arg) {
         for (size_t o = 0; o < pages * PAGE; o += 64)
             if (p[o] != (unsigned char)(id * 31 + i + (long)o)) mm_bad++;
         munmap(p, pages * PAGE);
-        mm_done++;
+        __atomic_fetch_add(&mm_done, 1, __ATOMIC_RELAXED);        /* six threads: a plain increment can lose updates when preempted */
     }
     return NULL;
 }

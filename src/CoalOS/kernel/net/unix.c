@@ -85,9 +85,14 @@ struct usock {
     sys_file_t *gc_sf;
     unsigned gc_in;                         /* descriptors of this socket queued in messages (collector scratch) */
     bool gc_live, gc_acc;
+    uint32_t seq;                           /* readiness changes of this socket, for edge-triggered epoll (under unix_lock) */
 };
 
 static spinlock_t unix_lock;
+
+/* A state change that can alter readiness: the socket's own and, for a connection, the peer's (it may become writable). */
+static void touch(struct usock *u) { if (u) __atomic_fetch_add(&u->seq, 1, __ATOMIC_RELAXED); }
+static void touch2(struct usock *u) { touch(u); if (u) touch(u->peer); }
 static drv_waitq_t unix_wq;
 static bool unix_ready;
 static struct usock *abstract_names;
@@ -326,6 +331,7 @@ int unix_socketpair(int type_and_flags, int protocol, int fds[2]) {
     a->peer = b; b->peer = a;
     a->refs++; b->refs++;                       /* the peer pointers */
     a->connected = b->connected = true;
+    touch(a); touch(b);
     a->peercred = b->owncred;
     b->peercred = a->owncred;
     unlock(fl);
@@ -545,6 +551,7 @@ int unix_connect(sys_file_t *sf, const void *addr, size_t len) {
         deref_locked(me->peer, &dead);
         me->peer = NULL;
         me->connected = false;
+        touch(me);
         unlock(fl);
         reap(dead);
         return 0;
@@ -556,6 +563,7 @@ int unix_connect(sys_file_t *sf, const void *addr, size_t len) {
         deref_locked(me->peer, &dead);
         me->peer = t;                               /* the reference resolve() took */
         me->connected = true;
+        touch(me);
         me->peercred = t->owncred;
         unlock(fl);
         reap(dead);
@@ -580,6 +588,7 @@ int unix_connect(sys_file_t *sf, const void *addr, size_t len) {
             srv->rcvbuf = t->rcvbuf;
             srv->sndbuf = t->sndbuf;
             t->accq[t->acc_n++] = srv;             /* the queue owns the creation reference */
+            touch(t); touch(me);
             srv = NULL;
             rc = 0;
             break;
@@ -657,6 +666,7 @@ int unix_shutdown(sys_file_t *sf, int how) {
     if (how < SHUT_RD_F || how > SHUT_RDWR_F) return -EINVAL;
     fl = lock();
     {
+        touch2(u);
         if (how != SHUT_WR_F) { u->shut_rd = true; if (u->peer && u->type != SOCK_DGRAM) u->peer->shut_wr = true; }
         if (how != SHUT_RD_F) { u->shut_wr = true; if (u->peer && u->type != SOCK_DGRAM) u->peer->shut_rd = true; }
     }
@@ -743,6 +753,7 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
             t->rxq_tail = m;
             t->rx_bytes += n;
             t->rx_count++;
+            touch(t); touch(u);
             if (m->nfiles) __atomic_fetch_add(&queued_fd_msgs, 1, __ATOMIC_RELAXED);
             m = NULL;
         }
@@ -777,6 +788,7 @@ static void dequeue_locked(struct usock *u, struct umsg ***dead_tail) {
     u->rxq = m->next;
     if (!u->rxq) u->rxq_tail = NULL;
     u->rx_count--;
+    touch2(u);
     m->next = NULL;
     **dead_tail = m;
     *dead_tail = &m->next;
@@ -809,6 +821,7 @@ static size_t stream_take(struct usock *u, uint8_t *out, size_t room, struct uni
         }
         m->off += n;
         u->rx_bytes -= n;
+        touch2(u);
         if (m->off < m->len) break;
         dequeue_locked(u, dead_tail);
         m = u->rxq;
@@ -1125,6 +1138,7 @@ static int unixfs_close(vnode_t *v) {
     u->closed = true;
     unhash_locked(u);
     peer = u->peer;
+    touch(u); touch(peer);
     u->peer = NULL;                                 /* u's reference on peer is dropped below */
     unread = u->rxq != NULL;
     rx = u->rxq;
@@ -1150,6 +1164,7 @@ static int unixfs_close(vnode_t *v) {
 
         c->peer = NULL;
         c->closed = true;
+        touch(cl);
         if (cl && cl->peer == c) {
             cl->peer = NULL;
             cl->shut_rd = cl->shut_wr = true;
@@ -1188,6 +1203,9 @@ static int unixfs_getattr(vnode_t *v, struct kstat *st) {
 }
 
 static void unixfs_set_nonblock(vnode_t *v, bool on) { ((struct usock *)v->data)->nonblock = on; }
+
+/* Per socket: bumped under unix_lock by every change that can alter its readiness (data, connection, shutdown, close, peer reads). */
+static uint64_t unixfs_poll_seq(vnode_t *v) { struct usock *u = v->data; return u ? __atomic_load_n(&u->seq, __ATOMIC_RELAXED) : 0; }
 
 static uint32_t unixfs_poll(vnode_t *v) {
     struct usock *u = v->data;
@@ -1250,4 +1268,5 @@ static vfs_driver_t unixfs = {
     .ioctl = unixfs_ioctl,
     .set_nonblock = unixfs_set_nonblock,
     .poll = unixfs_poll,
+    .poll_seq = unixfs_poll_seq,
 };

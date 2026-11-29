@@ -157,6 +157,188 @@ static void test_epoll_edge_unrelated_wakes(void) {
     CHECK(spurious == 0 && misses == 0);
 }
 
+/* The same for every kind of file: one report per new arrival, none for noise on other files. */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+enum { K_EVENTFD, K_UNIX, K_TCP, K_UDP, K_TIMERFD, K_SIGNALFD, K_KINDS };
+
+static const char *kind_name[] = { "eventfd", "unix", "tcp", "udp", "timerfd", "signalfd" };
+
+static int tcp_pair(int *client) {
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t l = sizeof a;
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+
+    bind(ls, (struct sockaddr *)&a, sizeof a);
+    listen(ls, 1);
+    getsockname(ls, (struct sockaddr *)&a, &l);
+    *client = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(*client, (struct sockaddr *)&a, sizeof a) != 0) return -1;
+    int c = accept(ls, NULL, NULL);
+    close(ls);
+    return c;
+}
+
+static void edge_kind(int kind) {
+    int ep = epoll_create1(0), watch = -1, other = -1, sv[2], noise[2], spurious = 0, misses = 0;
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLET }, out[4];
+    uint64_t one = 1, big;
+    char buf[64];
+    sigset_t ss;
+    pthread_t t;
+    struct sockaddr_in ua = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+
+    if (kind == K_EVENTFD) watch = eventfd(0, EFD_NONBLOCK);
+    else if (kind == K_UNIX) { socketpair(AF_UNIX, SOCK_STREAM, 0, sv); watch = sv[0]; other = sv[1]; }
+    else if (kind == K_TCP) watch = tcp_pair(&other);
+    else if (kind == K_UDP) {
+        socklen_t l = sizeof ua;
+        watch = socket(AF_INET, SOCK_DGRAM, 0);
+        other = socket(AF_INET, SOCK_DGRAM, 0);
+        bind(watch, (struct sockaddr *)&ua, sizeof ua);
+        getsockname(watch, (struct sockaddr *)&ua, &l);
+    } else if (kind == K_TIMERFD) watch = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    else {
+        sigemptyset(&ss);
+        sigaddset(&ss, SIGUSR1);
+        pthread_sigmask(SIG_BLOCK, &ss, NULL);
+        watch = signalfd(-1, &ss, SFD_NONBLOCK);
+    }
+    CHECK(ep >= 0 && watch >= 0);
+    ev.data.fd = watch;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, watch, &ev) == 0);
+    CHECK(pipe(noise) == 0);
+    noise_stop = 0;
+    pthread_create(&t, NULL, noise_thread, noise);
+
+    for (int round = 0; round < 3; round++) {
+        struct itimerspec its = { .it_value = { 0, 2000000 } };
+        struct signalfd_siginfo { uint32_t signo; uint8_t rest[124]; } si;
+
+        if (kind == K_EVENTFD) (void)!write(watch, &one, 8);
+        else if (kind == K_UNIX || kind == K_TCP) (void)!write(other, "ab", 2);
+        else if (kind == K_UDP) sendto(other, "ab", 2, 0, (struct sockaddr *)&ua, sizeof ua);
+        else if (kind == K_TIMERFD) timerfd_settime(watch, 0, &its, NULL);
+        else raise(SIGUSR1);
+        int n = epoll_wait(ep, out, 4, kind == K_TIMERFD ? 1000 : 0);
+        if (n != 1) misses++;
+        for (int i = 0; i < 300; i++)
+            if (epoll_wait(ep, out, 4, 0) != 0) spurious++;     /* no new arrival: no new report */
+        if (kind == K_EVENTFD) (void)!read(watch, &big, 8);
+        else if (kind == K_TIMERFD) (void)!read(watch, &big, 8);
+        else if (kind == K_SIGNALFD) (void)!read(watch, &si, sizeof si);
+        else (void)!read(watch, buf, sizeof buf);
+    }
+    noise_stop = 1;
+    pthread_join(t, NULL);
+    if (misses || spurious) printf("  %s: %d missed, %d spurious\n", kind_name[kind], misses, spurious);
+    CHECK(misses == 0 && spurious == 0);
+    close(ep);
+}
+
+static void test_epoll_edge_all_kinds(void) {
+    for (int k = 0; k < K_KINDS; k++) edge_kind(k);
+}
+
+/* AF_UNIX sockets and signalfds have a readiness counter each: traffic on another one is not an edge here. */
+static void test_epoll_edge_per_object(void) {
+    int ep = epoll_create1(0), a[2], b[2], spurious = 0, misses = 0;
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLET }, out[4];
+    char buf[8];
+
+    CHECK(ep >= 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
+    ev.data.fd = a[0];
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, a[0], &ev) == 0);
+    CHECK(write(a[1], "x", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    for (int i = 0; i < 200; i++) {
+        CHECK(write(b[1], "n", 1) == 1);
+        CHECK(read(b[0], buf, 1) == 1);
+        if (epoll_wait(ep, out, 4, 0) != 0) spurious++;
+    }
+    CHECK(read(a[0], buf, 1) == 1 && write(a[1], "y", 1) == 1);
+    if (epoll_wait(ep, out, 4, 0) != 1) misses++;
+    CHECK(spurious == 0 && misses == 0);
+    close(ep);
+
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigaddset(&m, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &m, NULL);
+    sigset_t m1, m2;
+    sigemptyset(&m1); sigaddset(&m1, SIGUSR1);
+    sigemptyset(&m2); sigaddset(&m2, SIGUSR2);
+    int s1 = signalfd(-1, &m1, SFD_NONBLOCK), s2 = signalfd(-1, &m2, SFD_NONBLOCK);
+    struct signalfd_siginfo si;
+    ep = epoll_create1(0);
+    ev.data.fd = s1;
+    CHECK(s1 >= 0 && s2 >= 0 && ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, s1, &ev) == 0);
+    raise(SIGUSR1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    spurious = 0;
+    for (int i = 0; i < 50; i++) {
+        raise(SIGUSR2);
+        CHECK(read(s2, &si, sizeof si) == (ssize_t)sizeof si);
+        if (epoll_wait(ep, out, 4, 0) != 0) spurious++;
+    }
+    CHECK(spurious == 0);
+    CHECK(read(s1, &si, sizeof si) == (ssize_t)sizeof si);
+    raise(SIGUSR1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(read(s1, &si, sizeof si) == (ssize_t)sizeof si);
+    close(ep); close(s1); close(s2);
+    close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+}
+
+/* /dev/fd, /dev/stdin and /proc/self/fd: reopen a descriptor by name, list the table, read the links. */
+#include <dirent.h>
+static void test_proc_fd(void) {
+    int pp[2], fd, listed = 0, found = 0;
+    char path[64], link[256], buf[16];
+
+    CHECK(pipe(pp) == 0);
+    snprintf(path, sizeof path, "/dev/fd/%d", pp[0]);
+    fd = open(path, O_RDONLY);
+    CHECK(fd >= 0 && fd != pp[0]);
+    CHECK(write(pp[1], "hi", 2) == 2);
+    CHECK(read(fd, buf, 16) == 2 && !memcmp(buf, "hi", 2));
+    snprintf(path, sizeof path, "/proc/self/fd/%d", pp[1]);
+    int w = open(path, O_WRONLY);
+    CHECK(w >= 0 && write(w, "yo", 2) == 2 && read(pp[0], buf, 16) == 2 && !memcmp(buf, "yo", 2));
+    ssize_t n = readlink(path, link, sizeof link - 1);
+    CHECK(n > 6 && !strncmp(link, "pipe:[", 6));
+
+    char name[64];
+    snprintf(name, sizeof name, "/tmp/procfd.%d", (int)getpid());
+    int f1 = open(name, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    CHECK(f1 >= 0 && write(f1, "abcdef", 6) == 6);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", f1);
+    n = readlink(path, link, sizeof link - 1);
+    CHECK(n == (ssize_t)strlen(name) && !strncmp(link, name, (size_t)n));
+    int f2 = open(path, O_RDONLY);                          /* a file: a new description with its own offset */
+    CHECK(f2 >= 0 && read(f2, buf, 3) == 3 && !memcmp(buf, "abc", 3));
+    CHECK(lseek(f1, 0, SEEK_CUR) == 6);
+    unlink(name);
+
+    DIR *d = opendir("/proc/self/fd");
+    CHECK(d != NULL);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        int v = atoi(e->d_name);
+        if (e->d_name[0] == '.') continue;
+        listed++;
+        if (v == f1 || v == f2 || v == pp[0]) found++;
+    }
+    if (d) closedir(d);
+    CHECK(found == 3 && listed >= 6);
+    int o = open("/dev/stdout", O_WRONLY);
+    CHECK(o >= 0);
+    close(o); close(f1); close(f2); close(fd); close(w); close(pp[0]); close(pp[1]);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -367,6 +549,9 @@ int main(void) {
     RUN(test_eventfd);
     RUN(test_epoll);
     RUN(test_epoll_edge_unrelated_wakes);
+    RUN(test_epoll_edge_all_kinds);
+    RUN(test_epoll_edge_per_object);
+    RUN(test_proc_fd);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);

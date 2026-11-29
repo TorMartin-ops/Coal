@@ -16,6 +16,7 @@ typedef struct devfs_char_ops {
     void    *priv;
     uint32_t rdev;                      /* (major << 8) | minor, shown by stat */
     uint32_t (*poll)(void *priv);       /* POLLIN/POLLOUT bits; NULL = always ready */
+    uint64_t (*poll_seq)(void *priv);   /* changes whenever the device may have become newly ready (edge-triggered epoll) */
 } devfs_char_ops_t;
 
 /**

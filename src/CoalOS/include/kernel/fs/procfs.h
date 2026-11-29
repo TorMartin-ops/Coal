@@ -38,6 +38,12 @@ int proc_info_list(uint32_t *pids, int max);
  *  else the bytes copied into buf (no NUL). */
 long procfs_readlink(const char *path, char *buf, size_t size);
 
+/** If `name` is /proc/self/fd/N, /proc/<own pid>/fd/N, /dev/fd/N or /dev/stdin|stdout|stderr: stores N and returns true. */
+bool procfs_fd_name(const char *name, int *fd);
+/** Opens the file behind descriptor `fd` of the caller anew (what open("/dev/fd/N") means): a file with a path is reopened by
+ *  that path, anything else (pipes, sockets) shares the open file description like dup. Returns the new descriptor or -errno. */
+long procfs_fd_reopen(int fd, uint32_t flags, uint32_t mode);
+
 /** Register the driver (mount it at /proc). */
 int procfs_init(void);
 

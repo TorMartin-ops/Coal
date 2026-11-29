@@ -520,6 +520,11 @@ int vfs_getdents64(file_t *f, void *buf, size_t len) {
     return (int)used;
 }
 
+/* A number for a file that has no inode (a pipe end, a socket, an eventfd): unique while it is open, as GNU diff and tar compare them. */
+uint64_t vfs_anon_ino(const vnode_t *v) {
+    return ((uintptr_t)(v->data ? v->data : (void *)v) >> 4) & 0xffffffffu;
+}
+
 int vfs_fstat(file_t *f, struct kstat *st) {
     vnode_t *v = f->vnode;
     struct inode *i = v->inode;
@@ -533,6 +538,10 @@ int vfs_fstat(file_t *f, struct kstat *st) {
     if (!v->fs_driver->getattr) return -ENOSYS;
     int rc = v->fs_driver->getattr(v, st);
     if (rc == 0 && i) st->st_dev = i->sb->dev;
+    if (rc == 0 && !i) {                                 /* anonymous files: one device, a number per file */
+        if (!st->st_dev) st->st_dev = 0xe;
+        if (!st->st_ino) st->st_ino = vfs_anon_ino(v);
+    }
     return rc;
 }
 
