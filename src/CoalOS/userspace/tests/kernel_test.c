@@ -597,7 +597,7 @@ static void test_statfs_links(void) {
 
     memset(&sf, 0xAA, sizeof sf);
     CHECK(__sc(SYS_STATFS, (long)"/", (long)&sf, 0, 0, 0) == 0);
-    CHECK(sf.type == 0x4d44 && sf.bsize >= 512 && sf.blocks > 0 && sf.bfree <= sf.blocks && sf.namelen >= 255);
+    CHECK(sf.type == 0xEF53 && sf.bsize >= 512 && sf.blocks > 0 && sf.bfree <= sf.blocks && sf.namelen >= 255);
     CHECK(__sc(SYS_STATFS, (long)"/", 0, 0, 0, 0) == -EFAULT);
     CHECK(__sc(SYS_STATFS, (long)"/nonexistent", (long)&sf, 0, 0, 0) == -ENOENT);
     CHECK(__sc(SYS_STATFS, (long)"/tmp", (long)&sf, 0, 0, 0) == 0 && sf.type == 0x01021994 && sf.bsize == 4096);   /* tmpfs */
@@ -613,14 +613,14 @@ static void test_statfs_links(void) {
     unlink("/tmp/k6big");
     CHECK(__sc(SYS_STATFS, (long)"/proc", (long)&sf, 0, 0, 0) == 0 && sf.type == 0x9fa0);
     unsigned old[16];
-    CHECK(__sc(SYS_STATFS, (long)"/", (long)old, 0, 0, 0) == 0 && old[0] == 0x4d44 && old[2] > 0);
+    CHECK(__sc(SYS_STATFS, (long)"/", (long)old, 0, 0, 0) == 0 && old[0] == 0xEF53 && old[2] > 0);
 
     char mounts[256];
     fd = open("/proc/mounts", O_RDONLY);
     long n = fd < 0 ? 0 : read(fd, mounts, sizeof mounts - 1);
     mounts[n > 0 ? n : 0] = 0;
     if (fd >= 0) close(fd);
-    CHECK((strstr(mounts, "/dev/hda / vfat rw 0 0\n") || strstr(mounts, "/dev/vda / vfat rw 0 0\n")) &&
+    CHECK((strstr(mounts, "/dev/hda / ext2 rw 0 0\n") || strstr(mounts, "/dev/vda / ext2 rw 0 0\n")) &&
           strstr(mounts, "proc /proc proc "));
 
     write_file("/tmp/k6f", "data");
@@ -633,9 +633,9 @@ static void test_statfs_links(void) {
     CHECK(access("/tmp/k6g", F_OK) == 0);
     unlink("/tmp/k6g");
     unlink("/tmp/k6f");
-    write_file("/k6f", "data");                                                              /* the FAT root disk has neither */
-    CHECK(__sc(SYS_LINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
-    CHECK(__sc(SYS_SYMLINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == -EPERM);
+    write_file("/k6f", "data");                                                              /* the ext2 root has both */
+    CHECK(__sc(SYS_LINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == 0 && __sc(SYS_UNLINK, (long)"/k6g", 0, 0, 0, 0) == 0);
+    CHECK(__sc(SYS_SYMLINK, (long)"/k6f", (long)"/k6g", 0, 0, 0) == 0 && __sc(SYS_UNLINK, (long)"/k6g", 0, 0, 0, 0) == 0);
     unlink("/k6f");
 }
 
