@@ -35,7 +35,7 @@ log="$(dirname "$iso")/qemu_output.log"
 [ -f "$disk" ] || { echo "Error: disk image not found: $disk" >&2; exit 1; }
 
 args=(-boot d -cdrom "$iso"
-      -drive "file=$disk,format=raw,index=1,media=disk"
+      -drive "file=$disk,if=none,id=root,format=raw" -device virtio-blk-pci,drive=root,disable-legacy=on
       -m 128M -serial "file:$log")
 if [ $debug -eq 1 ]; then
     args+=(-S -gdb tcp::1234 -nographic)

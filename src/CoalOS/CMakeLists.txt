@@ -170,12 +170,15 @@ target_compile_options(abi_test PRIVATE -m64 -ffreestanding -nostdlib -fno-pie -
 target_link_options(abi_test PRIVATE -m64 -nostdlib -static -no-pie -s -Wl,--build-id=none
     -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -T${ARCH_DIR}/user.ld)
 
-# --- Disk image (FAT16, long file names) with a Linux directory layout ---------
-# Static files for the image live in rootfs/ in the source tree.
+# --- Disk images with a Linux directory layout ------------------------------------
+# disk-fat.img is the FAT16 image (long file names) that the programs are copied into; disk.img, the default root,
+# is the ext2 image made from it (see below). Static files for the images live in rootfs/ in the source tree.
 set(ROOTFS_DIR ${CMAKE_SOURCE_DIR}/rootfs)
 file(GLOB ROOTFS_ETC CONFIGURE_DEPENDS ${ROOTFS_DIR}/etc/*)
 
-set(DISK_IMAGE ${CMAKE_BINARY_DIR}/disk.img)
+set(DISK_IMAGE ${CMAKE_BINARY_DIR}/disk-fat.img)
+set(ROOT_IMAGE ${CMAKE_BINARY_DIR}/disk.img)
+set(COAL_ROOT_SIZE_MB 256 CACHE STRING "Size of the ext2 root image in MiB (a sparse file)")
 set(IMG -i ${DISK_IMAGE})
 if(COAL_DEBUG_KERNEL)
     set(KSAN_TEST_COPY COMMAND mcopy ${IMG} $<TARGET_FILE:ksan_test> ::/usr/bin/ksan_test)
@@ -209,6 +212,15 @@ add_custom_command(
     COMMENT "Creating FAT16 disk image"
     VERBATIM)
 
+# The ext2 root: the same files with root ownership and Linux modes, deterministic, checked with e2fsck -fn.
+add_custom_command(
+    OUTPUT ${ROOT_IMAGE}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/mkext2.py build --from-fat ${DISK_IMAGE} --out ${ROOT_IMAGE}
+            --size-mib ${COAL_ROOT_SIZE_MB}
+    DEPENDS ${DISK_IMAGE} ${CMAKE_SOURCE_DIR}/scripts/mkext2.py
+    COMMENT "Creating ext2 root image"
+    VERBATIM)
+
 # --- Bootable ISO (GRUB, Multiboot2) ------------------------------------------
 # The debug kernel's ISO boots with every sanitizer finding fatal, so a test run that touches a bug fails visibly.
 set(GRUB_CFG ${CMAKE_SOURCE_DIR}/boot/grub.cfg)
@@ -230,14 +242,14 @@ add_custom_command(
     COMMENT "Creating bootable ISO"
     VERBATIM)
 
-add_custom_target(image ALL DEPENDS ${ISO_IMAGE} ${DISK_IMAGE})
+add_custom_target(image ALL DEPENDS ${ISO_IMAGE} ${ROOT_IMAGE} ${DISK_IMAGE})
 # Kernel only; leaves the disk image (and the files on it) untouched.
 add_custom_target(iso DEPENDS ${ISO_IMAGE})
 
 set(COAL_MEMORY_MB 512 CACHE STRING "Guest RAM in MiB for the run target")
 add_custom_target(run
-    COMMAND qemu-system-x86_64 -cpu max -cdrom ${ISO_IMAGE} -hda ${DISK_IMAGE}
-            -boot d -m ${COAL_MEMORY_MB}M -serial stdio
+    COMMAND qemu-system-x86_64 -cpu max -cdrom ${ISO_IMAGE} -boot d -m ${COAL_MEMORY_MB}M -serial stdio
+            -drive file=${ROOT_IMAGE},if=none,id=root,format=raw -device virtio-blk-pci,drive=root,disable-legacy=on
             -nic user,model=e1000
     DEPENDS image
     USES_TERMINAL)
