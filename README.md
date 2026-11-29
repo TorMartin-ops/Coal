@@ -14,7 +14,7 @@ security boundary. See [SECURITY.md](SECURITY.md) and [Limitations](#limitations
 - **Kernel**: Multiboot2 boot through GRUB or direct PVH boot (`qemu -kernel`), 4-level paging with a direct map, SMEP/SMAP, SYSCALL/SYSRET, EEVDF preemptive scheduler with nice levels, tickless timer wheel, wait queues,
   paging with copy-on-write `fork`, demand-paged VMAs, frame/buddy/slab allocators, signals with
   user handlers, `poll`, `arch_prctl` TLS, a vDSO, a 16 KiB kernel log ring (`dmesg`).
-- **File systems**: VFS with FAT16/32 (long file names) on ATA, devfs, procfs, pipes. Linux
+- **File systems**: VFS with an ext2 root on virtio-blk (or ATA), FAT16/32 (long file names, `rootfstype=fat`), tmpfs, devfs, procfs, pipes. Linux
   layout: `/bin /sbin /etc /home /root /tmp /dev /proc /usr /var`.
 - **Network**: Intel e1000 driver, ARP, IPv4, ICMP, UDP, TCP, loopback, DHCP, DNS, and the Linux socket
   calls. `ping`, `nslookup`, `wget` (http), `nc` and `ifconfig` are applets.
@@ -39,7 +39,7 @@ Measured on one development machine (QEMU/TCG, no KVM, 512 MiB guest, the defaul
 | `kernel.bin` text (code and read-only data) / data / bss | 151.5 KB / 8.8 KB / 100.9 KB |
 | `kernel.bin` file size | 173 KB stripped, 747 KB with debug info |
 | `coalbox` / `sh` / `init` / `agentd` | 64.1 KB / 42.8 KB (38.4 KB of code and data) / 10.3 KB / 14.9 KB |
-| Boot ISO (GRUB + kernel) / disk image | 5.9 MB / 32 MiB FAT16 (137 KB of files) |
+| Boot ISO (GRUB + kernel) / disk image | 5.9 MB / 256 MiB sparse ext2 image (`COAL_ROOT_SIZE_MB`) |
 | RAM in use after boot | 1.7 MB of 509 MiB (`/proc/meminfo`: MemTotal 521296 kB, MemFree 519620 kB) |
 | Source size | about 11,100 lines of kernel C (15,300 with headers and assembly), 6,200 of user space |
 
@@ -147,7 +147,7 @@ Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md).
   process is root.
 - Signals are delivered when a task returns to user mode, from a system call or an interrupt. There
   is no job control (`SIGSTOP` has no effect).
-- The disk is a 32 MiB FAT16 image: no permissions, no symbolic links.
+- The root is an ext2 image without a journal: after a power cut `e2fsck -fy` may be needed (see `docs/testing/README.md`). The FAT16 root (`rootfstype=fat`) has no permissions and no symbolic links.
 - `mmap` supports anonymous private mappings only, no file-backed mappings. Programs must be
   static ELF64 executables (`ET_EXEC` or static PIE); there is no dynamic loader.
 - Network: IPv4 only, no TLS, no IP fragment reassembly, at most four out-of-order TCP ranges
@@ -155,7 +155,7 @@ Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md).
 - The shell has no subshells, `$!` or command substitution.
 - File data and metadata are written to disk on `sync`, `fsync`, unmount and by a flush thread every
   5 s; a hard reset can lose the last few seconds of changes.
-- `mount` attaches extra FAT disks (`mount -t fat /dev/hdb /mnt`); the root disk is `hda`.
+- `mount` attaches extra FAT disks (`mount -t fat /dev/hdb /mnt`); the root disk is `vda` (`hda` on ATA).
 - `poll`, `select` and `nanosleep` always return `EINTR` when a handler runs (as on Linux); `connect` too.
 - `select` only handles descriptors below 32; `socketpair` is `AF_UNIX` stream only.
 - Hobby quality: not audited and not a security boundary.

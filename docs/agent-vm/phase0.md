@@ -25,7 +25,7 @@ tools/harness/boottime.py --build-dir build/x   # reuse a CMake build directory
 ```
 
 Without `--build-dir` the kernel and disk image are built with CMake into a fresh temporary
-directory. The disk is attached with `-snapshot`, so every run starts from the same image.
+directory. The disk (`disk.img`, an ext2 image) is attached with `-snapshot`, so every run starts from the same image.
 
 Milestones, in boot order: QEMU's serial sockets exist; first serial byte; kernel entry (the
 banner); one line per kernel log message (memory, network, disk, mounts, `starting /sbin/init`);

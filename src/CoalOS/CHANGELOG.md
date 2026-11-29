@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- ext2 root file system on virtio-blk (revision 1, 128/256 byte inodes, 1/2/4 KiB blocks, sparse_super, filetype,
+  large_file), replacing FAT16 as the default root. Page-cache data path, linear directories, all Linux rename rules,
+  links, symbolic links, special files, permissions, orphans, `statfs`, `fsync`/`syncfs` through the disk flush, a
+  clean/not-clean mount state, and ordered metadata writes with delayed block reuse in place of a journal. FAT16 stays
+  available with `rootfstype=fat`. The root image is built without root by `mke2fs -d` plus `debugfs`, is
+  deterministic, has a size set by `COAL_ROOT_SIZE_MB`, and is checked by `e2fsck -fn`.
+- Tests: every guest run uses a private disk copy and must leave a clean `e2fsck -fn` image; `ext2_test`; ATA, FAT and
+  microvm smoke suites; a user-space harness with a differential fuzz against the host file system; a power-cut suite
+  (QEMU `blklogwrites`, seeded cuts, `e2fsck -fn/-fy`, read-back of fsynced files in Coal); an ext2 variant of the
+  difftest fuzzer.
 - VFS rewrite: dentry/inode/mount/super_block model with an iterative path walk (40 symbolic links, trailing
   slashes, `..` across mounts), permission checks (owner, group, other, sticky, setgid directories, root
   bypass) and a legacy adapter that keeps FAT, devfs and procfs on their path-based drivers. New tmpfs on

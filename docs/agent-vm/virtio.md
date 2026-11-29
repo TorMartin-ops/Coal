@@ -19,7 +19,7 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 
 | Word | Effect |
 | --- | --- |
-| `root=vda` | Mount the root file system from virtio-blk (`/dev/` prefix optional; default `hda`, the ATA disk) |
+| `root=vda` | Mount the root file system from virtio-blk (`/dev/` prefix optional; the default is the virtio disk when there is one, else `hda`, the ATA disk). `disk.img` is an ext2 image; `rootfstype=fat` mounts `disk-fat.img` instead |
 | `console=hvc0` | Also send kernel log lines to the first virtio console |
 | `virtio_mmio.device=<size>@<base>:<irq>` | Probe a virtio-mmio device (repeatable; `K`/`M` size suffixes; IRQ 16 and above are polled every 1 ms). The command line is limited to 255 bytes |
 | `coal.seed=N` | Seed the kernel random generator (`/dev/urandom`, `getrandom`, `AT_RANDOM`) so that runs repeat; used by the test kit |

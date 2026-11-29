@@ -149,11 +149,11 @@ MINSIGSTKSZ). The vDSO exports `__vdso_clock_gettime`, `__vdso_gettimeofday`, `_
 - `fd` table (`files_struct`): reference counted so that shared tables work, grows on demand up to
   `RLIMIT_NOFILE`, with a close-on-exec bitmap. Descriptors point to `sys_file_t`, which carry the open file
   description (offset, flags, locks).
-- Drivers implement `struct super_operations`/`inode_operations`. tmpfs is native. FAT16/32 (with long file names,
+- Drivers implement `struct super_operations`/`inode_operations`. tmpfs and ext2 are native. FAT16/32 (with long file names,
   on the ATA or virtio disk, through the buffer cache), devfs and procfs sit behind `legacy.c`, an adapter that
   turns the dentry operations into the path-based driver interface they were written for.
 
-Mounts: FAT on `/` (the boot disk); tmpfs on `/tmp` (mode 1777), `/run` (0755) and `/dev/shm` (1777); devfs on `/dev`;
+Mounts: ext2 on `/` (the boot disk; FAT16 with `rootfstype=fat`); tmpfs on `/tmp` (mode 1777), `/run` (0755) and `/dev/shm` (1777); devfs on `/dev`;
 procfs on `/proc`; pipefs for pipes.
 
 tmpfs (`kernel/fs/tmpfs`): pages are allocated on first write, so a hole reads as zeros and costs nothing, and
@@ -162,6 +162,38 @@ are also accepted). It stores owners, modes, times, hard links, symbolic links, 
 and supports `fallocate` (including hole punching), `rename` with `RENAME_NOREPLACE` and `RENAME_EXCHANGE`, and
 `sendfile`/`copy_file_range` without a bounce through user space. FAT cannot hold links or owners and
 reports 0644/0755 from the read-only attribute.
+
+ext2 (`kernel/fs/ext2`): the root file system. Revision 1 with 128 or 256 byte inodes, 1, 2 and 4 KiB blocks,
+`sparse_super`, `filetype` and `large_file`; an unknown INCOMPAT feature refuses the mount, an unknown RO_COMPAT feature
+mounts read-only. File data goes through the page cache (all indirection levels, holes, truncate and extend);
+directories are linear. It supports create, unlink, mkdir, rmdir, rename (with the `..` fix-up and the Linux rules for
+ancestors and non-empty targets), hard links, fast and slow symbolic links, FIFOs, device nodes, socket inodes,
+owners, modes, times, orphan handling, `statfs`, `fsync`/`fdatasync`/`sync`/`syncfs` and permission checks with a root
+bypass. The volume is marked not clean while mounted and clean at unmount and at `reboot`/power-off; an unclean mount
+is logged. Locks, from outermost: inode mutex, `sync_lock`, `bc_lock` (a spinlock over the block cache, never held
+across I/O), per-group allocation spinlocks.
+
+Consistency model. There is no journal, so the driver orders its writes:
+
+- File data reaches the disk before the metadata that points at it. `ext2_sync_fs` writes the dirty pages, flushes the
+  disk, then writes the metadata buffers; a data `write` is a unit that a sync waits for, so a sync never writes an
+  inode whose size runs ahead of its data.
+- Metadata buffers carry dependencies (`eb_order`): a block pointer after the bitmap bit, a directory entry after the
+  inode it names, an inode after the indirect blocks it uses, a freed bitmap bit after the inode that dropped the
+  block. The flush writes buffers in rounds of independent blocks with a disk flush between rounds. A rename orders
+  the new name before the removal of the old one (`strong` edge) and is settled with the data of the files it moves.
+- Freed blocks and inodes are not reused until the sync that made their removal durable (two generations of
+  per-group pending maps).
+- After a power cut a disk can hold only these damage classes: leaked blocks and inodes, wrong free counters,
+  unattached inodes, a directory entry for a file whose inode was not written yet, and (for files that were not
+  fsynced) data that ends early or holes. `e2fsck -fy` repairs all of them, and every file whose `fsync` had returned
+  reads back with its contents. `tools/ext2crash` checks this (see `docs/testing/README.md`).
+
+Image build (`scripts/mkext2.py`, CMake): `mke2fs -d` on a staging tree, then `debugfs` fixes owners and times, with a
+fixed UUID, hash seed and `SOURCE_DATE_EPOCH`, so the image is byte-identical for the same tree and needs no root. The
+size is the cache variable `COAL_ROOT_SIZE_MB` (default 256, sparse). `e2fsck -fn` verifies every image of the build.
+`disk.img` is the ext2 root; `disk-fat.img` is the FAT16 root for the FAT suite. The virtio-blk disk is the default
+machine; `root=` and `rootfstype=` select another disk or file system.
 
 - devfs on `/dev`: `console`, `tty`, `null`, `zero`, `random`, `urandom`, `ttyS0` (kernel log), `ttyS1`
   (MCP link).
