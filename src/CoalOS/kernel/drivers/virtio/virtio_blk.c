@@ -73,7 +73,7 @@ static void blk_done(virtqueue_t *vq) {
 
 /* Issues one request (header + data + status) and sleeps until the device is done with it. */
 static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t *data, unsigned nd) {
-    struct blk_request *req = kmalloc(sizeof(*req));     /* kernel stacks are not direct mapped: no DMA from them */
+    struct blk_request *req = dma_kmalloc(sizeof(*req));  /* kernel stacks are not direct mapped: no DMA from them */
     vq_sg_t sg[MAX_DATA_SEGS + 2];
     unsigned n = 0;
 
@@ -99,6 +99,33 @@ static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t
     return r;
 }
 
+static int blk_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write);
+
+/* Segments outside the direct map (sampled debug-heap objects) go through a buffer the device can reach. */
+static int blk_rw_bounce(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    for (unsigned i = 0; i < nseg; i++) {
+        size_t len = (size_t)segs[i].sectors * dev->sector_size;
+        blk_seg_t one = segs[i];
+        void *bounce = NULL;
+        int r;
+
+        if (!dma_reachable(segs[i].buf, len)) {
+            bounce = dma_kmalloc(len);
+            if (!bounce) return BLOCK_ERR_IO;
+            if (write) memcpy(bounce, segs[i].buf, len);
+            one.buf = bounce;
+        }
+        r = blk_rw(dev, lba, &one, 1, write);
+        if (bounce) {
+            if (!write && r == BLOCK_ERR_OK) memcpy(segs[i].buf, bounce, len);
+            kfree(bounce);
+        }
+        if (r != BLOCK_ERR_OK) return r;
+        lba += segs[i].sectors;
+    }
+    return BLOCK_ERR_OK;
+}
+
 static int blk_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     virtio_blk_t *b = dev->priv;
     uint32_t max_data = b->seg_max ? MIN(b->seg_max, MAX_DATA_SEGS) : MAX_DATA_SEGS;
@@ -110,7 +137,7 @@ static int blk_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsi
 
     if (write && b->read_only) return BLOCK_ERR_UNSUPPORTED;
     for (unsigned i = 0; i < nseg; i++)
-        if (!dma_reachable(segs[i].buf, (size_t)segs[i].sectors * dev->sector_size)) return BLOCK_ERR_PARAMS;
+        if (!dma_reachable(segs[i].buf, (size_t)segs[i].sectors * dev->sector_size)) return blk_rw_bounce(dev, lba, segs, nseg, write);
 
     for (unsigned i = 0; i < nseg; i++) {
         const uint8_t *p = segs[i].buf;

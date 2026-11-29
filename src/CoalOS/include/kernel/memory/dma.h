@@ -22,6 +22,9 @@ static inline uintptr_t dma_phys(const void *virt) { return virt_to_phys(virt); 
 /** True when [p, p+len) is direct mapped, so dma_phys() is valid and contiguous across it. */
 bool dma_reachable(const void *p, size_t len);
 
+/** kmalloc() for memory a device accesses: always direct mapped. NULL on failure. */
+void *dma_kmalloc(size_t size);
+
 static inline uint8_t  mmio_read8(const volatile void *a)  { return *(const volatile uint8_t *)a; }
 static inline uint16_t mmio_read16(const volatile void *a) { return *(const volatile uint16_t *)a; }
 static inline uint32_t mmio_read32(const volatile void *a) { return *(const volatile uint32_t *)a; }

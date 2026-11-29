@@ -2,7 +2,10 @@
  * @file virtqueue.c
  * @brief Split virtqueues: descriptor chains, kick suppression (flags or event index), completion.
  */
+#define LOG_MODULE "virtqueue"
+
 #include "virtqueue.h"
+#include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/barrier.h>
 #include <kernel/memory/dma.h>
@@ -75,6 +78,13 @@ int vq_add(virtqueue_t *vq, const vq_sg_t *sg, unsigned nout, unsigned nin, void
     unsigned n = nout + nin;
     if (vq->broken) return -EIO;
     if (!n || n > vq->nfree) return -ENOSPC;
+#ifdef COAL_DEBUG_KERNEL
+    for (unsigned k = 0; k < n; k++)                    /* what the device model rejects: empty or unreachable buffers */
+        if (!sg[k].len || !dma_reachable(sg[k].addr, sg[k].len)) {
+            LOG_ERROR("virtqueue: buffer %u of %u is empty or not direct mapped (%p, %u bytes)", k, n, sg[k].addr, (unsigned)sg[k].len);
+            return -EFAULT;
+        }
+#endif
 
     uint16_t head = vq->free_head, i = head;
     uint32_t in_len = 0;

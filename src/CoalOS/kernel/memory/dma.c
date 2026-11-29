@@ -20,3 +20,15 @@ bool dma_reachable(const void *p, size_t len) {
     uintptr_t a = (uintptr_t)p;
     return a >= PHYS_OFFSET && a < KERNEL_STACK_VADDR_START && len <= KERNEL_STACK_VADDR_START - a;
 }
+
+/* kmalloc memory that dma_phys() can address: the debug kernel's KFENCE pool is not direct mapped, so sampled objects are
+ * given back and the allocation is tried again. */
+void *dma_kmalloc(size_t size) {
+    for (unsigned tries = 0; tries < 8; tries++) {
+        void *p = kmalloc(size);
+
+        if (!p || dma_reachable(p, size)) return p;
+        kfree(p);
+    }
+    return NULL;
+}
