@@ -28,16 +28,26 @@ def replay_script(argv, shift):
     return f"""#!/bin/sh
 # Replays the recorded run. `sh replay.sh` runs it to the end and checks the serial output;
 # `sh replay.sh gdb` stops at the first instruction and attaches gdb (reverse-step and reverse-continue work).
+# QEMU runs under the host admission slot and under a wall-clock limit (COAL_REPLAY_TIMEOUT seconds, default 900), so a
+# replay that hangs cannot hold the slot: record/replay can hang with sleep=off.
 cd "$(dirname "$0")" || exit 1
 rm -rf replay && mkdir replay
 export TMPDIR="$PWD/replay"
+LIMIT="${{COAL_REPLAY_TIMEOUT:-900}}"
+SLOT="${{COAL_TESTKIT_SLOT_DIR:-/tmp/coal-testkit/slots}}/0"
+mkdir -p "$(dirname "$SLOT")"
+if [ -n "$COAL_TESTKIT_SLOT_HELD" ]; then ADMIT=""; else ADMIT="flock $SLOT"; fi     # a tool that already holds a slot must not queue for another
 if [ "$1" = gdb ]; then
-    qemu-system-x86_64 {q} -s -S &
+    PORT=$((20000 + $$ % 20000))
+    $ADMIT timeout -s KILL "$LIMIT" qemu-system-x86_64 {q} -gdb tcp::$PORT -S &
     qemu_pid=$!
     trap 'kill $qemu_pid 2>/dev/null' EXIT
-    gdb kernel.bin -ex 'target remote :{GDB_PORT}' -ex 'break kernel_main_init' -ex 'continue'
+    timeout "$LIMIT" gdb kernel.bin -ex "target remote :$PORT" -ex 'break kernel_main_init' -ex 'continue'
 else
-    qemu-system-x86_64 {q} && cmp replay/serial.log record/serial.log && echo "replay identical to the recording"
+    $ADMIT timeout -s KILL "$LIMIT" qemu-system-x86_64 {q}
+    rc=$?
+    [ $rc -eq 137 ] && {{ echo "replay stopped after ${{LIMIT}} s (hung or too slow); see COAL_REPLAY_TIMEOUT" >&2; exit 124; }}
+    cmp replay/serial.log record/serial.log && echo "replay identical to the recording"
 fi
 """
 
@@ -94,6 +104,11 @@ def _guest_part(test, ctx, seed, d, manifest):
     manifest["replay_gdb_command"] = "sh %s gdb" % os.path.join(d, "replay.sh")
     # verify the replay: same serial bytes as the recording
     os.makedirs(os.path.join(d, "replay"), exist_ok=True)
-    rp = subprocess.run(["sh", os.path.join(d, "replay.sh")], capture_output=True, text=True, timeout=900)
-    manifest["replay_identical"] = "replay identical to the recording" in rp.stdout
-    manifest["replay_stderr"] = rp.stderr.strip()[-300:]
+    try:
+        rp = subprocess.run(["sh", os.path.join(d, "replay.sh")], capture_output=True, text=True, timeout=2400,
+                            env=dict(os.environ, COAL_REPLAY_TIMEOUT="900"))
+        manifest["replay_identical"] = "replay identical to the recording" in rp.stdout
+        manifest["replay_stderr"] = rp.stderr.strip()[-300:]
+    except subprocess.TimeoutExpired:
+        manifest["replay_identical"] = False
+        manifest["replay_stderr"] = "replay.sh did not finish in 2400 s (slot queue plus its own 900 s limit)"

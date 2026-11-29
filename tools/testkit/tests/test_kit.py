@@ -31,6 +31,19 @@ class SlotDir(unittest.TestCase):
 
 
 class Slots(SlotDir):
+    @staticmethod
+    def busy():
+        return [st["busy"] for st in slots.status()]
+
+    def test_holder_is_recorded(self):
+        s = slots.acquire("unit", lease_s=7)
+        st = slots.status()[s.index]
+        self.assertEqual((st["pid"], st["label"], st["lease_s"], st["overdue"]), (os.getpid(), "unit", 7, False))
+        s.release()
+        s = slots.acquire("late", lease_s=-1)               # a lease that is already over is reported
+        self.assertTrue(slots.status()[s.index]["overdue"])
+        s.release()
+
     def test_two_slots_then_queue(self):
         a, b = slots.acquire(), slots.acquire()
         self.assertEqual({a.index, b.index}, {0, 1})
@@ -39,13 +52,13 @@ class Slots(SlotDir):
         t.start()
         time.sleep(0.3)
         self.assertEqual(got, [], "a third guest must wait while both slots are taken")
-        self.assertEqual(slots.status(), [(0, True), (1, True)])
+        self.assertEqual(self.busy(), [True, True])
         a.release()
         b.release()
         t.join(5)
         self.assertEqual(len(got), 1)
         got[0].release()
-        self.assertEqual(slots.status(), [(0, False), (1, False)])
+        self.assertEqual(self.busy(), [False, False])
 
     def test_shell_flock_convention(self):
         """`flock slots/0 CMD` holds slot 0 for other agents, as the coordinator's convention says."""
@@ -53,7 +66,8 @@ class Slots(SlotDir):
         s.release()
         p = subprocess.Popen(["flock", os.path.join(slots.slot_dir(), "0"), "sleep", "2"])
         time.sleep(0.3)
-        self.assertEqual(slots.status()[0], (0, True))
+        self.assertTrue(slots.status()[0]["busy"])
+        self.assertEqual(slots.status()[0]["pid"], p.pid, "the holder of a shell flock is found through /proc/locks")
         self.assertEqual(slots.acquire().index, 1)
         p.wait()
 
@@ -64,7 +78,7 @@ class Slots(SlotDir):
             child = slots.acquire()
             self.assertIsNone(child.fd)               # no second slot for the same process tree
             child.release()
-            self.assertEqual(slots.status().count((0, True)) + slots.status().count((1, True)), 1)
+            self.assertEqual(self.busy().count(True), 1)
         finally:
             del os.environ[slots.HELD_ENV]
             s.release()
