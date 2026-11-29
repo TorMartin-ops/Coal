@@ -7,7 +7,6 @@ the image key changes), and builds a FAT16 image from the base disk plus that tr
 tools/testkit/guest/distro; the guest runs it with the guest's bash, the test runs it again on the host and the two outputs must be
 identical. Scripts print nothing that varies (no dates, pids or absolute paths of the working directory).
 """
-import contextlib
 import fcntl
 import hashlib
 import json
@@ -85,31 +84,22 @@ def _tree(names):
     return tree, key
 
 
-def _mtools(*args):
-    return subprocess.run(list(args), check=True, stdout=subprocess.DEVNULL)
-
-
 def image(base_disk, groups=("bash", "coreutils")):
-    """The base disk's files plus the staged tree on a FAT16 image, cached per base disk, tree and size."""
+    """The base disk's files plus the staged tree on a bigger ext2 image, cached per base disk, tree and size."""
+    from . import ext2img
     names = sorted({n for g in groups for n in PROGRAMS[g]})
     tree, tkey = _tree(names)
     key = hashlib.sha256(("%s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
-    img = os.path.join(CACHE, "image-%dm.img" % IMAGE_MB)
+    img = os.path.join(CACHE, "image-ext2-%dm.img" % IMAGE_MB)
     os.makedirs(CACHE, exist_ok=True)
     with open(img + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.exists(img + ".key") and open(img + ".key").read() == key and os.path.exists(img):
             return img
         with tempfile.TemporaryDirectory(dir=CACHE) as t:
-            _mtools("mcopy", "-s", "-n", "-i", base_disk, "::/", t)
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(img)
-            _mtools("mkfs.fat", "-C", "-F", "16", "-s", "8", "-R", "4", "-r", "512", img, str(IMAGE_MB * 1024))
-            top = sorted(os.listdir(t))
-            _mtools("mcopy", "-s", "-n", "-i", img, *[os.path.join(t, n) for n in top], "::/")
-        for d in sorted(os.listdir(tree)):
-            if d not in ("done", "manifest.json"):
-                _mtools("mcopy", "-s", "-n", "-i", img, os.path.join(tree, d), "::/")
+            extra = os.path.join(t, "extra")
+            shutil.copytree(tree, extra, symlinks=True, ignore=shutil.ignore_patterns("done", "manifest.json"))
+            ext2img.rebuild(base_disk, img, extra, size_mib=IMAGE_MB)
         with open(img + ".key", "w") as f:
             f.write(key)
     return img
@@ -160,6 +150,6 @@ def tests():
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
                                                         files=files, image=image),
-                        deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "mtools", "mkfs.fat", "strip", "bash"),
+                        deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=_same_as_host(script), count=re.compile(r"@@END (\d+)")))
     return out
