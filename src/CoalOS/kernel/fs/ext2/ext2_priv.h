@@ -159,6 +159,8 @@ struct ext2_sb_info {
     uint32_t    bc_count;
     uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
     bool        bc_flushing;                    /* one flush at a time */
+    uint32_t    wr_active;                      /* data writes between eb_writers_enter and eb_writers_leave */
+    bool        wr_hold;                        /* a sync waits for them and keeps new ones out */
     drv_waitq_t bc_wq;
 
     spinlock_t  ihash_lock;                     /* in-memory inodes by number */
@@ -194,6 +196,10 @@ void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); 
 void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
 int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
 int  eb_flush_strong(struct ext2_sb_info *sbi);                     /* write only the blocks tied together by eb_order_strong, and what they wait for */
+void eb_writers_enter(struct ext2_sb_info *sbi);                    /* a data write is a unit: a sync never sees half of one */
+void eb_writers_leave(struct ext2_sb_info *sbi);
+void eb_writers_stop(struct ext2_sb_info *sbi);                     /* waits for the writes in flight and holds new ones back */
+void eb_writers_go(struct ext2_sb_info *sbi);
 int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, dependencies first, else oldest change first */
 void eb_free_all(struct ext2_sb_info *sbi);
 /** Reads or writes disk blocks [blk, blk+n) to or from segments of memory; the caller guarantees contiguity. */

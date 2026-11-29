@@ -246,11 +246,13 @@ int ext2_sync_fs(struct ext2_sb_info *sbi) {
     dirty = has_dirty(sbi);
     if (!dirty) { mutex_unlock(&sbi->sync_lock); return 0; }
     ext2_alloc_commit_begin(sbi);
+    eb_writers_stop(sbi);                                   /* no write is half done while its data and its inode are written */
     rc = ext2_writeback(sbi, NULL);                         /* file data before the metadata that points at it */
     if (disk_flush(sbi->disk) && !rc) rc = -EIO;
     write_state(sbi, false);                                /* counters and time, last in the order */
     erc = eb_flush(sbi);
     if (disk_flush(sbi->disk) && !erc) erc = -EIO;
+    eb_writers_go(sbi);
     if (!rc && !erc) ext2_alloc_commit_end(sbi);
     mutex_unlock(&sbi->sync_lock);
     return rc ? rc : erc;
@@ -262,9 +264,11 @@ int ext2_settle(struct ext2_sb_info *sbi) {
 
     if (sbi->rdonly || sbi->shut || sbi->dead) return 0;
     mutex_lock(&sbi->sync_lock);
+    eb_writers_stop(sbi);
     rc = ext2_writeback(sbi, NULL);
     if (disk_flush(sbi->disk) && !rc) rc = -EIO;
     if (!rc) rc = eb_flush_strong(sbi);
+    eb_writers_go(sbi);
     mutex_unlock(&sbi->sync_lock);
     return rc;
 }

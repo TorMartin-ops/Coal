@@ -3,7 +3,7 @@
  * (ext2_crash.c) and in the host harness (tools/ext2host/crash.c).
  *
  * Events on the output, one per line, tell the checker what each round did to the tracked files:
- *   C round path len crc   the file now has this content (created)
+ *   C round path len crc seed   the file now has this content (created); seed generates the bytes (ext2_crash_gen.h)
  *   T round path len crc oldlen   truncated to len (crc is that of the new content). While the truncate is on its way
  *                          the old length may show with anything beyond the first len bytes (zeros, or the old data)
  *   U round path           unlinked
@@ -14,6 +14,8 @@
  * fsyncs. Once the marker of round n+1 is on the disk, every fsync of round n has returned. */
 #ifndef EXT2_CRASH_WORKLOAD_H
 #define EXT2_CRASH_WORKLOAD_H
+
+#include "ext2_crash_gen.h"
 
 #define WL_O_WRONLY 01
 #define WL_O_RDWR   02
@@ -41,7 +43,7 @@ static unsigned wl_rnd(unsigned n) {
 }
 
 static unsigned char wl_byte(const struct wl_file *f, long i) {
-    return i < f->orig ? (unsigned char)((unsigned)i * 2654435761u >> 13 ^ f->seed ^ (unsigned)(i >> 9)) : 0;
+    return wl_gen_byte(f->seed, f->orig, i);
 }
 
 static unsigned wl_crc(const struct wl_file *f, long len) {
@@ -111,7 +113,7 @@ static int wl_run(const char *root, unsigned seed, unsigned rounds) {
                 if (fd < 0 || wl_write_all(fd, f)) { bad++; continue; }
                 fds[nfd++] = fd;
                 nfiles++;
-                wl_emit("C %u %s %ld %08x\n", r, f->path, f->len, wl_crc(f, f->len));
+                wl_emit("C %u %s %ld %08x %u\n", r, f->path, f->len, wl_crc(f, f->len), f->seed);
             } else if (op == 4 || op == 5) {                                       /* unlink */
                 struct wl_file *f = nfiles ? &files[wl_rnd(nfiles)] : 0;
 

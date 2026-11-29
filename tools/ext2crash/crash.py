@@ -50,7 +50,7 @@ def verify_guest(build, image, manifest_text, work_dir, seed):
     """Boots Coal on the repaired image and runs ext2_verify there; returns (status, output)."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testkit"))
     from testkit import qemu
-    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_verify", "/var/manifest", "/crash"], budget_s=120,
+    spec = qemu.GuestSpec(argv=["/usr/bin/ext2_verify", "/var/manifest", "/var/crash"], budget_s=120,
                           files={"/var/manifest": manifest_text.encode()})
     res = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), image, seed, workdir=work_dir, keep=False)
     return (0 if res.verdict == "PASS" else 1), res.detail + "\n" + res.serial[-600:]
@@ -152,6 +152,8 @@ def main():
             if KEEP:
                 os.makedirs(KEEP, exist_ok=True)
                 replay.copy(log, os.path.join(KEEP, "seed%d.log" % seed))
+                with open(os.path.join(KEEP, "seed%d.events" % seed), "w") as ev:
+                    ev.write(text)
             entries, _ = replay.parse_log(log)
             marks = replay.marks_of(log, entries)
             print("seed %d: %d log entries, %d flushes, %d marks" % (seed, len(entries), sum(1 for e in entries if e.flags & 1), len(marks)))

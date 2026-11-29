@@ -289,6 +289,37 @@ int eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b) {
     return rc;
 }
 
+void eb_writers_enter(struct ext2_sb_info *sbi) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    while (sbi->wr_hold) wait_locked(sbi);
+    sbi->wr_active++;
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+}
+
+void eb_writers_leave(struct ext2_sb_info *sbi) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    if (!--sbi->wr_active) drv_wake_queue(&sbi->bc_wq);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+}
+
+void eb_writers_stop(struct ext2_sb_info *sbi) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    sbi->wr_hold = true;
+    while (sbi->wr_active) wait_locked(sbi);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+}
+
+void eb_writers_go(struct ext2_sb_info *sbi) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    sbi->wr_hold = false;
+    drv_wake_queue(&sbi->bc_wq);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+}
+
 /* Writes dirty buffers: all of them, or (`strong`) those holding a top-value ordering plus what they wait for. They are
  * written in rounds: the buffers whose dependencies are not waiting any more go out together, then the disk is
  * flushed, so that a drive that reorders its cache never lands a dependent block before the block it depends on.

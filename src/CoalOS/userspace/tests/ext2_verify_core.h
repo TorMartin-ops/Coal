@@ -2,6 +2,8 @@
  * Manifest lines:
  *   F path v...   the file must show one of the listed states: "-" absent, "len:crc" (hex crc of the content), or
  *                 "len:crc@k": that length, and the first k bytes have this crc (the rest is not looked at)
+ *                 "g:seed:orig:max": a file that was being written and has not been fsynced: at most max bytes, each one
+ *                 either a byte of the generated content (ext2_crash_gen.h) or zero
  *   R name...     at least one of the names must exist (a file that was being renamed)
  * Every directory below ROOT is also walked and every regular file read, which catches damage that no manifest line
  * names. Prints "ext2_verify: N paths, B bad" and returns the number of bad ones. */
@@ -10,6 +12,8 @@
 
 struct vf_stat { unsigned mode; long size; };
 static int vf_lstat(const char *path, struct vf_stat *out);       /* provided by the includer, after this header */
+
+#include "ext2_crash_gen.h"
 
 #define VF_IFMT 0170000
 #define VF_IFDIR 0040000
@@ -70,6 +74,24 @@ static int vf_walk(const char *dir, int depth, long *files) {
     return bad;
 }
 
+/* "seed:orig:max": see the manifest format above. */
+static int vf_gen_ok(const char *path, const char *spec, const char *end, long size) {
+    static unsigned char buf[32768];
+    long v[3] = { 0, 0, 0 }, off = 0, n;
+    int k = 0, fd;
+
+    for (const char *c = spec; c < end && k < 3; c++) { if (*c == ':') k++; else v[k] = v[k] * 10 + (*c - '0'); }
+    if (size > v[2]) return 0;
+    fd = vf_open(path, 0);
+    if (fd < 0) return 0;
+    while ((n = vf_pread(fd, buf, sizeof buf, off)) > 0) {
+        for (long i = 0; i < n; i++) if (buf[i] && buf[i] != wl_gen_byte((unsigned)v[0], v[1], off + i)) { vf_close(fd); return 0; }
+        off += n;
+    }
+    vf_close(fd);
+    return n == 0 && off == size;
+}
+
 static int vf_state_ok(const char *path, const char *states) {
     struct vf_stat st;
     char want[48];
@@ -83,6 +105,7 @@ static int vf_state_ok(const char *path, const char *states) {
         const char *e = s, *at = 0;
         while (*e && *e != ' ') { if (*e == '@') at = e; e++; }
         if (!exists && *s == '-' && e == s + 1) return 1;
+        if (regular && s[0] == 'g' && s[1] == ':' && vf_gen_ok(path, s + 2, e, st.size)) return 1;
         if (regular && !at && (int)(e - s) == (int)vf_strlen(want) && !vf_strncmp(s, want, e - s)) return 1;
         if (regular && at) {                                /* len:crc@k */
             long k = 0, plen = -1;

@@ -281,6 +281,7 @@ ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
 
     if (!len) return 0;
     if (sbi->rdonly || sbi->shut) return -EROFS;
+    eb_writers_enter(sbi);
     mutex_lock(&i->lock);
     while (done < len) {
         uint64_t at = (uint64_t)pos + done;
@@ -314,6 +315,7 @@ ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
         if (pc_too_dirty()) ext2_writeback(sbi, i);
     }
     mutex_unlock(&i->lock);
+    eb_writers_leave(sbi);
     return done ? (ssize_t)done : err;
 }
 

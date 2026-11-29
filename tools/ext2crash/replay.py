@@ -91,7 +91,7 @@ def states_by_path(events):
             nfiles += 1
             name_of[a[0]] = nfiles
             cur[a[0]] = "%s:%s" % (a[1], a[2])
-            files[nfiles] = [(-1, "-"), (r, cur[a[0]])]
+            files[nfiles] = [(-1, "-"), (r, "g:%s:%s:%s" % (a[3], a[1], a[1])) if len(a) > 3 else (r, cur[a[0]]), (r, cur[a[0]])]
             hist.setdefault(a[0], [(-1, "-", 0)]).append((r, cur[a[0]], nfiles))
         elif kind == "T":
             f = name_of[a[0]]
