@@ -58,7 +58,7 @@ class Machine:
     """One guest: QEMU started by us, or an agentd that is already running (--attach)."""
 
     def __init__(self, attach=None, virtio=None):
-        self.virtio = parse_virtio(virtio if virtio is not None else os.environ.get("COAL_VIRTIO"))
+        self.virtio = parse_virtio(virtio if virtio is not None else os.environ.get("COAL_VIRTIO", "blk"))
         self.proc = None
         self.slot = None
         self.workdir = None

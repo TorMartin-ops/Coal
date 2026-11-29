@@ -62,8 +62,9 @@ class Guest:
                "-serial", "file:" + self.log_path,
                "-serial", "unix:%s,server=on,wait=off" % self.com2,
                "-kernel", os.path.join(self.build_dir, "kernel.bin"),
-               "-append", ("root=hda " + self.cmdline).strip(),
-               "-drive", "file=%s,format=%s,index=0,media=disk" % (self.disk, "qcow2" if self.qcow else "raw"),
+               "-append", ("root=vda " + self.cmdline).strip(),
+               "-drive", "file=%s,format=%s,if=none,id=root" % (self.disk, "qcow2" if self.qcow else "raw"),
+               "-device", "virtio-blk-pci,drive=root,disable-legacy=on",
                "-nic", "user,model=e1000", "-no-reboot"]
         if self.snapshot and not self.qcow:
             cmd.append("-snapshot")

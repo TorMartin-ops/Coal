@@ -11,6 +11,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +55,9 @@ def prepare_image(build_dir, workdir):
     raw = os.path.join(workdir, "fuzz.raw")
     qcow = os.path.join(workdir, "fuzz.qcow2")
     shutil.copyfile(os.path.join(build_dir, "disk.img"), raw)
-    subprocess.run(["mcopy", "-D", "o", "-i", raw, os.path.join(build_dir, "fuzz_executor.elf"), "::/sbin/agentd"], check=True)
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "CoalOS", "scripts"))
+    import mkext2
+    mkext2.inject(raw, {"/sbin/agentd": os.path.join(build_dir, "fuzz_executor.elf")})
     if os.path.exists(qcow):
         os.remove(qcow)
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, qcow], check=True, stdout=subprocess.DEVNULL)
@@ -88,8 +91,9 @@ class VM:
         cmd = ["qemu-system-x86_64", "-display", "none", "-m", str(self.memory_mb), "-cpu", "max", "-no-reboot",
                "-monitor", "unix:%s,server=on,wait=off" % self.mon_path,
                "-serial", "file:" + self.log_path,
-               "-kernel", self.kernel, "-append", "root=hda " + self.cmdline,
-               "-drive", "file=%s,format=qcow2,if=ide,index=0" % self.qcow,
+               "-kernel", self.kernel, "-append", "root=vda " + self.cmdline,
+               "-drive", "file=%s,format=qcow2,if=none,id=root" % self.qcow,
+               "-device", "virtio-blk-pci,drive=root,disable-legacy=on",
                "-nic", "user,model=e1000,restrict=on",
                "-device", "virtio-serial-pci,disable-legacy=on",
                "-chardev", "socket,id=hvc0,path=%s,server=on,wait=off" % self.hvc_path,

@@ -80,7 +80,7 @@ class HostAgent:
 
 
 class QemuAgent:
-    """The real kernel and agentd under QEMU (TCG, headless), COM2 on a unix socket. Disk writes are discarded."""
+    """The real kernel and agentd under QEMU (TCG, headless, ext2 root on virtio-blk), COM2 on a unix socket. Disk writes are discarded."""
 
     reports_rlimits = True
 
@@ -105,7 +105,9 @@ class QemuAgent:
             env=dict(os.environ, TMPDIR=self.tmp))
 
     def boot_args(self):
-        return ["-boot", "d", "-cdrom", os.path.join(self.build, "kernel.iso"), "-hda", os.path.join(self.build, "disk.img"),
+        return ["-kernel", os.path.join(self.build, "kernel.bin"), "-append", "root=vda",
+                "-drive", "file=%s,if=none,id=root,format=raw" % os.path.join(self.build, "disk.img"),
+                "-device", "virtio-blk-pci,drive=root,disable-legacy=on",
                 "-serial", "unix:%s,server=on,wait=off" % self.socket]
 
     def client(self):

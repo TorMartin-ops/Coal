@@ -39,7 +39,7 @@ def common_options():
     ap.add_argument("--memory", type=int, metavar="MIB",
                     help="default guest RAM for coal_boot (default: $COAL_MEMORY_MB or 512)")
     ap.add_argument("--virtio", metavar="blk,console,rng,vsock[=CID]",
-                    help="give the guest these virtio devices (default: $COAL_VIRTIO or none). Boots with a virtio-blk "
+                    help="give the guest these virtio devices (default: $COAL_VIRTIO or blk; an empty value means the ATA disk). Boots with a virtio-blk "
                          "root; the agentd link moves to vsock (vhost-vsock-pci, guest CID default 3) or the console")
     ap.add_argument("--log-dir", help="where per-run JSONL logs go (default: <build-dir>/runs)")
     return ap
