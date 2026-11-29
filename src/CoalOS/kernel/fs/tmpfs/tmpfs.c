@@ -558,7 +558,7 @@ static void tmpfs_kill(struct super_block *sb) {
 static vfs_driver_t tmpfs_driver = {
     .fs_name = "tmpfs",
     .magic = TMPFS_MAGIC,
-    .sb_flags = SB_PINNED,
+    .sb_flags = SB_PINNED | SB_XATTR,
     .statfs = tmpfs_statfs,
     .mount_native = tmpfs_mount,
     .kill_sb = tmpfs_kill,

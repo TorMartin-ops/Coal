@@ -33,8 +33,9 @@ COREUTILS = ["ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "ch
              "comm", "fold", "nl", "rev", "tac", "yes", "xargs", "find", "grep", "egrep", "fgrep", "sed", "awk", "tar", "gzip", "gunzip",
              "zcat", "diff", "cmp", "which", "pwd", "kill", "ps", "mktemp", "install", "dd", "sync", "wc", "nproc", "whoami", "hostname", "mkfifo", "bc", "ls", "tr"]
 GIT = ["git"]
+PYTHON = ["python3.12"]
 GCC = ["gcc", "make", "size", "as", "ld", "touch"]
-PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC}
+PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON}
 EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
                  "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 

@@ -48,6 +48,7 @@ struct inode *inode_alloc(struct super_block *sb, const struct inode_ops *ops, u
 void iput(struct inode *i) {
     if (!i || __atomic_sub_fetch(&i->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     if (i->ops && i->ops->evict) i->ops->evict(i);
+    xattr_free(i);
     kfree(i);
 }
 

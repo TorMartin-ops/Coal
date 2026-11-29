@@ -471,6 +471,109 @@ done:
 
 long sc_fallocate(uint32_t fd, int mode, int64_t off, int64_t len) { WITH_FD((int)fd, vfs_fallocate(f, mode, off, len)); }
 
+//============================================================================
+// Extended attributes
+//============================================================================
+
+/* The inode a path (or, with path == 0, a descriptor) names, held until xattr_done(). follow: through a final symbolic link. */
+struct xtarget { struct nameidata nd; sys_file_t *sf; struct inode *inode; };
+
+static long xattr_target(struct xtarget *t, int fd, uintptr_t upath, bool follow) {
+    char *name;
+    long rc;
+
+    t->sf = NULL;
+    t->inode = NULL;
+    if (!upath) {
+        t->sf = sys_file_get(fd);
+        if (!t->sf) return -EBADF;
+        if (t->sf->vfs_file->path.dentry) t->inode = t->sf->vfs_file->path.dentry->inode;
+        if (!t->inode) { sys_file_put(t->sf); t->sf = NULL; return -EOPNOTSUPP; }
+        return 0;
+    }
+    if ((rc = getname(upath, false, &name)) != 0) return rc;
+    rc = vfs_walk(NULL, name, follow ? LOOKUP_FOLLOW : 0, &t->nd);
+    kfree(name);
+    if (rc) return rc;
+    t->inode = t->nd.path.dentry->inode;
+    return 0;
+}
+
+static void xattr_done(struct xtarget *t) {
+    if (t->sf) sys_file_put(t->sf);
+    else if (t->inode) path_put(&t->nd.path);
+}
+
+static long xattr_name(uintptr_t uname, char *name) {
+    long rc = copy_path_from_user((const char *)uname, name, 256);
+
+    return rc == -ENAMETOOLONG ? -ERANGE : rc;
+}
+
+static long do_setxattr(struct xtarget *t, uintptr_t uname, uintptr_t uval, size_t len, int flags) {
+    char name[256];
+    void *val = NULL;
+    long rc;
+
+    if (len > 65536) { xattr_done(t); return -E2BIG; }
+    if ((rc = xattr_name(uname, name)) == 0 && len && !(val = kmalloc(len))) rc = -ENOMEM;
+    if (rc == 0 && len && copy_from_user(val, (const void *)uval, len) != 0) rc = -EFAULT;
+    if (rc == 0) rc = vfs_setxattr(t->inode, name, val ? val : "", len, flags);
+    kfree(val);
+    xattr_done(t);
+    return rc;
+}
+
+static long do_getxattr(struct xtarget *t, uintptr_t uname, uintptr_t uval, size_t size) {
+    char name[256];
+    void *buf = NULL;
+    long rc;
+
+    if (size > 65536) size = 65536;
+    if ((rc = xattr_name(uname, name)) == 0 && size && !(buf = kmalloc(size))) rc = -ENOMEM;
+    if (rc == 0) rc = vfs_getxattr(t->inode, name, buf, size);
+    if (rc > 0 && size && copy_to_user((void *)uval, buf, (size_t)rc) != 0) rc = -EFAULT;
+    kfree(buf);
+    xattr_done(t);
+    return rc;
+}
+
+static long do_listxattr(struct xtarget *t, uintptr_t ulist, size_t size) {
+    char *buf = NULL;
+    long rc;
+
+    if (size > 65536) size = 65536;
+    if (size && !(buf = kmalloc(size))) { xattr_done(t); return -ENOMEM; }
+    rc = vfs_listxattr(t->inode, buf, size);
+    if (rc > 0 && size && copy_to_user((void *)ulist, buf, (size_t)rc) != 0) rc = -EFAULT;
+    kfree(buf);
+    xattr_done(t);
+    return rc;
+}
+
+static long do_removexattr(struct xtarget *t, uintptr_t uname) {
+    char name[256];
+    long rc = xattr_name(uname, name);
+
+    if (rc == 0) rc = vfs_removexattr(t->inode, name);
+    xattr_done(t);
+    return rc;
+}
+
+long sc_setxattr(uintptr_t p, uintptr_t n, uintptr_t v, size_t l, int f) { struct xtarget t; long rc = xattr_target(&t, -1, p, true); return rc ? rc : do_setxattr(&t, n, v, l, f); }
+long sc_lsetxattr(uintptr_t p, uintptr_t n, uintptr_t v, size_t l, int f) { struct xtarget t; long rc = xattr_target(&t, -1, p, false); return rc ? rc : do_setxattr(&t, n, v, l, f); }
+long sc_fsetxattr(uint32_t fd, uintptr_t n, uintptr_t v, size_t l, int f) { struct xtarget t; long rc = xattr_target(&t, (int)fd, 0, false); return rc ? rc : do_setxattr(&t, n, v, l, f); }
+long sc_getxattr(uintptr_t p, uintptr_t n, uintptr_t v, size_t l) { struct xtarget t; long rc = xattr_target(&t, -1, p, true); return rc ? rc : do_getxattr(&t, n, v, l); }
+long sc_lgetxattr(uintptr_t p, uintptr_t n, uintptr_t v, size_t l) { struct xtarget t; long rc = xattr_target(&t, -1, p, false); return rc ? rc : do_getxattr(&t, n, v, l); }
+long sc_fgetxattr(uint32_t fd, uintptr_t n, uintptr_t v, size_t l) { struct xtarget t; long rc = xattr_target(&t, (int)fd, 0, false); return rc ? rc : do_getxattr(&t, n, v, l); }
+long sc_listxattr(uintptr_t p, uintptr_t b, size_t l) { struct xtarget t; long rc = xattr_target(&t, -1, p, true); return rc ? rc : do_listxattr(&t, b, l); }
+long sc_llistxattr(uintptr_t p, uintptr_t b, size_t l) { struct xtarget t; long rc = xattr_target(&t, -1, p, false); return rc ? rc : do_listxattr(&t, b, l); }
+long sc_flistxattr(uint32_t fd, uintptr_t b, size_t l) { struct xtarget t; long rc = xattr_target(&t, (int)fd, 0, false); return rc ? rc : do_listxattr(&t, b, l); }
+long sc_removexattr(uintptr_t p, uintptr_t n) { struct xtarget t; long rc = xattr_target(&t, -1, p, true); return rc ? rc : do_removexattr(&t, n); }
+long sc_lremovexattr(uintptr_t p, uintptr_t n) { struct xtarget t; long rc = xattr_target(&t, -1, p, false); return rc ? rc : do_removexattr(&t, n); }
+long sc_fremovexattr(uint32_t fd, uintptr_t n) { struct xtarget t; long rc = xattr_target(&t, (int)fd, 0, false); return rc ? rc : do_removexattr(&t, n); }
+
+
 long sc_flock(uint32_t fd, uint32_t op) { WITH_FD((int)fd, locks_flock(f, (int)op)); }
 
 //============================================================================
