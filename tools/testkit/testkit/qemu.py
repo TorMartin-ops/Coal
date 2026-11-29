@@ -6,6 +6,7 @@ the admission controller. QEMU is only ever stopped through its own pid; nothing
 import atexit
 import hashlib
 import os
+import socket
 import re
 import shutil
 import signal
@@ -147,7 +148,8 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
         drive += ["-device", "virtio-blk-device,drive=img"]
     else:
         raise ValueError("unknown profile %r" % spec.profile)
-    args = ["-display", "none", "-monitor", "none", "-m", str(spec.memory_mb), "-smp", "1", "-no-reboot"] + machine
+    monitor = ["-monitor", "unix:%s,server,nowait" % os.path.join(workdir, "mon.sock")]
+    args = ["-display", "none"] + monitor + ["-m", str(spec.memory_mb), "-smp", "1", "-no-reboot"] + machine
     args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", RTC,
              "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid")]
     args += drive
@@ -190,6 +192,26 @@ def _stop(proc):
         except subprocess.TimeoutExpired:
             _kill_group(proc.pid, signal.SIGKILL)
             proc.wait()
+
+
+def _inject_nmi(workdir, serial, wait_s=15.0):
+    """Asks QEMU (monitor socket) to raise an NMI: the kernel's handler prints a stall dump. Waits for it to appear."""
+    sock = os.path.join(workdir, "mon.sock")
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(sock)
+            s.recv(4096)
+            s.sendall(b"inject-nmi\n")
+            time.sleep(0.2)
+    except OSError:
+        return
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        with open(serial, "rb") as f:
+            if b"STALL DUMP end" in f.read():
+                return
+        time.sleep(0.25)
 
 
 def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, workdir=None,
@@ -242,6 +264,9 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             if not alive or (grace_end and time.monotonic() > grace_end):
                 break
             if time.monotonic() > deadline:
+                _inject_nmi(workdir, serial)            # the kernel dumps every thread's state into the serial log
+                with open(serial, "rb") as f:
+                    text = f.read().decode("utf-8", "replace")
                 verdict, detail = "WATCHDOG", "no result within %.0f s of host time (watchdog, load scale %.1f)" % (
                     deadline - t0, load.scale())
                 break

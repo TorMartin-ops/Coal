@@ -17,6 +17,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 #include <kernel/core/log.h>
+#include <kernel/process/stalldump.h>
 
 #define NSEC_PER_SEC 1000000000ull
 #define SLEEP_CHUNK_S 1000000u          /* 10^9 ms still fits the tick compare */
@@ -341,6 +342,9 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
         vfs_shutdown();
         outb(0x64, 0xFE);               /* pulse the CPU reset line through the keyboard controller */
         for (;;) __asm__ volatile("cli; hlt");
+    case COAL_REBOOT_CMD_STALL_DUMP:
+        stall_dump("requested", NULL);
+        return 0;
     default:
         return -EINVAL;
     }

@@ -93,9 +93,20 @@ def main(argv=None):
     repo = suites.REPO
     if args.slots:
         print("slot dir %s, %d slots" % (slots.slot_dir(), slots.slot_count()))
-        for i, busy in slots.status():
-            print("  slot %d: %s" % (i, "busy" if busy else "free"))
-        return 0
+        late = 0
+        for st in slots.status():
+            if not st["busy"]:
+                print("  slot %d: free" % st["index"])
+                continue
+            held = st.get("held_s")
+            print("  slot %d: busy pid %s held %s of %ds %s%s" % (
+                st["index"], st.get("pid") or "?", "%dm%02ds" % divmod(int(held), 60) if held is not None else "?", st["lease_s"],
+                st.get("label") or "", " | " + st["cmd"] if st.get("cmd") else ""))
+            if st["overdue"]:
+                late += 1
+                print("  !! slot %d has been held past its declared maximum lease: kill pid %s if it is stuck" % (st["index"], st.get("pid")),
+                      file=sys.stderr)
+        return 2 if late else 0
     all_suites = suites.all_suites()
     if args.list:
         listing(all_suites)

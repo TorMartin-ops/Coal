@@ -7,6 +7,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/boot_info.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/process/stalldump.h>
 #include <kernel/lib/random.h>
 #include <kernel/drivers/virtio/virtio.h>
 #include <kernel/cpu/percpu.h>
@@ -96,6 +97,7 @@ void kernel_main_init(uint32_t magic, uintptr_t boot_info) {
     clock_init();
     vdso_init();
     timer_init();
+    stall_watchdog_init();
     LOG_INFO("timer: %s", timer_device_name());
     fpu_init();
     scheduler_init();

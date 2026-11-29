@@ -11,6 +11,7 @@
 #include <kernel/core/types.h>
 #include <kernel/process/signal.h>
 #include <kernel/process/process.h>
+#include <kernel/process/stalldump.h>
 #include <kernel/lib/string.h>
 #include <kernel/core/log.h>
 #include <kernel/lib/assert.h>
@@ -175,7 +176,8 @@ void isr_common_handler(isr_frame_t *frame) {
 // NMI, double fault and machine check run on their own stacks and never return to a task.
 void isr_paranoid_handler(isr_frame_t *frame) {
     if (frame->int_no == 2) {
-        irq_counts[2]++;                    // nothing in this system raises one: count it and carry on
+        irq_counts[2]++;                    // QEMU's inject-nmi (the test kit sends it to a guest that stopped answering)
+        stall_dump("NMI", frame);
         return;
     }
     kernel_fault_panic(frame);

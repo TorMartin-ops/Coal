@@ -11,10 +11,12 @@ nothing from the rest of the kit so that other tools can use it.
 import contextlib
 import errno
 import fcntl
+import json
 import os
 import time
 
 HELD_ENV = "COAL_TESTKIT_SLOT_HELD"
+DEFAULT_LEASE_S = int(os.environ.get("COAL_TESTKIT_LEASE", "1800"))      # longest a holder should keep a slot
 
 
 def slot_dir():
@@ -48,6 +50,8 @@ class Slot:
 
     def release(self):
         if self.fd is not None:
+            with contextlib.suppress(OSError):
+                os.ftruncate(self.fd, 0)
             os.close(self.fd)                    # closing drops the flock
             self.fd = None
 
@@ -65,8 +69,18 @@ class _Inherited(Slot):
         super().__init__(None, int(os.environ[HELD_ENV] or 0), 0.0)
 
 
-def acquire(label=""):
-    """Blocks until a slot is free and returns it. `label` is only for diagnostics."""
+def _declare(slot, label, lease_s):
+    """Writes who holds the slot into its file: pid, start time, label and the longest lease the holder declares."""
+    info = {"pid": os.getpid(), "start": time.time(), "label": label, "lease_s": lease_s, "cmd": " ".join(os.sys.argv)[:200]}
+    with contextlib.suppress(OSError):
+        os.ftruncate(slot.fd, 0)
+        os.pwrite(slot.fd, json.dumps(info).encode(), 0)
+    return slot
+
+
+def acquire(label="", lease_s=DEFAULT_LEASE_S):
+    """Blocks until a slot is free and returns it. `label` is only for diagnostics; `lease_s` is the longest the
+    holder intends to keep the slot (`coaltest --slots` reports a holder past it)."""
     if HELD_ENV in os.environ:
         return _Inherited()
     start = time.monotonic()
@@ -77,14 +91,13 @@ def acquire(label=""):
             fd = _open_slot(i)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return Slot(fd, i, time.monotonic() - start)
+                return _declare(Slot(fd, i, time.monotonic() - start), label, lease_s)
             except OSError as e:
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
                     raise
                 fds.append(fd)
         fcntl.flock(fds[0], fcntl.LOCK_EX)       # every slot is busy: queue on slot 0
-        slot = Slot(fds.pop(0), 0, time.monotonic() - start)
-        return slot
+        return _declare(Slot(fds.pop(0), 0, time.monotonic() - start), label, lease_s)
     finally:
         for fd in fds:
             os.close(fd)
@@ -95,16 +108,54 @@ def held_env(slot):
     return {HELD_ENV: str(slot.index)}
 
 
+def _flock_holders():
+    """{inode: pid} of the processes holding a flock, from /proc/locks (this also finds `flock CMD` holders)."""
+    out = {}
+    try:
+        with open("/proc/locks") as f:
+            for line in f:
+                w = line.split()
+                if len(w) >= 6 and w[1] == "FLOCK" and "->" not in w:
+                    out[int(w[5].split(":")[2])] = int(w[4])
+    except (OSError, ValueError, IndexError):
+        pass
+    return out
+
+
+def _proc_age(pid):
+    """(seconds since the process started, command line) or (None, '')."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime") as f:
+            up = float(f.read().split()[0])
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        return up - ticks / os.sysconf("SC_CLK_TCK"), cmd[:120]
+    except (OSError, ValueError, IndexError):
+        return None, ""
+
+
 def status():
-    """[(slot index, busy)] for every slot, by trying to lock it."""
+    """[{index, busy, pid, held_s, lease_s, overdue, label, cmd}] for every slot, by trying to lock it.
+    held_s is how long the holder has had the slot (declared start) or else how long its process has been running."""
     out = []
+    holders = _flock_holders()
     for i in range(slot_count()):
         fd = _open_slot(i)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            out.append((i, False))
+            out.append({"index": i, "busy": False})
         except OSError:
-            out.append((i, True))
+            info = {}
+            with contextlib.suppress(OSError, ValueError):
+                info = json.loads(os.pread(fd, 4096, 0).decode() or "{}")
+            pid = holders.get(os.fstat(fd).st_ino) or info.get("pid")
+            age, cmd = _proc_age(pid) if pid else (None, "")
+            held = time.time() - info["start"] if info.get("pid") == pid and "start" in info else age
+            lease = info.get("lease_s", DEFAULT_LEASE_S) if info.get("pid") == pid else DEFAULT_LEASE_S
+            out.append({"index": i, "busy": True, "pid": pid, "held_s": held, "lease_s": lease,
+                        "overdue": held is not None and held > lease, "label": info.get("label", ""), "cmd": cmd or info.get("cmd", "")})
         finally:
             os.close(fd)
     return out

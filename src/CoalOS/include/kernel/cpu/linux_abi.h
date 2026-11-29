@@ -99,6 +99,7 @@ struct linux_pollfd { int32_t fd; int16_t events, revents; };
 #define LINUX_REBOOT_CMD_RESTART    0x01234567
 #define LINUX_REBOOT_CMD_HALT       0xCDEF0123
 #define LINUX_REBOOT_CMD_POWER_OFF  0x4321FEDC
+#define COAL_REBOOT_CMD_STALL_DUMP  0x57A11D0Cu   /* not Linux: logs every thread's state (the test kit asks for it on a guest timeout) */
 
 /* syslog(2) actions */
 #define SYSLOG_ACTION_CLOSE         0

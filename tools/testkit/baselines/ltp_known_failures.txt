@@ -5,7 +5,6 @@ accept/accept03
 access/access04
 alarm/alarm02
 arch_prctl/arch_prctl01
-bind/bind02
 chdir/chdir01
 chmod/chmod05
 chmod/chmod06
@@ -188,7 +187,6 @@ munmap/munmap01
 munmap/munmap04
 nanosleep/nanosleep01
 nanosleep/nanosleep02
-nice/nice04
 nice/nice05
 open/open02
 open/open14
@@ -236,9 +234,7 @@ rmdir/rmdir02
 sched_get_priority_max/sched_get_priority_max01
 sched_get_priority_min/sched_get_priority_min01
 sched_getparam/sched_getparam03
-sched_setaffinity/sched_setaffinity01
 sched_setparam/sched_setparam04
-sched_setparam/sched_setparam05
 select/select02
 send/send01
 send/send02
@@ -248,11 +244,9 @@ sendto/sendto01
 sendto/sendto03
 setitimer/setitimer01
 setitimer/setitimer02
-setpgid/setpgid02
 setpriority/setpriority01
 setpriority/setpriority02
 setrlimit/setrlimit04
-setsid/setsid01
 setsockopt/setsockopt01
 setsockopt/setsockopt02
 setsockopt/setsockopt04
@@ -289,5 +283,4 @@ utime/utime06
 utimes/utimes01
 wait4/wait403
 waitpid/waitpid01
-waitpid/waitpid04
 writev/writev01

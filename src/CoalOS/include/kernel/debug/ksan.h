@@ -37,6 +37,8 @@ void ksan_end(enum ksan_kind kind);
 void ksan_backtrace(void);
 void ksan_backtrace_buf(const uintptr_t *bt, unsigned n);
 void ksan_backtrace_frame(const struct isr_frame *f);
+/** Backtrace of a task that is switched out: its saved return address and frame pointer. */
+void ksan_backtrace_task(uintptr_t rip, uintptr_t rbp);
 
 /** Capture up to max return addresses of the callers of the function that calls this one. */
 unsigned ksan_capture(uintptr_t *bt, unsigned max);
