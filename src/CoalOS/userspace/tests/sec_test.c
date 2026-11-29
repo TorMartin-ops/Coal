@@ -423,6 +423,81 @@ static void test_wait_nanosleep_edges(void) {
     waitpid(kid, NULL, 0);
 }
 
+//============================================================================
+// M7: the BSS of an executable is demand zero and counts against RLIMIT_AS
+//============================================================================
+
+static void write_big_bss_elf(const char *path) {
+    unsigned char img[128];
+    unsigned long phoff = 64, base = 0x10000000ul, memsz = 512ul << 20;
+    static const unsigned char code[] = { 0xb8, 0x3c, 0, 0, 0, 0xbf, 42, 0, 0, 0, 0x0f, 0x05 };   /* exit(42) */
+
+    memset(img, 0, sizeof img);
+    memcpy(img, "\177ELF\2\1\1", 7);
+    *(unsigned short *)(img + 16) = 2;                          /* ET_EXEC */
+    *(unsigned short *)(img + 18) = 62;                         /* EM_X86_64 */
+    *(unsigned *)(img + 20) = 1;
+    *(unsigned long *)(img + 24) = base + 120;                  /* entry */
+    *(unsigned long *)(img + 32) = phoff;
+    *(unsigned short *)(img + 52) = 64;
+    *(unsigned short *)(img + 54) = 56;
+    *(unsigned short *)(img + 56) = 1;
+    *(unsigned *)(img + 64) = 1;                                /* PT_LOAD */
+    *(unsigned *)(img + 68) = 7;                                /* RWX */
+    *(unsigned long *)(img + 80) = base;                        /* p_vaddr */
+    *(unsigned long *)(img + 88) = base;
+    *(unsigned long *)(img + 96) = 120 + sizeof code;           /* p_filesz */
+    *(unsigned long *)(img + 104) = memsz;                      /* p_memsz */
+    *(unsigned long *)(img + 112) = 4096;
+    memcpy(img + 120, code, sizeof code);
+    int fd = (int)__sc(SYS_OPEN, (long)path, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0755, 0, 0);
+    CHECK(fd >= 0);
+    CHECK(write(fd, img, 120 + sizeof code) == (long)(120 + sizeof code));
+    close(fd);
+}
+
+static void exec_big_bss(void) {
+    char *argv[] = { "/tmp/sec_bigbss", NULL };
+    __sc(SYS_EXECVE, (long)argv[0], (long)argv, 0, 0, 0);
+    _exit(99);
+}
+
+static void exec_big_bss_limited(void) {
+    struct k_rlim l = { 64ul << 20, 64ul << 20 };
+    __sc(SYS_SETRLIMIT, 9 /* RLIMIT_AS */, (long)&l, 0, 0, 0);
+    long r = __sc(SYS_EXECVE, (long)"/tmp/sec_bigbss", (long)(char *[]){ "/tmp/sec_bigbss", NULL }, 0, 0, 0);
+    _exit(r == -ENOMEM ? 0 : 98);
+}
+
+static void test_elf_bss(void) {
+    write_big_bss_elf("/tmp/sec_bigbss");
+    CHECK(run_child(exec_big_bss, 20000) == 42);                /* 512 MiB of BSS on a 256 MiB machine: only touched pages exist */
+    CHECK(run_child(exec_big_bss_limited, 20000) == 0);         /* and RLIMIT_AS is charged for it */
+    unlink("/tmp/sec_bigbss");
+}
+
+//============================================================================
+// M9: tmpfs ranges that overflow or exceed the page tree must not alias low pages
+//============================================================================
+
+static void test_tmpfs_fallocate(void) {
+    int fd = (int)__sc(SYS_OPEN, (long)"/tmp/sec_falloc", 0x242 /* O_RDWR|O_CREAT|O_TRUNC */, 0600, 0, 0);
+    char page[4096], back[4096];
+
+    CHECK(fd >= 0);
+    memset(page, 'Q', sizeof page);
+    CHECK(__sc(SYS_PWRITE64, fd, (long)page, sizeof page, 0, 0) == (long)sizeof page);
+    CHECK(__sc(SYS_FALLOCATE, fd, 0, 0, 0, 0) == -EINVAL);                         /* empty range */
+    CHECK(__sc(SYS_FALLOCATE, fd, 0, -4096, 4096, 0) == -EINVAL);                  /* negative offset */
+    CHECK(__sc(SYS_FALLOCATE, fd, 0, 0x7fffffffffffff00L, 0x1000, 0) == -EFBIG);   /* off + len wraps */
+    CHECK(__sc(SYS_FALLOCATE, fd, 0, 1L << 62, 4096, 0) == -EFBIG);                /* beyond the page tree */
+    CHECK(__sc(SYS_FALLOCATE, fd, 3 /* KEEP_SIZE|PUNCH_HOLE */, (1L << 39) * 1, 4096, 0) <= 0);
+    CHECK(__sc(SYS_PREAD64, fd, (long)back, sizeof back, 0, 0) == (long)sizeof back);
+    CHECK(!memcmp(page, back, sizeof back));                                       /* page 0 is untouched */
+    close(fd);
+    unlink("/tmp/sec_falloc");
+}
+
 typedef void (*test_fn)(void);
 
 int main(int argc, char **argv) {
@@ -432,7 +507,7 @@ int main(int argc, char **argv) {
         { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race },
         { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
         { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
-        { "wait_nanosleep_edges", test_wait_nanosleep_edges },
+        { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate },
     };
 
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
