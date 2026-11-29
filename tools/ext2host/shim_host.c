@@ -12,6 +12,38 @@ static int g_img = -1;
 static unsigned long g_sectors;
 unsigned long g_flushes, g_writes;
 
+/* Write log in the format of QEMU's blklogwrites: a super sector, then per event one entry sector and its data. */
+static FILE *g_log;
+static unsigned long long g_log_entries;
+
+static void log_put(unsigned long long sector, unsigned long long nsec, unsigned long long flags, const void *data) {
+    unsigned long long e[4] = { sector, nsec, flags, nsec * 512 }, sup[3] = { 0x6a736677736872ull, 1, ++g_log_entries };
+    unsigned char pad[512] = { 0 };
+    unsigned sz = 512;
+
+    fseek(g_log, 0, SEEK_END);
+    memcpy(pad, e, sizeof e);
+    fwrite(pad, 1, 512, g_log);
+    if (data) fwrite(data, 1, nsec * 512, g_log);
+    memset(pad, 0, sizeof pad);
+    memcpy(pad, sup, sizeof sup);
+    memcpy(pad + 24, &sz, 4);
+    fseek(g_log, 0, SEEK_SET);
+    fwrite(pad, 1, 512, g_log);
+    fflush(g_log);
+}
+
+void host_log_open(const char *path) {
+    g_log = fopen(path, "w+b");
+    if (!g_log) { perror(path); exit(1); }
+    unsigned char pad[512] = { 0 };
+    unsigned long long sup[3] = { 0x6a736677736872ull, 1, 0 };
+    unsigned sz = 512;
+    memcpy(pad, sup, sizeof sup);
+    memcpy(pad + 24, &sz, 4);
+    fwrite(pad, 1, 512, g_log);
+}
+
 int host_disk_open(const char *path, unsigned long *sectors) {
     g_img = open(path, O_RDWR);
     if (g_img < 0) return -1;
@@ -24,11 +56,16 @@ int host_disk_open(const char *path, unsigned long *sectors) {
 int host_disk_rw(unsigned long lba, void *buf, unsigned long nsec, int write) {
     if (lba + nsec > g_sectors) return -1;
     ssize_t r = write ? pwrite(g_img, buf, nsec * 512, (off_t)lba * 512) : pread(g_img, buf, nsec * 512, (off_t)lba * 512);
-    if (write) g_writes++;
+    if (write) { g_writes++; if (g_log) log_put(lba, nsec, 0, buf); }
     return r == (ssize_t)(nsec * 512) ? 0 : -1;
 }
 
-int host_disk_flush(void) { g_flushes++; return fsync(g_img); }
+int host_disk_flush(void) {
+    g_flushes++;
+    if (g_log) log_put(0, 0, 1, NULL);
+    return fsync(g_img);
+}
+
 
 void spinlock_init(void *l) { (void)l; }
 void spinlock_acquire(void *l) { (void)l; }

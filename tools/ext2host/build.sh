@@ -16,4 +16,6 @@ done
 wait
 gcc -c -O1 -g -fsanitize=address,undefined -w "$here/shim_host.c" -o "$out/shim_host.o"
 gcc -c -O1 -g -fsanitize=address,undefined -w "$here/fuzz.c" -o "$out/fuzz.o"
+gcc -c -O1 -g -fsanitize=address,undefined -w "$here/crash.c" -o "$out/crash.o"
 gcc -fsanitize=address,undefined $objs "$out/shim_host.o" "$out/fuzz.o" -o "$out/ext2fuzz"
+gcc -fsanitize=address,undefined $objs "$out/shim_host.o" "$out/crash.o" -o "$out/ext2crash"

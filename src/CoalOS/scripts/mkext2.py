@@ -76,6 +76,15 @@ def fsck(image):
     return r.returncode == 0, r.stdout + r.stderr
 
 
+def state(image):
+    """The superblock's "Filesystem state" words (clean, not clean, with errors)."""
+    r = subprocess.run([tool("dumpe2fs"), "-h", image], capture_output=True, text=True, env=env())
+    for line in r.stdout.splitlines():
+        if line.startswith("Filesystem state:"):
+            return line.split(":", 1)[1].strip()
+    return "unknown"
+
+
 def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=8192):
     tmp = tempfile.mkdtemp(prefix="mkext2-")
     stage = os.path.join(tmp, "root")
@@ -128,6 +137,8 @@ def inject(image, files):
         lines.append("rm " + guest)
         lines.append("write %s %s" % (files[guest], guest))
         lines.append("sif %s mode 0100%o" % (guest, mode_for(guest.strip("/"), False)))
+        lines.append("sif %s uid 0" % guest)
+        lines.append("sif %s gid 0" % guest)
     r = debugfs(image, "\n".join(lines) + "\n")
     if r.returncode:
         raise RuntimeError("debugfs failed: " + r.stderr)
