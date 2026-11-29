@@ -1,0 +1,270 @@
+/* Threads sharing one address space under preemption: page faults on the same fresh pages, concurrent mmap/munmap/mprotect,
+ * futex ping-pong with signals, SSE and x87 state across preemption and signal handlers, exec with other threads running.
+ * Results are counted, never timed, so the output is the same on every run. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "check.h"
+
+#define PAGE 4096
+#define NTHR 6
+
+static char *self_path;
+
+static void run_threads(void *(*fn)(void *), int n) {
+    pthread_t t[16];
+    long ids[16];
+
+    for (int i = 0; i < n; i++) { ids[i] = i; pthread_create(&t[i], NULL, fn, (void *)ids[i]); }
+    for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
+}
+
+/* ---- many threads write into the same fresh pages ----------------------------------------------------------------- */
+
+#define FP_PAGES 64
+static char *fp_area;
+static volatile int fp_go;
+static volatile long fp_bad;
+
+static void *fp_worker(void *arg) {
+    long id = (long)arg;
+
+    while (!fp_go) sched_yield();
+    for (int pg = 0; pg < FP_PAGES; pg++) {
+        volatile uint64_t *w = (volatile uint64_t *)(fp_area + pg * PAGE);
+        w[id * 8] = 0x1000 + (uint64_t)id * 1000 + (uint64_t)pg;       /* first touch of the page may race with the others */
+    }
+    return NULL;
+}
+
+static void fresh_pages(void) {
+    for (int round = 0; round < 12; round++) {
+        fp_area = mmap(0, FP_PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        fp_go = 0;
+        pthread_t t[NTHR];
+        for (long i = 0; i < NTHR; i++) pthread_create(&t[i], NULL, fp_worker, (void *)i);
+        fp_go = 1;
+        for (int i = 0; i < NTHR; i++) pthread_join(t[i], NULL);
+        long bad = 0;
+        for (int pg = 0; pg < FP_PAGES; pg++)
+            for (long id = 0; id < NTHR; id++)
+                if (((uint64_t *)(fp_area + pg * PAGE))[id * 8] != 0x1000 + (uint64_t)id * 1000 + (uint64_t)pg) bad++;
+        fp_bad += bad;
+        munmap(fp_area, FP_PAGES * PAGE);
+    }
+    CHECK(fp_bad == 0);
+}
+
+/* ---- mmap, touch, verify, munmap in every thread at once ----------------------------------------------------------- */
+
+static volatile long mm_bad, mm_done;
+
+static void *mm_worker(void *arg) {
+    long id = (long)arg;
+
+    for (int i = 0; i < 300; i++) {
+        size_t pages = 1 + (size_t)((i + id) % 7);
+        unsigned char *p = mmap(0, pages * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { mm_bad++; continue; }
+        for (size_t o = 0; o < pages * PAGE; o += 64)               /* fresh memory must read as zero */
+            if (p[o]) mm_bad++;
+        for (size_t o = 0; o < pages * PAGE; o += 64) p[o] = (unsigned char)(id * 31 + i + (long)o);
+        if ((i & 7) == 0) sched_yield();
+        for (size_t o = 0; o < pages * PAGE; o += 64)
+            if (p[o] != (unsigned char)(id * 31 + i + (long)o)) mm_bad++;
+        munmap(p, pages * PAGE);
+        mm_done++;
+    }
+    return NULL;
+}
+
+static void map_unmap(void) {
+    run_threads(mm_worker, NTHR);
+    CHECK(mm_bad == 0);
+    CHECK(mm_done == NTHR * 300);
+}
+
+/* ---- mprotect flips while others read and write ------------------------------------------------------------------- */
+
+#define MP_PAGES 32
+static unsigned char *mp_area;
+static volatile int mp_stop;
+static volatile long mp_bad;
+
+static void *mp_worker(void *arg) {
+    long id = (long)arg;
+    uint64_t seq = 0;
+
+    while (!mp_stop) {
+        for (int pg = 0; pg < MP_PAGES; pg++) {
+            volatile uint64_t *w = (volatile uint64_t *)(mp_area + pg * PAGE + id * 8);
+            *w = ++seq;
+            if (*w != seq) mp_bad++;
+        }
+    }
+    return NULL;
+}
+
+static void protect_churn(void) {
+    pthread_t t[3];
+
+    mp_area = mmap(0, MP_PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(mp_area, 0, MP_PAGES * PAGE);
+    mp_stop = 0;
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, mp_worker, (void *)i);
+    for (int i = 0; i < 400; i++) {                                 /* rights that keep read and write, so the workers never fault */
+        int prot = PROT_READ | PROT_WRITE | ((i & 1) ? PROT_EXEC : 0);
+        size_t first = (size_t)(i % MP_PAGES), len = MP_PAGES - first < 4 ? MP_PAGES - first : 4;
+        if (mprotect(mp_area + first * PAGE, len * PAGE, prot) != 0) mp_bad++;
+        if ((i & 15) == 0) sched_yield();
+    }
+    mp_stop = 1;
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    CHECK(mp_bad == 0);
+    munmap(mp_area, MP_PAGES * PAGE);
+}
+
+/* ---- futex ping-pong while signals arrive ------------------------------------------------------------------------- */
+
+static volatile uint32_t pp_turn;
+static volatile long pp_signals;
+#define PP_ROUNDS 3000
+
+static long futex(volatile uint32_t *a, int op, uint32_t v) { return syscall(SYS_futex, a, op, v, NULL, NULL, 0); }
+
+static void pp_handler(int s) { (void)s; pp_signals++; }
+
+static void *pp_worker(void *arg) {
+    uint32_t me = (uint32_t)(long)arg;
+
+    for (int i = 0; i < PP_ROUNDS; i++) {
+        uint32_t t;
+        while ((t = __atomic_load_n(&pp_turn, __ATOMIC_ACQUIRE)) != me) futex(&pp_turn, 0 /* WAIT */, t);
+        __atomic_store_n(&pp_turn, 1 - me, __ATOMIC_RELEASE);
+        futex(&pp_turn, 1 /* WAKE */, 1);
+    }
+    return NULL;
+}
+
+static void futex_signals(void) {
+    struct sigaction sa;
+    pthread_t t[2];
+    pid_t me = getpid();
+
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = pp_handler;
+    sigaction(SIGUSR1, &sa, NULL);
+    pp_turn = 0;
+    for (long i = 0; i < 2; i++) pthread_create(&t[i], NULL, pp_worker, (void *)i);
+    for (int i = 0; i < 40; i++) {
+        syscall(SYS_tgkill, me, (pid_t)syscall(SYS_gettid), SIGUSR1);   /* to this thread: the workers must not lose wake-ups to it */
+        kill(me, SIGUSR1);                                              /* to whichever thread takes it */
+        sched_yield();
+    }
+    for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+    CHECK(pp_turn == 0);                                                  /* both made all their rounds: an even number of turns */
+    CHECK(pp_signals >= 40);
+}
+
+/* ---- SSE and x87 registers survive preemption and signal handlers ---------------------------------------------------- */
+
+static volatile int fpu_stop;
+static volatile long fpu_bad, fpu_loops;
+
+static void clobber_handler(int s) {
+    (void)s;
+    asm volatile("pxor %%xmm0, %%xmm0\n\tpxor %%xmm1, %%xmm1\n\tpxor %%xmm5, %%xmm5\n\tfldz\n\tfstp %%st(0)" ::: "xmm0", "xmm1", "xmm5", "st");
+}
+
+static void *fpu_worker(void *arg) {
+    long id = (long)arg;
+    uint64_t pat[4] __attribute__((aligned(16)));
+
+    pat[0] = 0x1111111111111111ull * (uint64_t)(id + 1);
+    pat[1] = 0xA5A5A5A5A5A5A5A5ull ^ (uint64_t)id;
+    pat[2] = 0x0123456789ABCDEFull + (uint64_t)id;
+    pat[3] = ~pat[2];
+    while (!fpu_stop) {
+        uint64_t out[6] __attribute__((aligned(16)));
+        double x87;
+        long spin = 20000;
+
+        asm volatile("movdqa 0(%[p]), %%xmm0\n\tmovdqa 16(%[p]), %%xmm1\n\tmovdqa 0(%[p]), %%xmm5\n\t"
+                     "fldl %[c]\n\t"
+                     "1: dec %[n]\n\tjnz 1b\n\t"
+                     "movdqa %%xmm0, 0(%[o])\n\tmovdqa %%xmm1, 16(%[o])\n\t"
+                     "movdqa %%xmm5, 32(%[o])\n\t"
+                     "fstpl %[x]"
+                     : [n] "+r"(spin), [x] "=m"(x87)
+                     : [p] "r"(pat), [o] "r"(out), [c] "m"(*(const double *)&pat[0])
+                     : "xmm0", "xmm1", "xmm5", "st", "memory", "cc");
+        if (out[0] != pat[0] || out[1] != pat[1] || out[2] != pat[2] || out[3] != pat[3] || out[4] != pat[0] || out[5] != pat[1] || x87 != *(double *)&pat[0]) fpu_bad++;
+        fpu_loops++;
+    }
+    return NULL;
+}
+
+static void fpu_state(void) {
+    struct sigaction sa;
+    pthread_t t[4];
+
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = clobber_handler;
+    sigaction(SIGUSR2, &sa, NULL);
+    fpu_stop = 0;
+    for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, fpu_worker, (void *)i);
+    for (int i = 0; i < 60; i++) {
+        for (int k = 0; k < 4; k++) pthread_kill(t[k], SIGUSR2);
+        struct timespec ts = { 0, 2000000 };
+        nanosleep(&ts, NULL);
+    }
+    fpu_stop = 1;
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    CHECK(fpu_bad == 0);
+    CHECK(fpu_loops > 0);
+}
+
+/* ---- execve while other threads of the process are running -------------------------------------------------------------- */
+
+static void *spinner(void *arg) {
+    (void)arg;
+    for (;;) sched_yield();
+    return NULL;
+}
+
+static void exec_with_threads(void) {
+    for (int round = 0; round < 5; round++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            pthread_t t[3];
+            for (int i = 0; i < 3; i++) pthread_create(&t[i], NULL, spinner, NULL);
+            sched_yield();
+            execl(self_path, self_path, "exec-child", (char *)NULL);
+            _exit(99);
+        }
+        int st = 0;
+        CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 42);
+    }
+}
+
+int main(int argc, char **argv) {
+    self_path = argv[0];
+    if (argc > 1 && !strcmp(argv[1], "exec-child")) _exit(42);
+    RUN(fresh_pages);
+    RUN(map_unmap);
+    RUN(protect_churn);
+    RUN(futex_signals);
+    RUN(fpu_state);
+    RUN(exec_with_threads);
+    REPORT("thr_stress");
+}
