@@ -48,9 +48,7 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
     long at;
     if (flags & MAP_FIXED) {                        /* replaces what was mapped there */
         if (!user_range(addr, len)) return -EINVAL;
-        long rc = remove_vma_range(mm, addr, len);
-        if (rc < 0) return rc;
-        at = insert_vma(mm, addr, addr + len, vm) ? (long)addr : -ENOMEM;
+        at = mm_map_fixed(mm, addr, len, vm);
     } else {
         at = mm_mmap_anon(mm, addr, len, vm);
     }
@@ -84,12 +82,7 @@ long sc_madvise(uintptr_t addr, size_t len, int advice) {
     len = PAGE_ALIGN_UP(len);
     if (!user_range(addr, len)) return -ENOMEM;
     mm_struct_t *mm = get_current_process()->mm;
-    for (uintptr_t a = addr; a < addr + len; a += PAGE_SIZE) {
-        uint32_t f = mm_vma_flags(mm, a);
-        if (!f) return -ENOMEM;
-        if (f & VM_SHARED) return -EINVAL;
-    }
-    return advice == MADV_FREE ? 0 : mm_zap(mm, addr, len);
+    return mm_zap(mm, addr, len, advice == MADV_DONTNEED);
 }
 
 /* Locking memory is meaningless without swap: only the arguments are checked. */
@@ -121,32 +114,6 @@ long sc_mremap(uintptr_t old, size_t oldlen, size_t newlen, uint32_t flags, uint
     oldlen = oldlen ? PAGE_ALIGN_UP(oldlen) : 0;
     newlen = PAGE_ALIGN_UP(newlen);
     if (!oldlen || !user_range(old, oldlen)) return -EINVAL;
-    uint32_t vm = mm_vma_flags(mm, old);
-    if (!vm) return -EFAULT;
-    if (vm & VM_SHARED) return -EINVAL;
-    for (uintptr_t a = old; a < old + oldlen; a += PAGE_SIZE)
-        if (!mm_vma_flags(mm, a)) return -EFAULT;
-    if (newlen == oldlen) return old;
-    if (newlen < oldlen) {
-        long rc = remove_vma_range(mm, old + newlen, oldlen - newlen);
-        return rc < 0 ? rc : (long)old;
-    }
-    if (!rlimit_vm_allowed(p, newlen - oldlen)) return -ENOMEM;
-    uint32_t keep = vm & (VM_READ | VM_WRITE | VM_EXEC);
-    intptr_t at = mm_mmap_anon(mm, old + oldlen, newlen - oldlen, keep);      /* try to extend in place */
-    if (at == (intptr_t)(old + oldlen)) return old;
-    if (at > 0) remove_vma_range(mm, (uintptr_t)at, newlen - oldlen);
-    if (!(flags & MREMAP_MAYMOVE)) return -ENOMEM;
-    at = mm_mmap_anon(mm, 0, newlen, VM_READ | VM_WRITE);
-    if (at < 0) return at;
-    uint8_t buf[PAGE_SIZE];
-    for (size_t off = 0; off < oldlen; off += PAGE_SIZE) {
-        if (copy_from_user(buf, (const void *)(old + off), PAGE_SIZE) != 0 || copy_to_user((void *)(at + off), buf, PAGE_SIZE) != 0) {
-            remove_vma_range(mm, (uintptr_t)at, newlen);
-            return -EFAULT;
-        }
-    }
-    if (keep != (VM_READ | VM_WRITE)) mm_protect(mm, (uintptr_t)at, newlen, keep);
-    remove_vma_range(mm, old, oldlen);
-    return at;
+    if (newlen > oldlen && !rlimit_vm_allowed(p, newlen - oldlen)) return -ENOMEM;
+    return mm_remap(mm, old, oldlen, newlen, flags & MREMAP_MAYMOVE);
 }

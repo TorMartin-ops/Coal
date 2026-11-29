@@ -69,8 +69,9 @@ int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len);
  *  NULL if the word is not mapped. Valid until the mapping is removed; use atomic operations on it. */
 uint32_t *mm_user_word(mm_struct_t *mm, uintptr_t addr, bool write);
 
-/** Drops the pages of [start, start+length) but keeps the VMAs (MADV_DONTNEED). */
-int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length);
+/** Checks that [start, start+length) is mapped and private (-ENOMEM, -EINVAL), and with drop removes its pages but keeps the
+ *  VMAs (MADV_DONTNEED). The check and the removal are one step. */
+int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length, bool drop);
 
 /** The flags of the VMA containing addr, 0 if unmapped. */
 uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr);
@@ -88,6 +89,14 @@ vma_struct_t *insert_vma(mm_struct_t *mm, uintptr_t start, uintptr_t end, uint32
 
 /** munmap: unmap and free [start, start+length), splitting or trimming VMAs. */
 int remove_vma_range(mm_struct_t *mm, uintptr_t start, size_t length);
+
+/** mmap with MAP_FIXED: replaces whatever is mapped in [start, start+length) by a new VMA in one step, so no other thread
+ *  can map or fault the range in between. @return start or -errno. */
+intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags);
+
+/** mremap of private memory, atomically: shrinks, grows in place, or (may_move) moves the pages to a new range without
+ *  copying them. @return the address or -errno. */
+intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, bool may_move);
 
 /** mprotect: give [start, start+length) the VM_READ/VM_WRITE/VM_EXEC rights in prot_flags (0: none). Splits VMAs;
  *  -ENOMEM if part of the range is not mapped. */

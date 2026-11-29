@@ -177,43 +177,67 @@ mm_struct_t *dup_mm(mm_struct_t *parent) {
 
 /* --- munmap / brk / mmap ------------------------------------------------------ */
 
-int remove_vma_range(mm_struct_t *mm, uintptr_t start, size_t length) {
-    uintptr_t end = start + PAGE_ALIGN_UP(length);
-    if (!mm || length == 0 || (start & PAGING_OFFSET_MASK) || end < start ||
-        !user_range_ok(start, end))
-        return -EINVAL;
-
-    /* A VMA strictly containing the range splits in two; reserve the second
-     * half up front so that nothing can fail after the first change. */
-    vma_struct_t *spare = vma_alloc();
-    if (!spare)
-        return -ENOMEM;
-
-    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+/* Unlinks [start, end) from the VMA tree and drops its pages, with mm->lock held. A VMA strictly containing the range
+ * splits in two; `*spare` supplies the second half (it is consumed when needed). The pages go in the same critical
+ * section as the VMAs: once the range is free in the tree another thread may map it again, and must not find the old
+ * pages (or have its new ones unmapped by us). */
+static int remove_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, vma_struct_t **spare) {
     vma_struct_t *v;
+
     while ((v = overlap(mm, start, end)) != NULL) {
         if (v->vm_start >= start && v->vm_end <= end) {
             vma_unlink(mm, v);
             kfree(v);
         } else if (v->vm_start < start && v->vm_end > end) {
-            *spare = *v;
-            spare->vm_start = end;
+            **spare = *v;
+            (*spare)->vm_start = end;
             v->vm_end = start;
-            vma_link(mm, spare);
-            spare = NULL;
+            vma_link(mm, *spare);
+            *spare = NULL;
         } else if (v->vm_start < start) {
             v->vm_end = start;
         } else {
             v->vm_start = end;
         }
     }
-    /* The pages go in the same critical section: once the range is free in the VMA tree another thread may map it
-     * again, and must not find the old pages (or have its new ones unmapped by us). */
-    int rc = paging_unmap_range(mm->pgd_phys, start, end - start) ? -EINVAL : 0;
+    return paging_unmap_range(mm->pgd_phys, start, end - start) ? -EINVAL : 0;
+}
+
+int remove_vma_range(mm_struct_t *mm, uintptr_t start, size_t length) {
+    uintptr_t end = start + PAGE_ALIGN_UP(length);
+    if (!mm || length == 0 || (start & PAGING_OFFSET_MASK) || end < start ||
+        !user_range_ok(start, end))
+        return -EINVAL;
+
+    vma_struct_t *spare = vma_alloc();          /* reserved up front so that nothing can fail after the first change */
+    if (!spare)
+        return -ENOMEM;
+
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    int rc = remove_locked(mm, start, end, &spare);
     spinlock_release_irqrestore(&mm->lock, flags);
 
     kfree(spare);
     return rc;
+}
+
+intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags) {
+    uintptr_t end = start + PAGE_ALIGN_UP(length);
+    if (!mm || length == 0 || (start & PAGING_OFFSET_MASK) || end < start || !user_range_ok(start, end))
+        return -EINVAL;
+
+    vma_struct_t *spare = vma_alloc();
+    if (!spare)
+        return -ENOMEM;
+
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    int rc = remove_locked(mm, start, end, &spare);
+    if (!rc && !insert_locked(mm, start, end, vm_flags))
+        rc = -ENOMEM;
+    spinlock_release_irqrestore(&mm->lock, flags);
+
+    kfree(spare);
+    return rc ? rc : (intptr_t)start;
 }
 
 /* Splits v at addr (inside it): v keeps the lower part, `upper` becomes the higher one. */
@@ -279,20 +303,25 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
 }
 
 uintptr_t mm_brk(mm_struct_t *mm, uintptr_t new_brk) {
-    if (new_brk == 0 || new_brk < mm->start_brk || new_brk - mm->start_brk > MM_BRK_MAX)
-        return mm->end_brk;
+    uintptr_t result;
+    vma_struct_t *spare = vma_alloc();
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
 
+    if (new_brk == 0 || new_brk < mm->start_brk || new_brk - mm->start_brk > MM_BRK_MAX || !spare) {
+        result = mm->end_brk;
+        goto out;
+    }
     uintptr_t heap = PAGE_ALIGN_UP(mm->start_brk);
     uintptr_t old_top = PAGE_ALIGN_UP(mm->end_brk);
     uintptr_t new_top = PAGE_ALIGN_UP(new_brk);
     if (new_top < heap)
         new_top = heap;
 
+    result = mm->end_brk;
     if (new_top < old_top) {
-        if (remove_vma_range(mm, new_top, old_top - new_top) != 0)
-            return mm->end_brk;
+        if (remove_locked(mm, new_top, old_top, &spare) == 0)
+            result = mm->end_brk = new_brk;
     } else if (new_top > old_top) {
-        uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
         bool ok = user_range_ok(heap, new_top) && !overlap(mm, old_top, new_top);
         if (ok) {
             vma_struct_t *v = (old_top > heap) ? rbtree_find_vma(mm->vma_tree.root, old_top - 1) : NULL;
@@ -301,12 +330,15 @@ uintptr_t mm_brk(mm_struct_t *mm, uintptr_t new_brk) {
             else
                 ok = insert_locked(mm, heap, new_top, VM_READ | VM_WRITE | VM_USER | VM_ANONYMOUS | VM_HEAP) != NULL;
         }
-        spinlock_release_irqrestore(&mm->lock, flags);
-        if (!ok)
-            return mm->end_brk;
+        if (ok)
+            result = mm->end_brk = new_brk;
+    } else {
+        result = mm->end_brk = new_brk;
     }
-    mm->end_brk = new_brk;
-    return new_brk;
+out:
+    spinlock_release_irqrestore(&mm->lock, flags);
+    kfree(spare);
+    return result;
 }
 
 intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags) {
@@ -478,6 +510,25 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
     return true;
 }
 
+/* Kernel address of the byte at addr once its page is present (and private to mm for a write), or NULL. The page is
+ * populated outside the lock, so the PTE is read under it and the whole thing retried if another thread unmapped the
+ * page in between. The address stays valid until the mapping is removed. */
+static uint8_t *user_byte(mm_struct_t *mm, uintptr_t addr, size_t len, bool write) {
+    for (int i = 0; i < 16; i++) {
+        if (!mm_access_ok(mm, addr, len, write, true))
+            return NULL;
+        uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+        pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+        uint8_t *p = NULL;
+        if (pte && (*pte & PAGE_PRESENT) && (!write || (*pte & PAGE_RW)))
+            p = (uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK);
+        spinlock_release_irqrestore(&mm->lock, flags);
+        if (p)
+            return p;
+    }
+    return NULL;
+}
+
 int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len) {
     const uint8_t *in = src;
 
@@ -486,12 +537,22 @@ int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len) {
 
         if (n > len)
             n = len;
-        if (!mm_access_ok(mm, addr, n, true, true))
+        /* The copy happens under the lock too: the page cannot be unmapped (and its frame freed) while it is written. */
+        uintptr_t flags = 0;
+        bool done = false;
+        for (int i = 0; i < 16 && !done; i++) {
+            if (!mm_access_ok(mm, addr, n, true, true))
+                return -EFAULT;
+            flags = spinlock_acquire_irqsave(&mm->lock);
+            pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+            if (pte && (*pte & PAGE_PRESENT) && (*pte & PAGE_RW)) {
+                memcpy((uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK), in, n);
+                done = true;
+            }
+            spinlock_release_irqrestore(&mm->lock, flags);
+        }
+        if (!done)
             return -EFAULT;
-        pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
-        if (!pte || !(*pte & PAGE_PRESENT))
-            return -EFAULT;
-        memcpy((uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK), in, n);
         addr += n;
         in += n;
         len -= n;
@@ -500,12 +561,9 @@ int mm_poke(mm_struct_t *mm, uintptr_t addr, const void *src, size_t len) {
 }
 
 uint32_t *mm_user_word(mm_struct_t *mm, uintptr_t addr, bool write) {
-    if ((addr & 3) || !mm_access_ok(mm, addr, 4, write, true))
+    if (addr & 3)
         return NULL;
-    pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
-    if (!pte || !(*pte & PAGE_PRESENT))
-        return NULL;
-    return (uint32_t *)((uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK));
+    return (uint32_t *)user_byte(mm, addr, 4, write);
 }
 
 uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr) {
@@ -528,9 +586,92 @@ uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr) {
     return flags;
 }
 
-int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length) {
+int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length, bool drop) {
+    uintptr_t end = start + length;
+    int rc = 0;
     uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
-    int rc = paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
+
+    for (uintptr_t a = start; !rc && a < end;) {            /* mapped everywhere and nowhere shared, checked with the pages gone */
+        vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, a);
+        if (!v)
+            rc = -ENOMEM;
+        else if (v->vm_flags & VM_SHARED)
+            rc = -EINVAL;
+        else
+            a = v->vm_end;
+    }
+    if (!rc && drop)
+        rc = paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
     spinlock_release_irqrestore(&mm->lock, flags);
+    return rc;
+}
+
+intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, bool may_move) {
+    uintptr_t old_end = old + oldlen, at = 0;
+    intptr_t rc = 0;
+    vma_struct_t *spare = vma_alloc();
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, old);
+
+    if (!spare)
+        rc = -ENOMEM;
+    for (uintptr_t a = old; !rc && a < old_end;) {          /* one private VMA, as Linux requires for moving */
+        vma_struct_t *w = rbtree_find_vma(mm->vma_tree.root, a);
+        if (!w)
+            rc = -EFAULT;
+        else if (w->vm_flags & VM_SHARED)
+            rc = -EINVAL;
+        else
+            a = w->vm_end;
+    }
+    if (!rc && newlen <= oldlen) {
+        rc = newlen == oldlen ? (intptr_t)old : remove_locked(mm, old + newlen, old_end, &spare);
+        if (!rc)
+            rc = (intptr_t)old;
+    } else if (!rc) {
+        uint32_t keep = v->vm_flags;
+        bool grow_in_place = v->vm_end == old_end && !overlap(mm, old_end, old + newlen) &&
+                             user_range_ok(old, old + newlen);
+        if (grow_in_place) {
+            v->vm_end = old + newlen;                           /* the VMA ends exactly at the old end: extend it */
+            rc = (intptr_t)old;
+        } else if (!may_move) {
+            rc = -ENOMEM;
+        } else {
+            uintptr_t cursor = MM_MMAP_BASE;                    /* first fit for the new range */
+            for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n; n = rb_node_next(n)) {
+                vma_struct_t *w = rb_entry(n, vma_struct_t, rb_node);
+                if (w->vm_end <= cursor)
+                    continue;
+                if (w->vm_start >= cursor + newlen)
+                    break;
+                cursor = w->vm_end;
+            }
+            at = cursor;
+            if (at + newlen > MM_MMAP_LIMIT || !insert_locked(mm, at, at + newlen, keep)) {
+                rc = -ENOMEM;
+            } else {
+                for (uintptr_t off = 0; off < oldlen; off += PAGE_SIZE) {      /* the pages move: no copy, no window */
+                    pte_t *from = paging_pte(mm->pgd_phys, old + off, false);
+                    if (!from || !(*from & PAGE_PRESENT))
+                        continue;
+                    pte_t *to = paging_pte(mm->pgd_phys, at + off, true);
+                    if (!to) {
+                        rc = -ENOMEM;
+                        break;
+                    }
+                    *to = *from;
+                    *from = 0;
+                    paging_invalidate_page((void *)(old + off));
+                }
+                if (!rc) {
+                    remove_locked(mm, old, old_end, &spare);   /* only empty page tables are left behind */
+                    rc = (intptr_t)at;
+                }
+            }
+        }
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+    kfree(spare);
     return rc;
 }
