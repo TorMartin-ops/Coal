@@ -148,5 +148,14 @@ runs it by hand; `--keep` saves the log, the events and the image of every faili
 time to the next timer while the guest waits for host disk I/O, so under host load the budget is consumed by I/O latency (this was
 the seed-7 stall; it is not a deadlock, `coal.ext2wd=SECONDS` starts a watchdog that dumps lock owners and task wait states).
 The verdict and the printed output are identical between runs. The logged data bytes are not bit-identical, because guest
-timestamps in the inodes come from a clock that jumps with that warp. `crash_qemu_flusher` keeps the 1 s flusher on as a stress
+timestamps in the inodes come from a clock that jumps with that warp. Investigated kit-wide fixes for the warp, none is clean. With `sleep=off`, QEMU advances virtual time to the next timer when every
+vCPU is halted, and a virtio completion is delivered by the host main loop in real time, so the guest time at which an I/O
+completes depends on host I/O latency. `blkreplay` in run mode is a pass-through and cannot order completions; record/replay
+makes it exact but needs `sleep=on`, which ties virtual time to wall time. Spinning in the guest while requests are in flight
+removes the large jumps but makes the executed instruction count, and so every timestamp, depend on host speed. Counting the
+budget in instructions is not possible from the guest. What is guaranteed: the verdict and printed output of a test do not depend on
+the warp (repeat runs compare them), guest budgets are far above the work (the warp only moves time forward by timer
+intervals), and the host watchdog scales with host load. Do not compare file times or raw disk bytes between runs.
+
+`crash_qemu_flusher` keeps the 1 s flusher on as a stress
 variant; its verdict must hold, its output is not compared.
