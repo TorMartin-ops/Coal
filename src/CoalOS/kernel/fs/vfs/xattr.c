@@ -89,8 +89,13 @@ long vfs_setxattr(struct inode *i, const char *name, const void *val, size_t len
     else if (!x && (flags & XATTR_REPLACE)) rc = -ENODATA;
     else rc = 0;
     if (rc == 0) {
+        void *old = NULL;
+        size_t oldlen = 0;
+        bool added = false;
+
         if (x) {
-            kfree(x->val);
+            old = x->val;
+            oldlen = x->len;
             x->val = v;
             x->len = len;
             v = NULL;
@@ -99,10 +104,26 @@ long vfs_setxattr(struct inode *i, const char *name, const void *val, size_t len
             x->next = i->xattrs;
             i->xattrs = x;
             nm = v = NULL;
+            added = true;
         } else {
             rc = -ENOMEM;
         }
-        if (rc == 0) inode_touch(i, false);
+        if (rc == 0) {
+            inode_touch(i, false);
+            if (i->ops && i->ops->xattr_commit) rc = i->ops->xattr_commit(i);
+            if (rc != 0 && added) {                         /* not stored: back to the list as it was */
+                i->xattrs = x->next;
+                v = x->val;
+                nm = x->name;
+                kfree(x);
+            } else if (rc != 0) {
+                v = x->val;
+                x->val = old;
+                x->len = oldlen;
+            } else {
+                kfree(old);
+            }
+        }
     }
     mutex_unlock(&i->lock);
     kfree(nm);
@@ -149,6 +170,7 @@ long vfs_removexattr(struct inode *i, const char *name) {
         *pp = x->next;
         kfree(x->name); kfree(x->val); kfree(x);
         inode_touch(i, false);
+        if (i->ops && i->ops->xattr_commit) rc = i->ops->xattr_commit(i);
     }
     mutex_unlock(&i->lock);
     return rc;
@@ -160,4 +182,33 @@ void xattr_free(struct inode *i) {
         i->xattrs = x->next;
         kfree(x->name); kfree(x->val); kfree(x);
     }
+}
+
+int xattr_load(struct inode *i, const char *name, const void *val, size_t len) {
+    char *nm = kmalloc(strlen(name) + 1);
+    void *v = kmalloc(len ? len : 1);
+    struct xattr *x = kmalloc(sizeof(*x));
+
+    if (!nm || !v || !x) { kfree(nm); kfree(v); kfree(x); return -ENOMEM; }
+    strcpy(nm, name);
+    memcpy(v, val, len);
+    x->name = nm; x->val = v; x->len = len;
+    x->next = i->xattrs;
+    i->xattrs = x;
+    return 0;
+}
+
+/* Oldest first, the order they were created in. */
+int xattr_each(struct inode *i, int (*fn)(void *ctx, const char *name, const void *val, size_t len), void *ctx) {
+    size_t n = 0;
+
+    for (struct xattr *x = i->xattrs; x; x = x->next) n++;
+    for (size_t k = n; k-- > 0;) {
+        struct xattr *x = i->xattrs;
+        int rc;
+
+        for (size_t j = 0; j < k; j++) x = x->next;
+        if ((rc = fn(ctx, x->name, x->val, x->len)) != 0) return rc;
+    }
+    return 0;
 }

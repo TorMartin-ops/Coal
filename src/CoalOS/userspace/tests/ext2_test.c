@@ -348,6 +348,56 @@ static void test_times_and_modes(void) {
     unlink(P("t"));
 }
 
+#define XATTR_CREATE 1
+#define XATTR_REPLACE 2
+
+static long sc_errno(long r) {
+    if (r < 0) { errno = (int)-r; return -1; }
+    return r;
+}
+static long setx(const char *path, const char *name, const void *v, long n, int flags) {
+    return sc_errno(__sc(SYS_SETXATTR, (long)path, (long)name, (long)v, n, flags));
+}
+static long getx(const char *path, const char *name, void *v, long n) {
+    return sc_errno(__sc(SYS_GETXATTR, (long)path, (long)name, (long)v, n, 0));
+}
+static long remx(const char *path, const char *name) { return sc_errno(__sc(SYS_REMOVEXATTR, (long)path, (long)name, 0, 0, 0)); }
+
+/* Extended attributes live in one block per inode: set, replace, list, remove, the size limit, and no leak. */
+static void test_xattr(void) {
+    struct statfs a, b;
+    static char big[BLK + 64], list[256];
+    char v[64];
+    long n;
+
+    CHECK(make(P("x"), "data", 4) == 0);
+    CHECK(statfs(g_dir, &a) == 0);
+    CHECK(setx(P("x"), "user.one", "first", 5, 0) == 0);
+    CHECK(setx(P("x"), "user.two", "2", 1, XATTR_CREATE) == 0);
+    CHECK(setx(P("x"), "user.two", "x", 1, XATTR_CREATE) < 0 && errno == EEXIST);
+    CHECK(setx(P("x"), "user.none", "x", 1, XATTR_REPLACE) < 0 && errno == ENODATA);
+    CHECK(getx(P("x"), "user.one", v, sizeof v) == 5 && !memcmp(v, "first", 5));
+    CHECK(setx(P("x"), "user.one", "replaced!", 9, 0) == 0);
+    CHECK(getx(P("x"), "user.one", v, sizeof v) == 9 && !memcmp(v, "replaced!", 9));
+    CHECK(setx(P("x"), "security.sel", "s", 1, 0) == 0);
+    n = __sc(SYS_LISTXATTR, (long)P("x"), (long)list, sizeof list, 0, 0);
+    CHECK(n == (long)(sizeof "user.one" + sizeof "user.two" + sizeof "security.sel"));
+    CHECK(statfs(g_dir, &b) == 0 && b.f_bfree + 1 == a.f_bfree);            /* the attributes cost one block */
+    memset(big, 'v', sizeof big);
+    CHECK(setx(P("x"), "user.big", big, sizeof big, 0) < 0 && errno == ENOSPC);   /* more than the block holds */
+    CHECK(getx(P("x"), "user.big", v, sizeof v) < 0 && errno == ENODATA);
+    CHECK(getx(P("x"), "user.one", v, sizeof v) == 9);                     /* and nothing else changed */
+    CHECK(setx(P("x"), "user.big", big, 3000, 0) == 0 && getx(P("x"), "user.big", big, sizeof big) == 3000);
+    CHECK(remx(P("x"), "user.big") == 0);
+    CHECK(remx(P("x"), "user.one") == 0);
+    CHECK(remx(P("x"), "user.two") == 0);
+    CHECK(remx(P("x"), "security.sel") == 0);
+    CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree);                /* the last removal gave the block back */
+    CHECK(setx(P("x"), "user.again", "1", 1, 0) == 0 && unlink(P("x")) == 0);
+    sync();
+    CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree);                /* unlink frees the block too */
+}
+
 int main(int argc, char **argv) {
     struct statfs sf;
 
@@ -368,5 +418,6 @@ int main(int argc, char **argv) {
     test_names_and_dirs();
     test_statfs_and_sync();
     test_times_and_modes();
+    test_xattr();
     return check_report("ext2_test");
 }

@@ -36,6 +36,7 @@
 #define EXT2_ERRORS_RO      2u
 
 #define EXT2_FEATURE_COMPAT_DIR_PREALLOC 0x0001u
+#define EXT2_FEATURE_COMPAT_EXT_ATTR     0x0008u
 #define EXT2_FEATURE_COMPAT_DIR_INDEX    0x0020u
 #define EXT2_FEATURE_INCOMPAT_FILETYPE   0x0002u
 #define EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001u
@@ -223,6 +224,8 @@ uint64_t ext2_free_inodes_total(const struct ext2_sb_info *sbi);
 int  ext2_iget(struct ext2_sb_info *sbi, uint32_t ino, struct inode **out);
 struct inode *ext2_new_inode(struct inode *dir, uint32_t mode, uint32_t rdev, int *err);
 int  ext2_write_inode(struct inode *i);
+int  ext2_xattr_load(struct inode *i);                              /* the attribute block into the in-memory list */
+int  ext2_xattr_commit(struct inode *i);                            /* the list into the attribute block */
 void ext2_evict(struct inode *i);
 int  ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out);
 int  ext2_truncate_blocks(struct inode *i, uint32_t first_free);    /* free every block from logical block first_free on */

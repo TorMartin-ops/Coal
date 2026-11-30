@@ -3,8 +3,8 @@
  * @brief ext2 volume: mount and unmount, the superblock, flushing and the driver registration.
  *
  * Supported: revisions 0 and 1, 1/2/4 KiB blocks, 128-byte and larger inodes, sparse_super, filetype directory
- * entries and large_file. A volume with any other incompatible feature is refused; one with an unknown read-only
- * compatible feature is mounted read-only. The superblock is marked "not clean" while the volume is mounted for
+ * entries, large_file and extended attributes (one block per inode, ext2_xattr.c). A volume with any other
+ * incompatible feature is refused; one with an unknown read-only compatible feature is mounted read-only. The superblock is marked "not clean" while the volume is mounted for
  * writing and "clean" again by unmount and power-off, so a crash is recognised at the next mount.
  *
  * There is no journal. ext2_sync_fs() writes file data first, waits for the disk to commit it, then the metadata in
@@ -195,6 +195,7 @@ static struct inode *ext2_mount(struct super_block *sb, const char *device, cons
     sbi->rdonly |= want_ro;
     sb->maxbytes = max_file_bytes(sbi);
     if (sbi->rdonly) sb->flags |= SB_RDONLY;
+    if (sbi->compat & EXT2_FEATURE_COMPAT_EXT_ATTR) sb->flags |= SB_XATTR;
 
     if (ext2_iget(sbi, EXT2_ROOT_INO, &root) || !S_ISDIR(root->mode)) { LOG_ERROR("%s: no root directory", dev); goto fail; }
     sbi->root = root;

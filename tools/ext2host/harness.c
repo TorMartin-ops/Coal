@@ -26,6 +26,8 @@ void signal_send_thread(struct pcb *p, int sig) { (void)p; (void)sig; }
 void mm_file_before_read(struct file *f) { (void)f; }
 void mm_file_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (void)pos; (void)n; }
 void xattr_free(struct inode *i) { (void)i; }
+int xattr_load(struct inode *i, const char *n, const void *v, size_t l) { (void)i; (void)n; (void)v; (void)l; return 0; }
+int xattr_each(struct inode *i, int (*fn)(void *, const char *, const void *, size_t), void *c) { (void)i; (void)fn; (void)c; return 0; }
 int pipe_fifo_open(struct inode *i, int flags, vnode_t *v) { (void)i; (void)flags; (void)v; return -ENXIO; }
 int devfs_open_rdev(uint32_t rdev, vnode_t *v) { (void)rdev; (void)v; return -ENXIO; }
 struct inode *legacy_root_inode(struct super_block *sb) { (void)sb; return NULL; }

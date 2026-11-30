@@ -111,6 +111,7 @@ static struct inode *alloc_mem_inode(struct ext2_sb_info *sbi, uint32_t ino, uin
 }
 
 static void free_mem_inode(struct inode *i) {
+    xattr_free(i);
     kfree(i->priv);
     kfree(i);
 }
@@ -150,6 +151,7 @@ static int read_inode(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, s
     ei->i_blocks = raw->blocks;
     if (S_ISCHR(mode) || S_ISBLK(mode)) rdev_decode(i, ei->blk);
     eb_put(sbi, b);
+    if (ei->file_acl && ext2_xattr_load(i)) { free_mem_inode(i); return -ENOMEM; }
     *out = i;
     return 0;
 }

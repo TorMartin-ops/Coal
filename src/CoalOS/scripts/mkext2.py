@@ -24,9 +24,9 @@ HASH_SEED = "c0a1c0a1-0000-4000-8000-000000000002"
 LABEL = "coal"
 EXEC_DIRS = ("bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin")
 DIR_MODES = {"tmp": 0o1777, "root": 0o700, "var/tmp": 0o1777}
-# Features of the driver: no resize_inode (nothing here resizes), no dir_index and no ext_attr (the driver keeps
-# directories as plain lists and does not read extended attributes).
-FEATURES = "^resize_inode,^dir_index,^ext_attr"
+# Features of the driver: no resize_inode (nothing here resizes) and no dir_index (the driver keeps directories as
+# plain lists). ext_attr stays on: extended attributes live in one block per inode.
+FEATURES = "^resize_inode,^dir_index"
 
 
 def tool(name):

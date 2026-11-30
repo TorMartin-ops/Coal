@@ -164,7 +164,7 @@ and supports `fallocate` (including hole punching), `rename` with `RENAME_NOREPL
 reports 0644/0755 from the read-only attribute.
 
 ext2 (`kernel/fs/ext2`): the root file system. Revision 1 with 128 or 256 byte inodes, 1, 2 and 4 KiB blocks,
-`sparse_super`, `filetype` and `large_file`; an unknown INCOMPAT feature refuses the mount, an unknown RO_COMPAT feature
+`sparse_super`, `filetype`, `large_file` and `ext_attr` (extended attributes in one block per inode); an unknown INCOMPAT feature refuses the mount, an unknown RO_COMPAT feature
 mounts read-only. File data goes through the page cache (all indirection levels, holes, truncate and extend);
 directories are linear. It supports create, unlink, mkdir, rmdir, rename (with the `..` fix-up and the Linux rules for
 ancestors and non-empty targets), hard links, fast and slow symbolic links, FIFOs, device nodes, socket inodes,
