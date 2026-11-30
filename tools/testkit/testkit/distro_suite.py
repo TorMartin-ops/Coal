@@ -32,7 +32,10 @@ COREUTILS = ["ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "ch
              "sleep", "expr", "date", "id", "uname", "stat", "du", "df", "od", "md5sum", "sha256sum", "cksum", "split", "paste", "join",
              "comm", "fold", "nl", "rev", "tac", "yes", "xargs", "find", "grep", "egrep", "fgrep", "sed", "awk", "tar", "gzip", "gunzip",
              "zcat", "diff", "cmp", "which", "pwd", "kill", "ps", "mktemp", "install", "dd", "sync", "wc", "nproc", "whoami", "hostname", "mkfifo", "bc", "ls", "tr"]
-PROGRAMS = {"bash": BASH, "coreutils": COREUTILS}
+GIT = ["git"]
+PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT}
+EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
+                 "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 
 
 def _sha256(path):
@@ -54,7 +57,7 @@ def _closure(binary):
     return libs
 
 
-def _tree(names):
+def _tree(names, extra=None):
     """Stage the programs and their libraries; returns the directory and the manifest."""
     wanted = {}
     for n in names:
@@ -66,6 +69,8 @@ def _tree(names):
         files["/usr/bin/" + n] = real
         for lib in _closure(real):
             files[lib if lib.startswith("/lib64/") else "/usr/lib/x86_64-linux-gnu/" + os.path.basename(lib)] = os.path.realpath(lib)
+    for g, h in (extra or {}).items():
+        files[g] = os.path.realpath(h)
     manifest = {g: _sha256(h) for g, h in sorted(files.items())}
     key = hashlib.sha256(json.dumps([RECIPE, manifest], sort_keys=True).encode()).hexdigest()[:16]
     tree = os.path.join(CACHE, "tree-" + key)
@@ -89,10 +94,10 @@ def _mtools(*args):
     return subprocess.run(list(args), check=True, stdout=subprocess.DEVNULL)
 
 
-def image(base_disk, groups=("bash", "coreutils")):
+def image(base_disk, groups=("bash", "coreutils", "git")):
     """The base disk's files plus the staged tree on a FAT16 image, cached per base disk, tree and size."""
     names = sorted({n for g in groups for n in PROGRAMS[g]})
-    tree, tkey = _tree(names)
+    tree, tkey = _tree(names, {g: h for grp in groups for g, h in EXTRA.get(grp, {}).items()})
     key = hashlib.sha256(("%s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
     img = os.path.join(CACHE, "image-%dm.img" % IMAGE_MB)
     os.makedirs(CACHE, exist_ok=True)
@@ -156,7 +161,7 @@ def _same_as_host(script):
 def tests():
     from .difftest_suites import Files
     out = []
-    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120)):
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
                                                         files=files, image=image),
