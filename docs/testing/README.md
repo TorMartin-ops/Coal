@@ -175,3 +175,17 @@ intervals), and the host watchdog scales with host load. Do not compare file tim
 
 `crash_qemu_flusher` keeps the 1 s flusher on as a stress
 variant; its verdict must hold, its output is not compared.
+
+## Known unexplained failures
+
+- 2026-11-30, commit ef8f123 (`--ci --repeat 3`): `distro/coreutils` gave PASS, FAIL, PASS for the same seed. In the
+  failing run `awk` died at start-up (`pf: PID 23: segmentation fault at 0x28 (rip 0x5562b159303d)`), which left
+  `tree/beta/f1.txt` empty. One occurrence. About 170 further runs (the same commit and main 0fa08af: repeats, 84 seeds, a
+  CPU hog beside QEMU, 300 rounds of `distro/loop`) did not reproduce it. Failure bundles of a run like this are now kept
+  under `~/coal-bundles` (below), with both runs' serial logs and the differing output.
+
+## Failure bundles
+
+Every FAIL, NONDETERMINISM, PANIC, TIMEOUT or WATCHDOG result writes a bundle under `--out/repro/`. It is also copied to
+`$COAL_BUNDLE_DIR` (default `~/coal-bundles`, `off` disables) as `<date>-<test>-seed<N>`; the newest 40 are kept. The bundle
+holds each run's serial log (`output_run*.log`) and, for NONDETERMINISM, `diff.txt` with the differing guest output.
