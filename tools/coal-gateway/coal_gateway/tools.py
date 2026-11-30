@@ -160,12 +160,16 @@ def coal_guide(call, a):
       {"rebuild": {"type": "boolean", "description": "Rebuild before booting (default false)."},
        "memory_mb": {"type": "integer", "description": "Guest RAM in MiB (default: --memory / COAL_MEMORY_MB, else 512)."},
        "snapshot": {"type": "boolean", "description": "Discard disk writes on shutdown (default false)."},
+       "forkable": {"type": "boolean", "description": "Keep RAM in a file and the disk as an overlay so the VM can be "
+                    "snapshotted whole (coal_snapshot) and forked (coal_fork). Disk changes then do not reach the image "
+                    "(default: COAL_FORKABLE)."},
        "timeout_s": {"type": "integer", "description": "Seconds to wait for agentd (default 60)."}},
       title="Boot Coal OS", idem=True, task="always")
 def coal_boot(call, a):
     return call.machine.boot(rebuild=bool(a.get("rebuild", False)),
                              memory_mb=_int(a, "memory_mb", default_memory_mb(), 16, 4096),
-                             snapshot=bool(a.get("snapshot", False)), timeout=_int(a, "timeout_s", 60, 5, 600))
+                             snapshot=bool(a.get("snapshot", False)), timeout=_int(a, "timeout_s", 60, 5, 600),
+                             forkable=a.get("forkable"))
 
 
 @tool("coal_shutdown", "Power off the VM immediately (QEMU quit; unsynced writes may be lost, run `sync` first). "
@@ -196,20 +200,52 @@ def coal_build(call, a):
     return "build OK\n" + s
 
 
-@tool("coal_snapshot", "Save the current disk image under a name (runs sync first). Snapshots live in "
-      "<build-dir>/snapshots and survive reboots and coal_shutdown. Overwrites a snapshot of the same name.",
+@tool("coal_snapshot", "Save the VM under a name. A forkable VM (coal_boot forkable=true) is saved whole: memory, CPU and "
+      "device state and disk, and goes on running; coal_restore brings it back exactly as it was, processes included. "
+      "Any other VM saves its disk image only (runs sync first). Snapshots live in <build-dir> and survive reboots and "
+      "coal_shutdown. Overwrites a snapshot of the same name.",
       {"name": {"type": "string", "description": "1-64 characters: letters, digits, _ . -"}}, ["name"],
-      title="Snapshot Coal OS disk", idem=True)
+      title="Snapshot Coal OS", idem=True, task="always")
 def coal_snapshot(call, a):
-    return call.machine.snapshot(_str(a, "name"))
+    return call.machine.vm_snapshot(_str(a, "name"))
 
 
-@tool("coal_restore", "DESTRUCTIVE: replace the disk image with a snapshot, discarding every change made since, "
-      "and reboot (the VM is stopped and, if it was running, booted again).",
+@tool("coal_restore", "DESTRUCTIVE: replace the VM by a snapshot, discarding every change made since. A whole-VM "
+      "snapshot resumes running processes and memory; a disk snapshot replaces the disk image and reboots.",
       {"name": {"type": "string", "description": "Snapshot name from coal_snapshot."}}, ["name"],
       title="Restore Coal OS snapshot", destructive=True, idem=True, task="always")
 def coal_restore(call, a):
-    return call.machine.restore(_str(a, "name"))
+    return call.machine.vm_restore(_str(a, "name"))
+
+
+@tool("coal_fork", "Pause the VM and start n copies of it (1 to 64). Each child is the VM exactly as it was, with its "
+      "own disk changes and fresh random numbers; memory is shared copy-on-write with the paused parent. Children are "
+      "addressed with workspace_id (returned here); the parent stays paused until coal_branch_commit (one child "
+      "replaces it, the others and the parent are discarded) or coal_branch_abort (all children are discarded and "
+      "the parent runs again).",
+      {"n": {"type": "integer", "description": "Number of children (default 2)."}}, [],
+      title="Fork Coal OS", task="always")
+def coal_fork(call, a):
+    n = _int(a, "n", 2, 1, 64)
+    t = call.machine.fork(n)
+    ids = list(call.machine.children)
+    ready = ", ".join("%.2f" % x for x in t["child_ready_s"])
+    text = "forked %d children in %.2fs (pause + state %.2fs; per child to agentd-ready: %s s)\n%s" % (
+        n, t["total_s"], t["freeze_s"], ready, "\n".join("workspace_id: " + w for w in ids))
+    return text, {"children": ids, "timing": t}
+
+
+@tool("coal_branch_commit", "End a fork: the named child becomes the VM; the parent and the other children are discarded.",
+      {"child": {"type": "string", "description": "workspace_id of the child to keep."}}, ["child"],
+      title="Commit a forked VM", destructive=True)
+def coal_branch_commit(call, a):
+    return call.machine.branch_commit(_str(a, "child"))
+
+
+@tool("coal_branch_abort", "End a fork: every child is discarded and the paused parent runs again.",
+      title="Abort a fork", destructive=True, idem=True)
+def coal_branch_abort(call, a):
+    return call.machine.branch_abort()
 
 
 @tool("coal_reset", "DESTRUCTIVE: throw away the disk image, rebuild the pristine one from the sources and reboot. "
@@ -224,8 +260,10 @@ def coal_reset(call, a):
 def coal_status(call, a):
     m = call.machine
     up = "attached" if m.attached else ("running (pid %d)" % m.proc.pid if m.running() else "stopped")
-    data = {"state": up, "workspace_id": m.workspace_id, "run_id": call.run_id, "build_dir": m.build_dir}
-    return "Coal: %s\nworkspace_id: %s\nrun_id: %s\nbuild dir: %s" % (up, m.workspace_id, call.run_id, m.build_dir), data
+    data = {"state": up, "workspace_id": m.workspace_id, "run_id": call.run_id, "build_dir": m.build_dir,
+            "forkable": m.forkable, "generation": m.generation, "children": list(m.children)}
+    extra = "\nforkable: %s, generation %d%s" % (m.forkable, m.generation, ", children: " + ", ".join(m.children) if m.children else "")
+    return "Coal: %s\nworkspace_id: %s\nrun_id: %s\nbuild dir: %s%s" % (up, m.workspace_id, call.run_id, m.build_dir, extra), data
 
 
 # --- commands -------------------------------------------------------------------------

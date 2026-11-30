@@ -35,6 +35,10 @@ void vdso_init(void) {
     clock_publish(phys_to_virt(vvar_frame));
 }
 
+void vdso_republish(void) {
+    clock_publish(phys_to_virt(vvar_frame));
+}
+
 int vdso_map(mm_struct_t *mm) {
     if (!insert_vma(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, VM_READ | VM_EXEC | VM_USER)) return -ENOMEM;
     mm_name_range(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, mm_intern_name("[vdso]"), 0);

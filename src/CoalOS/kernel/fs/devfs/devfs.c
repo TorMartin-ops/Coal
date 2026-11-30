@@ -9,6 +9,8 @@
 #include <kernel/memory/uaccess.h>
 #include <kernel/lib/string.h>
 #include <kernel/lib/random.h>
+#include <kernel/core/vmgen.h>
+#include <kernel/process/process.h>
 
 #define MAX_DEVICES 16
 #define NAME_LEN    16
@@ -191,11 +193,26 @@ static ssize_t random_read(void *priv, void *buf, size_t len) {
 }
 static ssize_t random_write(void *priv, const void *buf, size_t len) { random_add(buf, len); return (ssize_t)len; }
 
+/* /dev/vmgen: reading gives the generation; root writes "<generation> <unix s> <ns>" after a restore or fork. */
+static ssize_t vmgen_read(void *priv, void *buf, size_t len) {
+    char text[64];
+    size_t n = vmgen_format(text, sizeof text);
+
+    n = MIN(n, len);
+    memcpy(buf, text, n);
+    return (ssize_t)n;
+}
+static ssize_t vmgen_write(void *priv, const void *buf, size_t len) {
+    if (!cred_is_root(get_current_process())) return -EPERM;
+    return vmgen_apply_text(buf, len) ? (ssize_t)len : -EINVAL;
+}
+
 static const devfs_char_ops_t console_ops = { console_read, console_write, console_ioctl, NULL, (5 << 8) | 1, console_poll, console_poll_seq };
 static const devfs_char_ops_t null_ops    = { null_read, sink_write, NULL, NULL, (1 << 8) | 3, NULL, NULL };
 static const devfs_char_ops_t zero_ops    = { zero_read, sink_write, NULL, NULL, (1 << 8) | 5, NULL, NULL };
 static const devfs_char_ops_t random_ops  = { random_read, random_write, NULL, NULL, (1 << 8) | 8, NULL, NULL };
 static const devfs_char_ops_t urandom_ops = { random_read, random_write, NULL, NULL, (1 << 8) | 9, NULL, NULL };
+static const devfs_char_ops_t vmgen_ops   = { vmgen_read, vmgen_write, NULL, NULL, (10 << 8) | 250, NULL, NULL };
 static const devfs_char_ops_t ttyS0_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM1, (4 << 8) | 64, serial_dev_poll, serial_dev_poll_seq };
 static const devfs_char_ops_t ttyS1_ops   = { serial_dev_read, serial_dev_write, NULL, (void *)SERIAL_COM2, (4 << 8) | 65, serial_dev_poll, serial_dev_poll_seq };
 
@@ -207,6 +224,7 @@ int devfs_init(void) {
     if (rc == 0) rc = devfs_register_char("zero", &zero_ops);
     if (rc == 0) rc = devfs_register_char("random", &random_ops);
     if (rc == 0) rc = devfs_register_char("urandom", &urandom_ops);
+    if (rc == 0) rc = devfs_register_char("vmgen", &vmgen_ops);
     if (rc == 0) rc = devfs_register_char("ttyS0", &ttyS0_ops);
     if (rc == 0) rc = devfs_register_char("ttyS1", &ttyS1_ops);
     return rc;
