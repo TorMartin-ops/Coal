@@ -152,7 +152,9 @@ def net_loss_tests():
 
 def fork_tests():
     return [host("fork", "vm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 240, tags=("host-io", "fork"),
-                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M))]
+                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
+            host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
+                 tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 
 
 def conformance_tests():

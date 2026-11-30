@@ -135,6 +135,13 @@ def correctness(build):
 
 def bench(build):
     from coal_gateway import vmfork
+    import builtins
+    real_print = builtins.print
+    log = open(os.path.join(build, "fork-bench.txt"), "w")
+
+    def print(*a, **k):                     # noqa: A001  the numbers also go to <build>/fork-bench.txt
+        real_print(*a, **k)
+        real_print(*a, file=log, flush=True)
     print("children  total_s  pause_s  ready_median_s  ready_max_s  parent_RSS_MB  family_PSS_MB  per_child_PSS_MB")
     for n in (1, 4, 16):
         m = make_machine(build, True)
