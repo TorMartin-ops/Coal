@@ -14,6 +14,7 @@
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/cpu/msr.h>
+#include <kernel/core/boot_info.h>
 #include <kernel/core/log.h>
 #include <kernel/lib/assert.h>
 #include <kernel/lib/string.h>
@@ -98,6 +99,11 @@ void memory_init(const struct boot_memmap *in) {
     map_direct(pml4, 0, BIG_PAGE);                      /* BIOS area and VGA text */
     for (unsigned i = 0; i < map.count; i++)
         map_direct(pml4, map.r[i].start, map.r[i].end);
+    uintptr_t rd_start;
+    size_t rd_size;
+
+    if (boot_info_initrd(&rd_start, &rd_size))          /* the RAM disk is not buddy memory but the kernel reads it */
+        map_direct(pml4, rd_start, rd_start + rd_size);
     map_image(pml4);
     early_table(pml4, PML4_INDEX(KERNEL_STACK_VADDR_START));    /* shared by every address space */
 
