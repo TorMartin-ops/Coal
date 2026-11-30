@@ -414,6 +414,52 @@ static void test_shared_map_read_cost(void) {
     unlink(other);
 }
 
+/* Address spaces with a dirty shared file mapping write it back when their last user exits, which takes a while; readers of
+ * other files meanwhile walk the list of such address spaces. They must never take a reference on one that is already going
+ * away (that freed it twice). */
+static volatile int g_reading;
+static void *reader_main(void *arg) {
+    char buf[4096];
+    int rd = *(int *)arg;
+
+    while (g_reading)
+        if (pread(rd, buf, sizeof buf, 0) < 0) break;
+    return NULL;
+}
+
+static void test_shared_map_exit_race(void) {
+    char name[64], other[64], buf[4096];
+    snprintf(name, sizeof name, "/tmp/shx.%d", (int)getpid());
+    snprintf(other, sizeof other, "/tmp/rdx.%d", (int)getpid());
+    int fd = open(name, O_CREAT | O_RDWR, 0600), rd = open(other, O_CREAT | O_RDWR, 0600);
+
+    CHECK(fd >= 0 && rd >= 0 && ftruncate(fd, 4096) == 0);
+    memset(buf, 1, sizeof buf);
+    CHECK(pwrite(rd, buf, sizeof buf, 0) == (ssize_t)sizeof buf);
+    CHECK(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, rd, 0) != MAP_FAILED);
+    pthread_t th[2];
+    g_reading = 1;
+    for (int i = 0; i < 2; i++) CHECK(pthread_create(&th[i], NULL, reader_main, &rd) == 0);
+    int bad = 0;
+    for (int i = 0; i < 150; i++) {
+        pid_t p = fork();
+        if (p == 0) {
+            char *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (m != MAP_FAILED) m[i & 255] = (char)i;               /* dirty: the exit writes it back */
+            _exit(0);
+        }
+        int st = 0;
+        if (p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st) || WEXITSTATUS(st)) bad++;
+    }
+    g_reading = 0;
+    for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
+    CHECK(bad == 0);
+    close(fd);
+    close(rd);
+    unlink(name);
+    unlink(other);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -629,6 +675,7 @@ int main(void) {
     RUN(test_proc_fd);
     RUN(test_xattr);
     RUN(test_shared_map_read_cost);
+    RUN(test_shared_map_exit_race);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);

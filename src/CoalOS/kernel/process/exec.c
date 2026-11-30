@@ -79,6 +79,17 @@ void mm_get(mm_struct_t *mm) {
     __atomic_fetch_add(&mm->users, 1, __ATOMIC_ACQ_REL);
 }
 
+/* A reference for a user of the global list of mappings: never on an address space whose last user has already left
+ * (it is being freed; taking it back would free it a second time when the new reference is dropped). */
+bool mm_get_unless_zero(mm_struct_t *mm) {
+    int n = __atomic_load_n(&mm->users, __ATOMIC_ACQUIRE);
+
+    while (n)
+        if (__atomic_compare_exchange_n(&mm->users, &n, n + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return true;
+    return false;
+}
+
 void mm_put(mm_struct_t *mm) {
     if (__atomic_fetch_sub(&mm->users, 1, __ATOMIC_ACQ_REL) == 1) {
         if (mm_has_shared_file(mm)) mm_file_sync(mm, USER_SPACE_MIN, USER_SPACE_MAX);       /* what the process wrote to a shared file */

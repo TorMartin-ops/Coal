@@ -9,6 +9,11 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 #include <kernel/lib/assert.h>
+#ifdef COAL_DEBUG_KERNEL
+#include <kernel/debug/ksan.h>
+#define LOG_MODULE "frame"
+#include <kernel/core/log.h>
+#endif
 
 /* Zero-filled frames prepared while the CPU is idle, so that a fault or a new
  * page table does not have to clear 4 KiB itself. They still count as free
@@ -63,9 +68,63 @@ bool frame_refill_zeroed(void) {
 
 size_t frame_pool_pages(unsigned zone) { return g_pool_zone[zone]; }
 
+#ifdef COAL_DEBUG_KERNEL
+/* Debug kernel: who allocated each frame and who dropped the last two references, so that a put on a frame that
+ * holds no reference reports both histories instead of just panicking. */
+#define FT_PAGES (1u << 17)
+#define FT_DEPTH 7
+struct ftrack {
+    uintptr_t alloc[FT_DEPTH], put[2][FT_DEPTH];
+    uint8_t n_alloc, n_put[2];
+    uint16_t old_put[2];
+};
+static struct ftrack g_ft[FT_PAGES];
+
+static void ft_alloc(uintptr_t phys) {
+    uintptr_t i = phys >> 12;
+
+    if (i < FT_PAGES) {
+        g_ft[i].n_alloc = (uint8_t)ksan_capture(g_ft[i].alloc, FT_DEPTH);
+        g_ft[i].n_put[0] = g_ft[i].n_put[1] = 0;
+    }
+}
+
+static void ft_put(uintptr_t phys, uint16_t old) {
+    uintptr_t i = phys >> 12;
+
+    if (i < FT_PAGES) {
+        struct ftrack *t = &g_ft[i];
+
+        memcpy(t->put[1], t->put[0], sizeof t->put[0]);
+        t->n_put[1] = t->n_put[0];
+        t->old_put[1] = t->old_put[0];
+        t->n_put[0] = (uint8_t)ksan_capture(t->put[0], FT_DEPTH);
+        t->old_put[0] = old;
+    }
+}
+
+static void ft_report(uintptr_t phys) {
+    uintptr_t i = phys >> 12;
+
+    if (i >= FT_PAGES) return;
+    LOG_ERROR("frame %#lx: put on a frame without references. allocated at:", (unsigned long)phys);
+    ksan_backtrace_buf(g_ft[i].alloc, g_ft[i].n_alloc);
+    for (int k = 0; k < 2; k++) {
+        LOG_ERROR("%s earlier put (count was %u):", k ? "second" : "last", (unsigned)g_ft[i].old_put[k]);
+        ksan_backtrace_buf(g_ft[i].put[k], g_ft[i].n_put[k]);
+    }
+}
+#else
+#define ft_alloc(p) ((void)0)
+#define ft_put(p, o) ((void)0)
+#define ft_report(p) ((void)0)
+#endif
+
 static uintptr_t with_ref(uintptr_t phys) {
-    if (phys)
+    if (phys) {
         buddy_page(phys)->refcount = 1;     /* nobody else can see a fresh frame */
+        ft_alloc(phys);
+    }
     return phys;
 }
 
@@ -130,8 +189,11 @@ void put_frame(uintptr_t phys) {
     if (!pg)
         return;
     uint16_t old = ref_add(&pg->refcount, -1);
-    if (old == 0)
+    if (old == 0) {
+        ft_report(phys);
         KERNEL_PANIC_HALT("put_frame: frame is not allocated");
+    }
+    ft_put(phys, old);
     if (old == 1)
         buddy_free_pages(phys);
 }
