@@ -350,6 +350,81 @@ static void test_gsbase_race(void) {
     CHECK(!bad);
 }
 
+/* A child starts with the parent's bases as they are in the CPU: user code with FSGSBASE changes them without
+ * telling the kernel, so a copy of the process record alone (as old as the last task switch) is stale. */
+static bool have_fsgsbase(void) {
+    unsigned eax = 7, ebx, ecx = 0, edx;
+
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    return ebx & 1;                                 /* the kernel turns CR4.FSGSBASE on whenever the CPU has it */
+}
+
+static void test_clone_live_bases(void) {
+    static unsigned long buf[64];
+    unsigned long want = (unsigned long)&buf[5];
+    pid_t kid;
+    int st = 0;
+
+    if (!have_fsgsbase()) return;
+    __sc(SYS_ARCH_PRCTL, 0x1001, (unsigned long)&buf[1], 0, 0, 0);     /* the kernel's record says buf[1] ... */
+    __asm__ volatile("wrgsbase %0" : : "r"(want));                      /* ... the CPU says buf[5] */
+    kid = fork();
+    if (kid == 0) {
+        unsigned long got;
+
+        __asm__ volatile("rdgsbase %0" : "=r"(got));
+        _exit(got == want ? 0 : 1);
+    }
+    CHECK(kid > 0 && waitpid(kid, &st, 0) == kid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    __asm__ volatile("wrgsbase %0" : : "r"(0ul));
+    __sc(SYS_ARCH_PRCTL, 0x1001, 0, 0, 0, 0);
+}
+
+static volatile int g_fpu_sig;
+
+static void fpu_handler(int sig, void *info, void *uctx) {
+    struct k_ucontext *uc = uctx;
+    unsigned char *fx = (unsigned char *)uc->sc.fpstate;
+
+    (void)sig; (void)info;
+    if (fx) { memset(fx + 160 + 16, 0x5a, 16); g_fpu_sig = 1; }      /* xmm1 of the interrupted code becomes the pattern */
+}
+
+/* A signal return restoring the FPU state while other processes run: a task switch between the copy into the save area
+ * and the load of the registers let the next task's device-not-available store the live registers over the copy. */
+static int fpu_loop(int iters) {
+    struct k_sigaction sa = { fpu_handler, 0x04000000ul | 4, (unsigned long)__sigreturn, 0 };
+
+    __sc(SYS_RT_SIGACTION, SIGUSR1, (long)&sa, 0, 8, 0);
+    for (int i = 0; i < iters; i++) {
+        unsigned char out[16];
+        static const unsigned char zero[16];
+
+        g_fpu_sig = 0;
+        __asm__ volatile("movdqu %0, %%xmm1" : : "m"(zero) : "xmm1");
+        kill(getpid(), SIGUSR1);
+        __asm__ volatile("movdqu %%xmm1, %0" : "=m"(out));
+        if (!g_fpu_sig) return 2;
+        for (int k = 0; k < 16; k++)
+            if (out[k] != 0x5a) { printf("sec_test: fpu_sigreturn: iteration %d xmm1[%d]=%#x\n", i, k, out[k]); return 1; }
+    }
+    return 0;
+}
+
+static void test_fpu_sigreturn_race(void) {
+    pid_t kid[2];
+    int st, bad = 0;
+
+    for (int k = 0; k < 2; k++) {
+        kid[k] = fork();
+        if (kid[k] == 0) _exit(fpu_loop(20000));
+    }
+    bad |= fpu_loop(20000);
+    for (int k = 0; k < 2; k++)
+        if (kid[k] < 0 || waitpid(kid[k], &st, 0) != kid[k] || !WIFEXITED(st) || WEXITSTATUS(st)) bad = 1;
+    CHECK(!bad);
+}
+
 //============================================================================
 // H6: a virtio device that lies (debug kernel only: the fake device lives in kernel/debug)
 //============================================================================
@@ -553,7 +628,8 @@ int main(int argc, char **argv) {
     static const struct { const char *name; test_fn fn; } tests[] = {
         { "accept_emfile", test_accept_emfile }, { "socketpair_emfile", test_socketpair_emfile },
         { "cmsg_wrap", test_cmsg_wrap }, { "scm_chain", test_scm_chain },
-        { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race },
+        { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race }, { "clone_live_bases", test_clone_live_bases },
+        { "fpu_sigreturn_race", test_fpu_sigreturn_race },
         { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
         { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
         { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate }, { "listener_bind_address", test_listener_bind_address },
