@@ -49,7 +49,10 @@ def guests():
     for t in res["tests"]:
         print("%s %s (%.1f s)" % ("ok  " if t["ok"] else "FAIL", t["name"], t["seconds"]))
         if not t["ok"]:
+            print("     exit %s signal %s%s" % (t.get("exit_code"), t.get("signal"), " (timed out)" if t.get("timed_out") else ""))
             print(t.get("tail", ""))
+            if t.get("kernel_tail"):
+                print("--- kernel log\n" + t["kernel_tail"])
     for line in res["kernel_reports"]:
         print("REPORT", line)
     if res.get("error"):
