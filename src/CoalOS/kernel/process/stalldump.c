@@ -19,6 +19,7 @@
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/timer.h>
 #include <kernel/process/process.h>
+#include <kernel/process/futex.h>
 #include <kernel/process/stalldump.h>
 #include <kernel/sync/mutex.h>
 
@@ -57,6 +58,12 @@ static void dump_task(pcb_t *p, const struct isr_frame *cur_frame) {
         mutex_t *m = t->wait_mutex;
         LOG_WARN("    waits for mutex %p owned by tid %u", (void *)m, m->owner ? (unsigned)m->owner->process->pid : 0);
     }
+    if (p->mm && p->kernel_stack_vaddr_top && !p->exiting) {
+        const isr_frame_t *u = user_regs_of(p);
+
+        LOG_WARN("    user rip %#lx rsp %#lx rdi %#lx rsi %#lx rdx %#lx", (unsigned long)u->rip, (unsigned long)u->rsp, (unsigned long)u->rdi,
+                 (unsigned long)u->rsi, (unsigned long)u->rdx);
+    }
     LOG_WARN("    signals pending %#lx shared %#lx blocked %#lx%s", (unsigned long)p->pending_signals,
              p->tg ? (unsigned long)p->tg->shared_pending : 0ul, (unsigned long)p->sig_blocked, p->exiting ? " exiting" : "");
 #ifdef COAL_DEBUG_KERNEL
@@ -87,6 +94,7 @@ void stall_dump(const char *why, const struct isr_frame *frame) {
     scheduler_log_state();
     for (pcb_t *p = process_all(); p; p = p->all_next, n++)
         dump_task(p, frame);
+    futex_dump();
     LOG_WARN("STALL DUMP end: %u threads", n);
 }
 
