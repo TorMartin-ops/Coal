@@ -47,8 +47,8 @@ static void dump_task(pcb_t *p, const struct isr_frame *cur_frame) {
     tcb_t *t = &p->task;
     bool is_cur = t == get_current_task();
 
-    LOG_WARN("  tid %u tgid %u '%s' %s%s nice %d vruntime %lu ran_ns %u", (unsigned)p->pid, p->tg ? (unsigned)p->tg->tgid : 0,
-             p->name, state_name(t->state), is_cur ? " (current)" : "", t->nice, (unsigned long)t->vruntime, (unsigned)t->ran_ns);
+    LOG_WARN("  tid %u tgid %u '%s' %s%s nice %d vruntime %lu deadline %lu queue %d ran_ns %u", (unsigned)p->pid, p->tg ? (unsigned)p->tg->tgid : 0,
+             p->name, state_name(t->state), is_cur ? " (current)" : "", t->nice, (unsigned long)t->vruntime, (unsigned long)t->deadline, (int)t->queue, (unsigned)t->ran_ns);
     if (t->state == TASK_SLEEPING) LOG_WARN("    sleep timer %s, expires at wheel time %u (now %lu ms)",
                                               t->sleep_timer.pprev ? "armed" : "not armed", (unsigned)t->sleep_timer.expires,
                                               (unsigned long)(clock_ns() / 1000000ull));
@@ -84,6 +84,7 @@ void stall_dump(const char *why, const struct isr_frame *frame) {
     unsigned n = 0;
 
     LOG_WARN("STALL DUMP (%s): up %lu ms, %lu task switches", why, (unsigned long)(clock_ns() / 1000000ull), (unsigned long)g_switch_count);
+    scheduler_log_state();
     for (pcb_t *p = process_all(); p; p = p->all_next, n++)
         dump_task(p, frame);
     LOG_WARN("STALL DUMP end: %u threads", n);

@@ -18,6 +18,8 @@
  * There is no periodic tick: the clock event device is armed for the end of the running task's
  * slice, and only while another task is waiting for the CPU.
  */
+#define LOG_MODULE "sched"
+#include <kernel/core/log.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/process/process.h>
 #include <kernel/process/rlimit.h>
@@ -247,6 +249,11 @@ static void unplace(tcb_t *t) {
 /* ---- switching ---------------------------------------------------------------------- */
 
 uint64_t g_switch_count;
+
+void scheduler_log_state(void) {
+    LOG_WARN("sched: queued %u load %u lag_sum %ld origin %lu, ready first %p, pending first %p", rq.nr, rq.load, (long)rq.lag_sum,
+             (unsigned long)rq.origin, (void *)first(&rq.ready), (void *)first(&rq.pending));
+}
 
 static void switch_to(tcb_t *prev, tcb_t *next) {
     g_switch_count++;

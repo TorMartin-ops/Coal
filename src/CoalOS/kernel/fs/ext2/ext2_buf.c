@@ -384,7 +384,7 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
                 struct ebuf *b = set[k];
                 bool go = true;
 
-                if (!(b->flags & BF_PENDING)) continue;
+                if (!b || !(b->flags & BF_PENDING)) continue;     /* written ones may be gone: eb_forget frees what nobody holds */
                 for (uint16_t d = 0; d < b->dep_claimed; d++) {
                     struct ebuf *dep = find_locked(sbi, b->dep[d] & EB_BLK);
 
@@ -395,14 +395,14 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
         }
         if (!ready) {                                       /* a cycle that nothing can give up: the oldest buffer breaks it */
             for (uint32_t k = 0; k < n; k++)
-                if (set[k]->flags & BF_PENDING) { set[k]->flags |= BF_READY; break; }
+                if (set[k] && (set[k]->flags & BF_PENDING)) { set[k]->flags |= BF_READY; break; }
         }
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
         for (uint32_t k = 0; k < n; k++) {
             struct ebuf *b = set[k];
             int rc;
 
-            if (!(b->flags & BF_READY)) continue;
+            if (!b || !(b->flags & BF_READY)) continue;
             rc = block_io(sbi, b, true);
             fl = spinlock_acquire_irqsave(&sbi->bc_lock);
             b->flags &= ~(BF_WRITING | BF_PENDING | BF_READY);
@@ -411,6 +411,7 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
             b->dep_claimed = 0;
             b->refs--;
             if (rc) { dirty_add(sbi, b); result = rc; }
+            set[k] = NULL;                                  /* not ours any more: a forget may free it */
             drv_wake_queue(&sbi->bc_wq);
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
             left--;

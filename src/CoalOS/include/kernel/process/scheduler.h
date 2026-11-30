@@ -93,6 +93,8 @@ tcb_t *get_current_task(void);
 
 /** True once scheduler_start() has switched to the first task. */
 bool scheduler_is_ready(void);
+/** Logs the run queue sums (diagnostics). */
+void scheduler_log_state(void);
 
 extern volatile bool g_need_reschedule;   /* polled by syscall.asm and the interrupt exit on return to user mode */
 

@@ -154,22 +154,28 @@ static int read_inode(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, s
     return 0;
 }
 
-static int iget_flags(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, struct inode **out) {
-    for (;;) {
-        bool dying;
-        struct inode *i = ihash_find(sbi, ino, &dying), *fresh, *other = NULL;
-        int rc;
+/* iget without waiting: -EAGAIN when the inode is on its way out (its eviction may need a lock the caller holds). */
+static int iget_try(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, struct inode **out) {
+    bool dying;
+    struct inode *i = ihash_find(sbi, ino, &dying), *fresh, *other = NULL;
+    int rc;
 
-        if (i) { *out = i; return 0; }
-        if (dying) { yield(); continue; }
-        rc = read_inode(sbi, ino, allow_dead, &fresh);
-        if (rc) return rc;
-        rc = ihash_insert(sbi, fresh, &other);
-        if (rc == 0) { *out = fresh; return 0; }
-        free_mem_inode(fresh);                              /* lost a race: use the winner, or wait for a dying one */
-        if (rc == 1) { *out = other; return 0; }
-        yield();
-    }
+    if (i) { *out = i; return 0; }
+    if (dying) return -EAGAIN;
+    rc = read_inode(sbi, ino, allow_dead, &fresh);
+    if (rc) return rc;
+    rc = ihash_insert(sbi, fresh, &other);
+    if (rc == 0) { *out = fresh; return 0; }
+    free_mem_inode(fresh);                                  /* lost a race: use the winner, or wait for a dying one */
+    if (rc == 1) { *out = other; return 0; }
+    return -EAGAIN;
+}
+
+static int iget_flags(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, struct inode **out) {
+    int rc;
+
+    while ((rc = iget_try(sbi, ino, allow_dead, out)) == -EAGAIN) yield();
+    return rc;
 }
 
 int ext2_iget(struct ext2_sb_info *sbi, uint32_t ino, struct inode **out) { return iget_flags(sbi, ino, false, out); }
@@ -487,30 +493,37 @@ static void orphan_del(struct inode *i) {
     uint32_t next = EI(i)->dtime, cur;
     struct ebuf *hold;
     struct ext2_super *es;
+    bool again;
 
     if (!EI(i)->orphan) return;
-    mutex_lock(&sbi->sb_lock);
-    es = ext2_sb_get(sbi, &hold);
-    if (!es) { mutex_unlock(&sbi->sb_lock); return; }
-    EI(i)->orphan = false;
-    cur = es->last_orphan;
-    if (cur == i->ino) {
-        es->last_orphan = next;
-        eb_dirty(sbi, hold);
-    } else {
-        for (uint32_t guard = sbi->inodes_count; cur && guard--; ) {
-            struct inode *p;
-            uint32_t after;
+    do {
+        again = false;
+        mutex_lock(&sbi->sb_lock);
+        es = ext2_sb_get(sbi, &hold);
+        if (!es) { mutex_unlock(&sbi->sb_lock); return; }
+        cur = es->last_orphan;
+        if (cur == i->ino) {
+            es->last_orphan = next;
+            eb_dirty(sbi, hold);
+        } else {
+            for (uint32_t guard = sbi->inodes_count; cur && guard--; ) {
+                struct inode *p;
+                uint32_t after;
+                int rc = iget_try(sbi, cur, true, &p);
 
-            if (iget_flags(sbi, cur, true, &p)) break;
-            after = EI(p)->dtime;
-            if (after == i->ino) { EI(p)->dtime = next; ext2_write_inode(p); iput(p); break; }
-            iput(p);
-            cur = after;
+                if (rc == -EAGAIN) { again = true; break; }   /* its eviction waits for sb_lock: let go of it, then retry */
+                if (rc) break;
+                after = EI(p)->dtime;
+                if (after == i->ino) { EI(p)->dtime = next; ext2_write_inode(p); iput(p); break; }
+                iput(p);
+                cur = after;
+            }
         }
-    }
-    eb_put(sbi, hold);
-    mutex_unlock(&sbi->sb_lock);
+        eb_put(sbi, hold);
+        mutex_unlock(&sbi->sb_lock);
+        if (again) yield();
+    } while (again);
+    EI(i)->orphan = false;
 }
 
 /* Mount: finish the deletion of every inode that was unlinked but still open at the last shutdown or crash. */
