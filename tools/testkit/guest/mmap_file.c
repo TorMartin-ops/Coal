@@ -263,6 +263,34 @@ static void truncate_zaps_mappings(void) {                  /* shrinking a file 
     close(fd2);
 }
 
+static void unlinked_and_replaced(void) {                   /* files that lose their last name are freed once nothing maps them */
+    char other[80];
+    snprintf(other, sizeof other, "%s.new", path);
+    int fd = make_file();
+    char *p = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int nf = open(other, O_RDWR | O_CREAT | O_TRUNC, 0644);
+
+    CHECK(p != MAP_FAILED && nf >= 0 && write(nf, "x", 1) == 1);
+    p[0] = 'u';
+    CHECK(rename(other, path) == 0);                        /* replaces the mapped file */
+    CHECK(p[0] == 'u');                                     /* still mapped */
+    munmap(p, PAGE);
+    close(fd);
+    close(nf);
+    int again = open(path, O_RDWR);                         /* the new file */
+    CHECK(again >= 0 && lseek(again, 0, SEEK_END) == 1);
+    close(again);
+    for (int i = 0; i < 3; i++) {                           /* map, touch, rename over, repeatedly: nothing may stay allocated */
+        int a = open(other, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        CHECK(write(a, "abc", 3) == 3);
+        char *m = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, a, 0);
+        CHECK(m != MAP_FAILED && m[1] == 'b');
+        munmap(m, PAGE);
+        close(a);
+        CHECK(rename(other, path) == 0);
+    }
+}
+
 static void residency(void) {
     int fd = make_file();
     char *p = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -291,6 +319,7 @@ int main(int argc, char **argv) {
     RUN(beyond_the_end);
     RUN(dirty_pages_reach_the_file);
     RUN(truncate_zaps_mappings);
+    RUN(unlinked_and_replaced);
     RUN(residency);
     unlink(path);
     REPORT("mmap_file");
