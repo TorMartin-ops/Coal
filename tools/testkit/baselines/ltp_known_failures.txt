@@ -87,7 +87,6 @@ futex/futex_waitv01
 futex/futex_waitv02
 futex/futex_waitv03
 futex/futex_wake04
-futex/futex_wake05
 get_robust_list/get_robust_list01
 getcpu/getcpu01
 getcpu/getcpu02
@@ -120,7 +119,6 @@ mmap/mmap04
 mmap/mmap06
 mmap/mmap08
 mmap/mmap12
-mmap/mmap13
 mmap/mmap14
 mmap/mmap16
 mmap/mmap17
@@ -146,7 +144,6 @@ open/open02
 open/open14
 open/open16
 openat/openat03
-pipe/pipe07
 pipe/pipe12
 pipe/pipe15
 pipe2/pipe2_01
