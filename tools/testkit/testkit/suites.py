@@ -220,7 +220,7 @@ def orphans():
     used = set()
     for suite in all_suites():
         for t in suite.tests:
-            if t.guest:
+            if t.guest and suite.name != "distro":      # distro runs the host's programs, not ours
                 used |= {os.path.basename(a)[:-3] if a.endswith(".sh") else os.path.basename(a)
                          for a in t.guest.argv if a.startswith("/usr/bin/")}
     scripts = {"sh_test", "applet_test"}

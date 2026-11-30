@@ -9,7 +9,6 @@ errno: sethostname(too long): EINVAL => sethostname(too long): ENOSYS
 errno: splice: EINVAL => splice: ENOSYS
 ids: getcpu: 0 => getcpu: ENOSYS
 ids: getgroups(0 size): 0 => getgroups(0 size): EPERM
-ids: open(/proc/self/fd): 0 => open(/proc/self/fd): ENOENT
 ids: readlink(/proc/self/cwd): 1 => readlink(/proc/self/cwd): ENOENT
 ids: setgroups(0): 0 => setgroups(0): ENOSYS
 ids: stat(/etc/passwd type): 0 type=file mode=0644 => stat(/etc/passwd type): 0 type=file mode=0755
