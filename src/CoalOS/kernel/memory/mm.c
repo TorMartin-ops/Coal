@@ -654,6 +654,26 @@ static bool vma_allows(const vma_struct_t *v, bool write, bool fetch) {
 /* A page of a file mapping that is not present: take it from the page cache. Entered with mm->lock held (flags is what
  * it saved) and returns with it released. The page may have to be read from disk, which sleeps, so the lock is dropped
  * for that; the mapping is looked up again afterwards and the fault starts over if it changed meanwhile. */
+#define FILE_AROUND 16                                 /* pages: the aligned window around a read fault that is mapped in one go */
+
+/* The cached pages around `page` that are not mapped yet (mm->lock held, v is the VMA of `page`). */
+static void file_around(mm_struct_t *mm, vma_struct_t *v, uintptr_t page) {
+    uintptr_t win = page & ~(FILE_AROUND * PAGE_SIZE - 1);
+    uintptr_t lo = win < v->vm_start ? v->vm_start : win, hi = win + FILE_AROUND * PAGE_SIZE;
+    uint64_t prot = v->page_prot & ~(uint64_t)PAGE_RW;
+
+    if (hi > v->vm_end) hi = v->vm_end;
+    if (v->vm_flags & VM_WRITE && !(v->vm_flags & VM_SHARED)) prot |= PAGE_COW;
+    for (uintptr_t a = lo; a < hi; a += PAGE_SIZE) {
+        uintptr_t phys;
+        pte_t *pte;
+
+        if (a == page || !(pte = paging_pte(mm->pgd_phys, a, true)) || (*pte & PAGE_PRESENT)) continue;
+        if (mc_peek_page(v->inode, (v->pgoff + (a - v->vm_start)) >> 12, &phys)) continue;
+        *pte = phys | prot;
+    }
+}
+
 static int resolve_filemap(mm_struct_t *mm, vma_struct_t *v, uintptr_t page, bool write, uintptr_t flags) {
     struct inode *ino = v->inode;
     uintptr_t start = v->vm_start, end = v->vm_end;
@@ -701,6 +721,7 @@ static int resolve_filemap(mm_struct_t *mm, vma_struct_t *v, uintptr_t page, boo
     } else {
         *pte = phys | (prot & ~(uint64_t)PAGE_RW);
     }
+    if (!write) file_around(mm, v, page);
     spinlock_release_irqrestore(&mm->lock, flags);
     return VM_FAULT_OK;
 }

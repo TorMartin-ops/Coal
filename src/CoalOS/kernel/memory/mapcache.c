@@ -201,10 +201,44 @@ static void fill_frame(file_t *f, uint64_t idx, uintptr_t phys, uint64_t size) {
     if (len) f->vnode->fs_driver->read(f->vnode, (off_t)off, phys_to_virt(phys), len);
 }
 
+/* Adds the page after a fill: reads page idx into a fresh frame and inserts it. *phys gets a reference for the caller when
+ * it is not NULL. 0, -ENOMEM, or -EEXIST when somebody else was first (then *phys is that page, with a reference). */
+static int fill_page(struct pcache *pc, file_t *rf, uint64_t idx, uint64_t size, uintptr_t *phys) {
+    struct cpage *fresh = kmalloc(sizeof(*fresh));
+    uintptr_t frame = frame_alloc_user_zeroed();
+    int rc = 0;
+
+    if (!fresh || !frame) {
+        kfree(fresh);
+        if (frame) put_frame(frame);
+        return -ENOMEM;
+    }
+    fill_frame(rf, idx, frame, size);
+    fresh->idx = idx;
+    fresh->phys = frame;
+    fresh->dirty = false;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    struct cpage *cp = cp_find(pc, idx);
+    if (cp) {                                                   /* somebody else was first */
+        if (phys) { get_frame(cp->phys); *phys = cp->phys; }
+        rc = -EEXIST;
+    } else {
+        cp_insert(pc, fresh);
+        if (phys) { get_frame(frame); *phys = frame; }
+        fresh = NULL;                                           /* the cache's reference is the allocation's */
+        frame = 0;
+    }
+    spinlock_release_irqrestore(&pc->lock, fl);
+    if (frame) put_frame(frame);
+    kfree(fresh);
+    return rc;
+}
+
+#define READAHEAD 8                                             /* pages read around a missing one (aligned window) */
+
 int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
     struct pcache *pc = ino->pc;
-    struct cpage *cp, *fresh;
-    uintptr_t frame;
+    struct cpage *cp;
     uint64_t size;
     int rc = 0;
 
@@ -223,33 +257,15 @@ int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
     if (!rf) { rc = -EIO; goto out; }
     size = file_size(rf);
     if ((idx << 12) >= size) { rc = -EFAULT; goto out; }
-    fresh = kmalloc(sizeof(*fresh));
-    frame = frame_alloc_user_zeroed();
-    if (!fresh || !frame) {
-        kfree(fresh);
-        if (frame) put_frame(frame);
-        rc = -ENOMEM;
-        goto out;
+    rc = fill_page(pc, rf, idx, size, phys);
+    if (rc == -EEXIST) rc = 0;
+    if (rc) goto out;
+    for (uint64_t j = idx + 1; j < (idx | (READAHEAD - 1)) + 1 && (j << 12) < size; j++) {    /* the rest of the window, if absent */
+        fl = spinlock_acquire_irqsave(&pc->lock);
+        bool have = cp_find(pc, j) != NULL;
+        spinlock_release_irqrestore(&pc->lock, fl);
+        if (!have && fill_page(pc, rf, j, size, NULL) == -ENOMEM) break;
     }
-    fill_frame(rf, idx, frame, size);
-    fresh->idx = idx;
-    fresh->phys = frame;
-    fresh->dirty = false;
-    fl = spinlock_acquire_irqsave(&pc->lock);
-    cp = cp_find(pc, idx);
-    if (cp) {                                                   /* somebody else was first */
-        get_frame(cp->phys);
-        *phys = cp->phys;
-    } else {
-        cp_insert(pc, fresh);
-        get_frame(frame);
-        *phys = frame;
-        fresh = NULL;                                           /* the cache's reference is the allocation's */
-        frame = 0;
-    }
-    spinlock_release_irqrestore(&pc->lock, fl);
-    if (frame) put_frame(frame);
-    kfree(fresh);
 out:
     __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
     return rc;
@@ -415,6 +431,19 @@ void mc_rmap_del(struct inode *ino, struct vma_struct *v) {
     v->rm_next = v->rm_prev = NULL;
     pc->nvmas--;
     spinlock_release_irqrestore(&pc->lock, fl);
+}
+
+int mc_peek_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
+    struct pcache *pc = ino->pc;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    struct cpage *cp = cp_find(pc, idx);
+
+    if (cp) {
+        get_frame(cp->phys);
+        *phys = cp->phys;
+    }
+    spinlock_release_irqrestore(&pc->lock, fl);
+    return cp ? 0 : -ENOENT;
 }
 
 uintptr_t mc_page_phys(struct inode *ino, uint64_t idx) {

@@ -455,3 +455,9 @@ map cache. Same host, icount (`shift=6`), one run each (the guest is determinist
 time; the large dynamic programs and libraries gain the most. Reproduce: `coaltest distro/meas` (prints both python
 numbers as its verdict text), `coaltest distro`, `coalbench`. `coal.execcopy=1` switches exec back to copying for an A/B
 comparison on the same kernel.
+
+Readahead (8 pages around a missing one) and fault-around (the cached pages of the 16-page window around a read fault are
+mapped in one go) were added afterwards: python3 start-up 2524 -> 2482 ms (-1.7%), ten python processes 31372 -> 31508 kB
+(unchanged), fork_exec_wait 7281066 -> 7309895 ns (unchanged: coalbench execs a 5 KB program, so there is nothing to
+read ahead). Distro guest times fall further (bash 5.6 -> 4.7 s). The cost of exec is not in the faults of the program
+any more; python's start-up is dominated by what the interpreter does (imports).

@@ -35,6 +35,8 @@ void mc_map_put(struct inode *ino);
 /** The frame of page `idx` of the file with a reference for the caller (to be owned by a page table entry or put), reading
  *  it in if needed. -EFAULT when the page lies wholly beyond the end of the file (SIGBUS), -ENOMEM, or a read error. */
 int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys);
+/** The frame of page idx only if it is cached already (a reference for the caller). 0 or -ENOENT. Never sleeps. */
+int mc_peek_page(struct inode *ino, uint64_t idx, uintptr_t *phys);
 /** The page was made writable in a shared mapping. */
 void mc_mark_dirty(struct inode *ino, uint64_t idx);
 
