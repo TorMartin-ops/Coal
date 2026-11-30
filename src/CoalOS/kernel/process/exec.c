@@ -6,6 +6,7 @@
 #include <kernel/process/exec.h>
 #include <kernel/process/oom.h>
 #include <kernel/process/elf_loader.h>
+#include <kernel/process/elf.h>
 #include <kernel/process/fpu.h>
 #include <kernel/process/vdso.h>
 #include <kernel/process/rlimit.h>
@@ -202,15 +203,46 @@ out:
     return ret;
 }
 
-#define EXEC_HEAD_MAX (128u * 1024)     /* what is read up front: headers, the interpreter name, a script's first line */
+#define EXEC_HEAD     (8u * 1024)       /* what is read up front: the ELF and program headers, the interpreter name, a script's first line */
+#define EXEC_HEAD_MAX (1024u * 1024)    /* ... or what they need when the program headers lie further in */
 
 /* Reads the head of an executable. A file the page cache can serve stays open in *backing (the segments are mapped from it);
  * any other is read whole. */
 static void *exec_read(const char *path, size_t *have, size_t *total, file_t **backing) {
-    void *buf = read_file_head(path, EXEC_HEAD_MAX, have, total, backing);
+    void *buf = read_file_head(path, EXEC_HEAD, have, total, backing);
+    char v[4];
 
     if (!buf) return NULL;
-    if ((*backing)->vnode && (*backing)->vnode->inode && (*backing)->path.dentry) return buf;
+    if (*have >= sizeof(Elf64_Ehdr) && *have < *total) {                    /* the headers (and PT_INTERP) must be inside what was read */
+        const Elf64_Ehdr *eh = buf;
+        uint64_t need = 0;
+
+        if (eh->e_ident[EI_MAG0] == ELFMAG0 && eh->e_phentsize == sizeof(Elf64_Phdr) && eh->e_phoff <= EXEC_HEAD_MAX) {
+            need = eh->e_phoff + (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr);
+            if (need <= *have) {
+                const Elf64_Phdr *ph = (const Elf64_Phdr *)((const char *)buf + eh->e_phoff);
+
+                for (unsigned i = 0; i < eh->e_phnum; i++)
+                    if (ph[i].p_type == PT_INTERP && ph[i].p_offset + ph[i].p_filesz > need) need = ph[i].p_offset + ph[i].p_filesz;
+            }
+        }
+        if (need > *have && need <= EXEC_HEAD_MAX) {
+            file_t *f = *backing;
+            size_t n = 0;
+
+            kfree(buf);
+            buf = kmalloc(need);
+            if (!buf) { vfs_close(f); *backing = NULL; return NULL; }
+            while (n < need) {
+                ssize_t r = vfs_pread(f, (char *)buf + n, need - n, (off_t)n);
+                if (r <= 0) break;
+                n += (size_t)r;
+            }
+            if (n != need) { kfree(buf); vfs_close(f); *backing = NULL; return NULL; }
+            *have = n;
+        }
+    }
+    if (!cmdline_get("coal.execcopy", 0, v, sizeof v) && (*backing)->vnode && (*backing)->vnode->inode && (*backing)->path.dentry) return buf;
     vfs_close(*backing);
     *backing = NULL;
     kfree(buf);

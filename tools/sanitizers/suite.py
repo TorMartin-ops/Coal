@@ -27,7 +27,7 @@ TESTS = [  # name, command, timeout, success marker (stdout) or None for exit st
     ("libc_test", "/usr/bin/libc_test", 120, "0 failed"),
     ("fs_stress", "/usr/bin/fs_stress quick", 300, "0 failed"),
     ("applet_test", "/bin/sh /usr/bin/applet_test.sh", 200, None),
-    ("sh_test", "/bin/sh /usr/bin/sh_test.sh", 200, None),
+    ("sh_test", "/bin/sh /usr/bin/sh_test.sh", 1500, None),   # guest seconds: the debug kernel runs a fork and exec in about 50 times the instructions
     ("memtest", "/usr/bin/memtest", 200, None),
 ]
 

@@ -80,7 +80,7 @@ void ksan_end(enum ksan_kind kind) {
 }
 
 void __stack_chk_fail(void) {
-    LOG_WARN("stack smashing detected");
+    LOG_WARN("stack smashing detected in the function returning to %p", __builtin_return_address(0));
     ksan_backtrace();
     ksan_halt("stack smashing detected");
 }

@@ -380,6 +380,12 @@ static void test_shared_map_read_cost(void) {
     CHECK(fd >= 0 && rd >= 0 && ftruncate(fd, 4096) == 0);
     memset(buf, 7, sizeof buf);
     CHECK(pwrite(rd, buf, sizeof buf, 0) == (ssize_t)sizeof buf);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);                             /* what a read costs here (a debug kernel is several times slower) */
+    for (int i = 0; i < 300; i++)
+        if (pread(rd, buf, sizeof buf, 0) != (ssize_t)sizeof buf) { CHECK(0); break; }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long base_us = (t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000;
     char *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(shared != MAP_FAILED);
     CHECK(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, rd, 0) != MAP_FAILED);      /* the file that is read is mapped too, like a library */
@@ -403,8 +409,9 @@ static void test_shared_map_read_cost(void) {
         if (pread(rd, buf, sizeof buf, 0) != (ssize_t)sizeof buf) { CHECK(0); break; }
     clock_gettime(CLOCK_MONOTONIC, &b);
     long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
-    CHECK(ms < 8000);
-    if (ms >= 8000) printf("  3000 reads took %ld ms\n", ms);
+    long limit_ms = base_us * 10 * 4 / 1000 + 1000;                  /* 3000 reads at 4 times the plain cost (10 x 300 reads) */
+    CHECK(ms < limit_ms);
+    if (ms >= limit_ms) printf("  3000 reads took %ld ms, 300 plain ones %ld us\n", ms, base_us);
     close(gate[1]);
     for (int k = 0; k < 3; k++) waitpid(kids[k], NULL, 0);
     munmap(shared, 4096);

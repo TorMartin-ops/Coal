@@ -154,9 +154,11 @@ void isr_common_handler(isr_frame_t *frame) {
 
     irq_counts[frame->int_no]++;
     if (entry->handler) {
-        lockdep_irq_enter();
+        bool hw = frame->int_no >= IRQ0_VECTOR;     // exceptions (a page fault reading a file) run in task context and may sleep
+
+        if (hw) lockdep_irq_enter();
         entry->handler(frame);          // hardware handlers send their own EOI
-        lockdep_irq_exit();
+        if (hw) lockdep_irq_exit();
     } else if (frame->int_no >= IRQ0_VECTOR && frame->int_no < IRQ0_VECTOR + 16) {
         pic_send_eoi(frame->int_no);    // no driver for this IRQ: acknowledge and ignore
     } else if (frame->cs & 3) {
