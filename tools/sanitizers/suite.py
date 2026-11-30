@@ -65,6 +65,10 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
                 entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), timed_out=bool(r.get("timed_out")), tail=out[-600:])
             except GuestDied as e:
                 entry.update(ok=False, exit_code=None, tail="guest died: %s" % e)
+                with contextlib.suppress(Exception):         # a guest that stopped answering: have the kernel dump every thread
+                    g.monitor("inject-nmi")
+                    time.sleep(2)
+                    entry["kernel_tail"] = g.tail(120)
                 res["tests"].append(entry)
                 entry["seconds"] = round(time.monotonic() - t0, 1)
                 break

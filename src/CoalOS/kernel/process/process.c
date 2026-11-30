@@ -3,6 +3,8 @@
  * exec and the user stack live in exec.c, signals in signal.c.
  */
 #include <kernel/process/process.h>
+#include <kernel/sync/spinlock.h>
+#include <kernel/cpu/percpu.h>
 #include <kernel/cpu/msr.h>
 #define LOG_MODULE "process"
 #include <kernel/core/log.h>
@@ -396,8 +398,14 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
     memcpy(child->gid, parent->gid, sizeof(child->gid));
     child->no_new_privs = parent->no_new_privs;
     child->task.nice = parent->task.nice;
-    child->fs_base = (fl & CLONE_SETTLS) ? a->tls : parent->fs_base;
-    child->gs_base = parent->gs_base;
+    uint64_t pfs = parent->fs_base, pgs = parent->gs_base;
+    if (parent == get_current_process()) {          /* the process copy is as old as the last switch: user code may have written its own bases */
+        uintptr_t irqf = local_irq_save();
+        cpu_get_user_bases(&pfs, &pgs);
+        local_irq_restore(irqf);
+    }
+    child->fs_base = (fl & CLONE_SETTLS) ? a->tls : pfs;
+    child->gs_base = pgs;
     if (!(fl & CLONE_VM)) {                         /* a shared address space makes the parent's alternate stack meaningless */
         child->sigaltstack_sp = parent->sigaltstack_sp;
         child->sigaltstack_size = parent->sigaltstack_size;

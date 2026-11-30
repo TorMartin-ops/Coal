@@ -8,6 +8,7 @@
  */
 #include <kernel/process/fpu.h>
 #include <kernel/cpu/idt.h>
+#include <kernel/sync/spinlock.h>
 #include <kernel/cpu/msr.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
@@ -77,16 +78,23 @@ void fpu_task_switch(const pcb_t *next) {
     else set_ts();
 }
 
+/* The registers belong to `fpu_owner` until another task takes them in #NM, which stores them into the owner's area:
+ * every check of the owner followed by an access to the area or the registers runs with interrupts off, or a task
+ * switch in between would let the other task's #NM store over what was just written (or write a stale copy back). */
 bool fpu_save_current(void) {
     pcb_t *cur = get_current_process();
+    uintptr_t flags = local_irq_save();
+    bool valid;
 
     if (fpu_owner == cur) {
         uint8_t *a = area_of(cur);
-        if (!a) return false;
+        if (!a) { local_irq_restore(flags); return false; }
         store(a);
         cur->fpu_valid = true;
     }
-    return cur->fpu_valid;
+    valid = cur->fpu_valid;
+    local_irq_restore(flags);
+    return valid;
 }
 
 bool fpu_restore_current(const uint8_t *area) {
@@ -94,11 +102,15 @@ bool fpu_restore_current(const uint8_t *area) {
     uint8_t *a;
 
     if (*(const uint32_t *)(area + MXCSR_OFFSET) & ~mxcsr_mask) return false;   /* FXRSTOR would raise #GP in the kernel */
+    uintptr_t flags = local_irq_save();
+
     a = area_of(cur);
-    if (!a) return true;
-    memcpy(a, area, FPU_AREA_SIZE);
-    cur->fpu_valid = true;
-    if (fpu_owner == cur) load(a);
+    if (a) {
+        memcpy(a, area, FPU_AREA_SIZE);
+        cur->fpu_valid = true;
+        if (fpu_owner == cur) load(a);
+    }
+    local_irq_restore(flags);
     return true;
 }
 
@@ -113,11 +125,14 @@ void fpu_fork(pcb_t *child, pcb_t *parent) {
 }
 
 void fpu_exec_reset(pcb_t *p) {
+    uintptr_t flags = local_irq_save();
+
     p->fpu_valid = false;
     if (fpu_owner == p) {
         fpu_owner = NULL;
         set_ts();                                   /* the next FPU instruction starts from the initial state */
     }
+    local_irq_restore(flags);
 }
 
 void fpu_release(pcb_t *p) {
