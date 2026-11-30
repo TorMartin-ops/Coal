@@ -8,9 +8,9 @@ output is compared with the same script run by the host's bash. Run with `coalte
 |---|---|---|---|
 | (a) bash: pipes, subshells, redirections, traps, background jobs, wait, coproc, fifo | green | opening `/dev/fd/N` and `/proc/self/fd/N` (process substitution); distinct `st_ino` for pipes (GNU diff treated two pipes as the same file) | `distro/bash` |
 | (b) coreutils: ls -lR, sort, find, tar, gzip, sed, awk, grep -r, cp, mv, du, stat | green | (process substitution, as above) | `distro/coreutils` |
-| (c) git init/add/commit/log/diff/branch/merge, local clone | not started | | |
-| (d) gcc multi-file project, make -j2 | not started | | |
-| (e) python3 (glibc): unittest, sqlite3, subprocess, multiprocessing | not started | | |
+| (c) git init/add/commit/log/diff/branch/merge, local clone | green | extended attributes (tmpfs): get/set/list/remove, syscalls 188-199 | `distro/git` |
+| (d) gcc multi-file project, make -j2 | green | page-table publication race fixed (CAS in `next_table`) | `distro/gcc` |
+| (e) python3 (glibc): unittest, sqlite3, subprocess, threading, multiprocessing (fork Pool, Queue, Value, Pipe, Array; spawn), sockets, ctypes | green | the read hook for shared file mappings was quadratic in the mappings, so once a multiprocessing semaphore existed every exec and read crawled (looked like a hang); image mtimes are the build epoch, so the staged `.pyc` files are stamped to match | `distro/python` |
 | (f) node: fs, child_process, http on loopback, worker_threads | not started | | |
 | (g) cargo build --offline | not started | | |
 
