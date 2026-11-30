@@ -124,7 +124,7 @@ def correctness(build):
         for i, g in enumerate(grand):
             code, out = sh(g, "cat /var/kidonly.txt; cat /var/mine.txt")
             check("grandchild %d sees the child's and the grandparent's state" % (i + 1), out.split() == ["kid", "child-2"], out)
-        check("grandchildren are generation 2", {vmgen(g)[0] for g in grand} == {2}, str([vmgen(g) for g in grand]))
+        check("grandchildren are two generations past the parent", {vmgen(g)[0] for g in grand} == {m.generation + 2}, str([vmgen(g) for g in grand]))
         kid.branch_commit(list(kid.children)[1])
         code, out = sh(kid, "cat /var/kidonly.txt")
         check("committing inside a child", out == "kid", out)
