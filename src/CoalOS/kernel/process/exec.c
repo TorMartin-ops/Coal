@@ -13,6 +13,7 @@
 #include <kernel/cpu/vdso_abi.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/fs/vfs/read_file.h>
+#include <kernel/fs/vfs/vfs.h>
 #include <kernel/lib/string.h>
 #include <kernel/cpu/percpu.h>
 #include <kernel/cpu/msr.h>
@@ -20,6 +21,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/paging_process.h>
 #include <kernel/lib/random.h>
+#include <kernel/core/cmdline.h>
 
 /* Linux auxiliary vector types */
 #define AT_NULL 0
@@ -78,7 +80,10 @@ void mm_get(mm_struct_t *mm) {
 }
 
 void mm_put(mm_struct_t *mm) {
-    if (__atomic_fetch_sub(&mm->users, 1, __ATOMIC_ACQ_REL) == 1) exec_free_mm(mm);
+    if (__atomic_fetch_sub(&mm->users, 1, __ATOMIC_ACQ_REL) == 1) {
+        if (mm_has_shared_file(mm)) mm_file_sync(mm, USER_SPACE_MIN, USER_SPACE_MAX);       /* what the process wrote to a shared file */
+        exec_free_mm(mm);
+    }
 }
 
 void exec_release_mm(pcb_t *p) {
@@ -93,6 +98,24 @@ void exec_release_mm(pcb_t *p) {
     local_irq_restore(flags);
     mm_put(mm);                          /* the last user frees it, others keep running on it */
     oom_teardown_end();
+}
+
+/* ---- Address space layout randomisation -------------------------------------------------------------------------- */
+
+#define PIE_BASE        0x0000555555554000ul
+#define PIE_RANDOM_BITS 24                  /* pages: 64 GiB of placements */
+#define MMAP_RANDOM_BITS 22                 /* pages: 16 GiB */
+#define BRK_RANDOM_BITS 13                  /* pages: 32 MiB */
+#define STACK_RANDOM_BITS 8                 /* pages: 1 MiB */
+
+/* `bits` random bits, as a page count, or 0 when coal.aslr=0 is on the command line. coal.seed makes them repeatable. */
+static uintptr_t aslr_pages(unsigned bits) {
+    uint64_t r;
+    char v[8];
+
+    if (cmdline_get("coal.aslr", 0, v, sizeof v) && v[0] == '0') return 0;
+    random_bytes(&r, sizeof(r));
+    return (uintptr_t)(r & ((1ull << bits) - 1));
 }
 
 /**
@@ -119,7 +142,7 @@ static int build_stack(mm_struct_t *mm, const char *path, const char *const *arg
 
     vecsz = (1 + argc + 1 + envc + 1 + 2 * NAUX) * sizeof(uintptr_t);
     size = PAGE_ALIGN_UP(strsz + vecsz + 32);
-    base = USER_STACK_TOP - size;
+    base = mm->start_stack - size;
     buf = kmalloc(size);
     vec = kmalloc(vecsz);
     if (!buf || !vec) { ret = -ENOMEM; goto out; }
@@ -141,7 +164,7 @@ static int build_stack(mm_struct_t *mm, const char *path, const char *const *arg
     uintptr_t *aux = &vec[1 + argc + 1 + envc + 1];
 #define AUX(t, v) do { aux[a++] = (t); aux[a++] = (v); } while (0)
     AUX(AT_PHDR, ei->phdr); AUX(AT_PHENT, ei->phent); AUX(AT_PHNUM, ei->phnum);
-    AUX(AT_PAGESZ, PAGE_SIZE); AUX(AT_BASE, 0); AUX(AT_FLAGS, 0); AUX(AT_ENTRY, ei->entry);
+    AUX(AT_PAGESZ, PAGE_SIZE); AUX(AT_BASE, ei->interp_base); AUX(AT_FLAGS, 0); AUX(AT_ENTRY, ei->entry);
     AUX(AT_UID, 0); AUX(AT_EUID, 0); AUX(AT_GID, 0); AUX(AT_EGID, 0);
     AUX(AT_HWCAP, hwcap); AUX(AT_HWCAP2, 0); AUX(AT_CLKTCK, 100); AUX(AT_SECURE, 0);
     AUX(AT_RANDOM, rnd); AUX(AT_PLATFORM, plat); AUX(AT_EXECFN, execfn);
@@ -167,6 +190,31 @@ out:
     kfree(buf);
     kfree(vec);
     return ret;
+}
+
+/* Maps the program and, when it names one, its interpreter (the dynamic loader). `*entry` is where the new image starts
+ * running: the interpreter's entry, or the program's. The interpreter goes to the start of the mmap window, as the
+ * loader maps the libraries after itself. */
+static int load_program(mm_struct_t *mm, const char *path, const void *file, size_t fsize, elf_info_t *ei, uintptr_t *entry) {
+    uintptr_t pie = PIE_BASE + (aslr_pages(PIE_RANDOM_BITS) << 12);
+    int ret = elf_load(mm, file, fsize, pie, MM_MMAP_BASE, true, mm_intern_name(path), ei);
+
+    if (ret) return ret;
+    mm->mmap_base = MM_MMAP_BASE + (aslr_pages(MMAP_RANDOM_BITS) << 12);
+    *entry = ei->entry;
+    if (!ei->interp[0]) return 0;
+
+    size_t isize = 0;
+    void *ifile = read_file(ei->interp, &isize);
+    elf_info_t ii;
+
+    if (!ifile) return -ENOENT;
+    ret = elf_load(mm, ifile, isize, mm->mmap_base, MM_MMAP_LIMIT, false, mm_intern_name(ei->interp), &ii);
+    kfree(ifile);
+    if (ret) return ret;
+    ei->interp_base = ii.bias;
+    *entry = ii.entry;
+    return 0;
 }
 
 #define SHEBANG_MAX   255       /* longest "#!" line, like Linux BINPRM_BUF_SIZE - 1 */
@@ -212,10 +260,26 @@ static int exec_script(const char *path, const void *file, size_t fsize, const c
     return ret;
 }
 
+/* The absolute, symlink-free name of path in out; the path as given if it cannot be resolved. */
+static void absolute_path(const char *path, char *out, size_t size) {
+    struct nameidata nd;
+
+    strncpy(out, path, size - 1);
+    out[size - 1] = 0;
+    if (vfs_walk(NULL, path, LOOKUP_FOLLOW, &nd) == 0) {
+        if (d_path(&nd.path, out, size) < 0) {
+            strncpy(out, path, size - 1);
+            out[size - 1] = 0;
+        }
+        path_put(&nd.path);
+    }
+}
+
 static int build_image(const char *path, const char *const *argv, const char *const *envp,
                        exec_image_t *img, int depth) {
     mm_struct_t *mm = NULL;
     elf_info_t ei;
+    uintptr_t entry;
     size_t fsize = 0;
     void *file = read_file(path, &fsize);
     int ret;
@@ -228,12 +292,13 @@ static int build_image(const char *path, const char *const *argv, const char *co
     }
     ret = new_address_space(&mm);
     if (ret) goto out;
-    ret = elf_load(mm, file, fsize, &ei);
+    absolute_path(path, img->exe, sizeof img->exe);
+    ret = load_program(mm, img->exe, file, fsize, &ei, &entry);
     if (ret) goto fail;
 
-    mm->start_brk = mm->end_brk = ei.brk;
-    mm->start_stack = USER_STACK_TOP;
-    if (!insert_vma(mm, USER_STACK_BOTTOM, USER_STACK_TOP,
+    mm->start_brk = mm->end_brk = ei.brk + (aslr_pages(BRK_RANDOM_BITS) << 12);
+    mm->start_stack = USER_STACK_TOP - (aslr_pages(STACK_RANDOM_BITS) << 12);      /* the pages above it stay unmapped */
+    if (!insert_vma(mm, mm->start_stack - MM_STACK_MAX, mm->start_stack,
                     VM_READ | VM_WRITE | VM_USER | VM_GROWS_DOWN | VM_ANONYMOUS)) {
         ret = -ENOMEM;
         goto fail;
@@ -248,7 +313,7 @@ static int build_image(const char *path, const char *const *argv, const char *co
     }
     if (ret) goto fail;
     img->mm = mm;
-    img->entry = ei.entry;
+    img->entry = entry;
     goto out;
 fail:
     exec_free_mm(mm);
@@ -304,6 +369,7 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     process_vfork_release(p);
     fpu_exec_reset(p);
     exec_set_name(p, path, argv);
+    memcpy(p->tg->exe, img.exe, sizeof(p->tg->exe));
     p->fs_base = p->gs_base = 0;
     cpu_set_user_bases(0, 0);
     process_init_user_frame(regs, img.entry, img.sp);

@@ -13,6 +13,7 @@ typedef struct {
     mm_struct_t *mm;     /* new address space, fully populated */
     uintptr_t entry;
     uintptr_t sp;        /* initial user stack pointer (points at argc) */
+    char exe[256];       /* absolute path of the program, for /proc/<pid>/exe */
 } exec_image_t;
 
 /** Reads path, builds an address space with the segments, heap, and Linux x86_64 stack. */

@@ -10,7 +10,7 @@ from .qemu import GuestSpec
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), "guest")
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
-PROGRAMS = ["thr_pthread", "thr_events", "thr_kernel", "thr_stress"]
+PROGRAMS = ["thr_pthread", "thr_events", "thr_kernel", "thr_stress", "mmap_file"]
 LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
 FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]
 

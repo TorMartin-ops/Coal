@@ -4,33 +4,27 @@ errno: chroot(missing): ENOENT => chroot(missing): ENOSYS
 errno: getdents(old): 1 => getdents(old): ENOSYS
 errno: inotify_init1: 0 => inotify_init1: ENOSYS
 errno: memfd_create: 0 => memfd_create: ENOSYS
-errno: pread64(neg count): EFAULT => pread64(neg count): 8192
-errno: read(count huge): EFAULT => read(count huge): 0
-errno: read(kernel ptr): EFAULT => read(kernel ptr): 0
 errno: rseq(unregister bad): EINVAL => rseq(unregister bad): ENOSYS
 errno: sethostname(too long): EINVAL => sethostname(too long): ENOSYS
 errno: splice: EINVAL => splice: ENOSYS
-errno: write(count huge): EFAULT => write(count huge): 16384
 ids: getcpu: 0 => getcpu: ENOSYS
 ids: getgroups(0 size): 0 => getgroups(0 size): EPERM
 ids: open(/proc/self/fd): 0 => open(/proc/self/fd): ENOENT
-ids: open(/proc/self/maps): 0 => open(/proc/self/maps): ENOENT
 ids: readlink(/proc/self/cwd): 1 => readlink(/proc/self/cwd): ENOENT
-ids: readlink(/proc/self/exe): 1 => readlink(/proc/self/exe): ENOENT
 ids: setgroups(0): 0 => setgroups(0): ENOSYS
+ids: stat(/etc/passwd type): 0 type=file mode=0644 => stat(/etc/passwd type): 0 type=file mode=0755
 ids: sysname=Linux machine=x86_64 release non-empty=yes version non-empty=yes => sysname=Coal machine=x86_64 release non-empty=yes version non-empty=yes
 isock: SO_ACCEPTCONN=1 => SO_ACCEPTCONN=0
 isock: getsockopt(SO_ACCEPTCONN on listener): 0 => getsockopt(SO_ACCEPTCONN on listener): ENOPROTOOPT
 isock: socket(bad type): EINVAL => socket(bad type): ESOCKTNOSUPPORT
 isock: write(unconnected): EPIPE => write(unconnected): ENOTCONN
 mmap: mmap(FIXED_NOREPLACE existing): EEXIST => mmap(FIXED_NOREPLACE existing): ADDR
-mmap: mmap(file shared rw): ADDR => mmap(file shared rw): ENOSYS
-mmap: mmap(file wronly fd): EACCES => -
 mmap: mmap(no PRIVATE/SHARED): EINVAL => mmap(no PRIVATE/SHARED): ADDR
 mmap: mprotect(len 0): 0 => mprotect(len 0): EINVAL
-mmap: shared write reaches the file: yes => mmap(file wronly fd): EBADF
+path: stat(root/etc/passwd): 0 type=file mode=0644 => stat(root/etc/passwd): 0 type=file mode=0755
 pipes: fcntl(GETFL r): 0 => fcntl(GETFL r): 32768
 pipes: fcntl(GETFL w): 1 => fcntl(GETFL w): 32769
+proc: execve(not executable) errno: EACCES => execve(not executable) errno: ENOEXEC
 sec_sigreturn: - => case 3: exit 0
 sec_sigreturn: case 3: signal 11 => case 3: resumed iopl=0 nt=0 vm=0 mxcsr=default
 time: clock_nanosleep(CPUTIME self): 0 => clock_nanosleep(CPUTIME self): EINVAL

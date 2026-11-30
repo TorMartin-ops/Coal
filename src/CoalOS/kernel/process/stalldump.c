@@ -125,3 +125,27 @@ void stall_watchdog_init(void) {
     wd_timer.fn = wd_fire;
     timer_add(&wd_timer, WD_TICK_MS);
 }
+
+#ifdef COAL_DEBUG_KERNEL
+/* ---- deliberate deadlock for the self-test (debug kernel only) ------------------------------------------------------ */
+
+static mutex_t st_lock[2];
+
+/* Thread 0 takes lock 0 then lock 1, thread 1 takes lock 1 then lock 0: both sleep for good, each owning what the other
+ * waits for. stall_selftest_release() lets them through again so that the test process can exit. */
+void stall_selftest_deadlock(int which) {
+    mutex_t *first = &st_lock[which & 1], *second = &st_lock[(which & 1) ^ 1];
+    tcb_t *me = get_current_task();
+
+    mutex_lock(first);
+    sleep_ms(200);                                  /* the other thread has its first lock by now */
+    mutex_lock(second);
+    mutex_unlock(second);
+    if (first->owner == me)
+        mutex_unlock(first);
+}
+
+void stall_selftest_release(void) {
+    mutex_unlock(&st_lock[0]);                      /* whoever waits for lock 0 proceeds; the chain unwinds */
+}
+#endif

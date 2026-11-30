@@ -72,6 +72,7 @@ typedef struct tgroup {
     char     name[16];                              /* of the last thread, for a zombie's /proc entry */
     char     cmdline[128];                          /* argv, NUL separated (for /proc) */
     uint32_t cmdline_len;
+    char     exe[256];                              /* absolute path of the executable (readlink /proc/<pid>/exe) */
 } tgroup_t;
 
 typedef struct pcb {

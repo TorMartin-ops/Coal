@@ -8,8 +8,6 @@
 
 #define MAX_PHNUM       64
 #define MAX_IMAGE_BYTES (1ul << 30)      /* sanity cap on the sum of all p_memsz */
-#define ELF_LIMIT       MM_MMAP_BASE     /* images live below the mmap window */
-#define ET_DYN_BASE     0x0000555555554000ul
 
 static uint64_t seg_page_flags(uint32_t pf) {
     uint64_t f = PAGE_PRESENT | PAGE_USER;
@@ -48,11 +46,11 @@ static int load_page(void *pd, uintptr_t page, bool shared, uint64_t flags,
     return 0;
 }
 
-int elf_load(mm_struct_t *mm, const void *file, size_t size, elf_info_t *info) {
+int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uintptr_t limit, bool allow_interp, const char *name, elf_info_t *info) {
     const uint8_t *base = file;
     const Elf64_Ehdr *eh = file;
     const Elf64_Phdr *ph;
-    uintptr_t bias = 0, prev_end = 0, mapped_end = 0, high = 0, total = 0, entry;
+    uintptr_t prev_end = 0, mapped_end = 0, high = 0, total = 0, entry;
     bool entry_ok = false;
 
     if (size < sizeof(*eh) ||
@@ -65,14 +63,16 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, elf_info_t *info) {
         return -ENOEXEC;
     if (eh->e_phoff > size || (size_t)eh->e_phnum * sizeof(Elf64_Phdr) > size - eh->e_phoff)
         return -ENOEXEC;
-    if (eh->e_type == ET_DYN) bias = ET_DYN_BASE;
+    if (eh->e_type != ET_DYN) bias = 0;
+    else if (bias & PAGING_OFFSET_MASK) return -ENOEXEC;
     entry = eh->e_entry + bias;
-    if (entry < USER_SPACE_MIN || entry >= ELF_LIMIT)
+    if (entry < USER_SPACE_MIN || entry >= limit)
         return -ENOEXEC;
 
     ph = (const Elf64_Phdr *)(base + eh->e_phoff);
     memset(info, 0, sizeof(*info));
     info->entry = entry;
+    info->bias = bias;
     info->phent = sizeof(Elf64_Phdr);
     info->phnum = eh->e_phnum;
 
@@ -80,12 +80,18 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, elf_info_t *info) {
         const Elf64_Phdr *p = &ph[i];
         uintptr_t vaddr = p->p_vaddr + bias, end;
 
-        if (p->p_type == PT_INTERP) return -ENOEXEC;       /* no dynamic linking */
+        if (p->p_type == PT_INTERP) {
+            if (!allow_interp || p->p_filesz < 2 || p->p_filesz > sizeof(info->interp) || p->p_offset > size ||
+                p->p_filesz > size - p->p_offset || base[p->p_offset + p->p_filesz - 1] != 0 || info->interp[0])
+                return -ENOEXEC;
+            memcpy(info->interp, base + p->p_offset, p->p_filesz);
+            continue;
+        }
         if (p->p_type != PT_LOAD || p->p_memsz == 0) continue;
 
         end = vaddr + p->p_memsz;
         if (p->p_filesz > p->p_memsz || p->p_memsz > MAX_IMAGE_BYTES || end < vaddr ||
-            vaddr < USER_SPACE_MIN || end > ELF_LIMIT ||
+            vaddr < USER_SPACE_MIN || end > limit ||
             vaddr < prev_end ||                             /* sorted, non-overlapping */
             p->p_offset > size || p->p_filesz > size - p->p_offset)
             return -ENOEXEC;
@@ -128,6 +134,7 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, elf_info_t *info) {
             uint32_t vf = VM_USER | VM_ANONYMOUS | VM_READ |
                           ((p->p_flags & PF_W) ? VM_WRITE : 0) | ((p->p_flags & PF_X) ? VM_EXEC : 0);
             if (!insert_vma(mm, vma_start, last, vf)) return -ENOMEM;
+            mm_name_range(mm, vma_start, last, name, (p->p_offset & ~(uint64_t)PAGING_OFFSET_MASK) + (vma_start - first));
         }
         mapped_end = last;
     }

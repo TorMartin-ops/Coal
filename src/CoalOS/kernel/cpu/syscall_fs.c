@@ -9,6 +9,7 @@
 
 #include "syscall_internal.h"
 #include <kernel/memory/kmalloc.h>
+#include <kernel/fs/procfs.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/process/rlimit.h>
 #include <kernel/lib/string.h>
@@ -253,6 +254,7 @@ static long transfer(uint32_t fd, uintptr_t ubuf, size_t count, bool is_write) {
         return is_write ? sys_write((int)fd, &dummy, 0) : sys_read((int)fd, &dummy, 0);
     }
 
+    if (ubuf + count < ubuf || ubuf + count > USER_SPACE_MAX) return -EFAULT;      /* Linux: access_ok() on the whole buffer first */
     size_t chunk = count < IO_CHUNK ? count : IO_CHUNK;
     char *kbuf = kmalloc(chunk);
     if (!kbuf) return -ENOMEM;
@@ -309,6 +311,7 @@ static long positional(uint32_t fd, uintptr_t ubuf, size_t count, int64_t pos, b
     if (pos < 0) { sys_file_put(sf); return -EINVAL; }
     if (!vfs_file_is_seekable(f) && !(f->flags & O_PATH)) { sys_file_put(sf); return -ESPIPE; }
     if (count > MAX_RW_COUNT) count = MAX_RW_COUNT;
+    if (count && (ubuf + count < ubuf || ubuf + count > USER_SPACE_MAX)) { sys_file_put(sf); return -EFAULT; }
     if (count) {
         size_t chunk = count < IO_CHUNK ? count : IO_CHUNK;
         kbuf = kmalloc(chunk);
@@ -548,6 +551,8 @@ long sc_readlinkat(int dirfd, uintptr_t path, uintptr_t ubuf, long size) {
         rc = dirfd == AT_FDCWD ? -ENOENT : sf ? (sf->vfs_file->path.dentry ? 0 : -EINVAL) : -EBADF;
         if (!rc) rc = vfs_readlink_at(&sf->vfs_file->path, "", kbuf, size);
         if (sf) sys_file_put(sf);
+    } else if ((rc = (int)procfs_readlink(name, kbuf, size)) != -ENOENT) {
+        /* /proc/<pid>/exe: procfs has no symlinks of its own, the name is answered here */
     } else {
         rc = base_get(dirfd, name, &b);
         if (!rc) { rc = vfs_readlink_at(b.start, name, kbuf, size); base_put(&b); }

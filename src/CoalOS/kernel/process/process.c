@@ -685,6 +685,7 @@ int proc_info_get(uint32_t pid, proc_info_t *out) {
     }
     memcpy(out->cmdline, tg->cmdline, sizeof(out->cmdline));
     out->cmdline_len = tg->cmdline_len;
+    memcpy(out->exe, tg->exe, sizeof(out->exe));
     out->rl_hits = tg->rl_hits;
     tasklist_unlock(flags);
     return 0;

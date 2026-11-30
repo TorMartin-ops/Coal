@@ -77,6 +77,14 @@ class Relay(threading.Thread):
             dlen = struct.unpack(">H", frame[16:18])[0] - ihl - (t[12] >> 4) * 4
             link.trace.append((time.monotonic(), self.name + (" hdr=%d" % ((t[12] >> 4) * 4)), t[13], struct.unpack(">I", t[4:8])[0], struct.unpack(">I", t[8:12])[0], dlen, struct.unpack(">H", t[14:16])[0]))
         out = []
+        if len(frame) > 34 and link.drop_syn + link.drop_arp:     # a SYN or ARP request can only come from the guest
+            arp_req = frame[12:14] == b"\x08\x06" and frame[20:22] == b"\x00\x01"
+            syn = tcp and frame[14 + (frame[14] & 15) * 4 + 13] & 0x12 == 0x02
+            if (arp_req and link.drop_arp) or (syn and link.drop_syn):
+                if arp_req: link.drop_arp -= 1
+                else: link.drop_syn -= 1
+                self.dropped += 1
+                return out
         for h in held:
             h[0] -= 1
         out += [h[1] for h in held if h[0] <= 0]
@@ -96,6 +104,7 @@ class Relay(threading.Thread):
 class Link:
     def __init__(self, loss, reorder, seed):
         self.loss, self.reorder = loss, reorder
+        self.drop_syn = self.drop_arp = 0           # the first N SYNs / ARP requests of the guest are dropped (set by --drop-*)
         self.rng = random.Random(seed)
         self.trace = [] if os.environ.get("NETBENCH_TRACE") else None
 
@@ -111,7 +120,7 @@ def sink(sock, received):
     conn.close()
 
 
-def one_run(build, loss, reorder, seed, size_mib, memory, upload=False):
+def one_run(build, loss, reorder, seed, size_mib, memory, upload=False, drop_syn=0, drop_arp=0):
     repo, _, build_dir = build.rpartition(":")
     bench.SERVER = Path(repo or bench.REPO) / "tools" / "coal-mcp" / "server.py"
     tmp = tempfile.mkdtemp(prefix="netbench-")
@@ -120,6 +129,7 @@ def one_run(build, loss, reorder, seed, size_mib, memory, upload=False):
     http = subprocess.Popen([sys.executable, "-m", "http.server", str(PORT), "--bind", "127.0.0.1", "-d", tmp],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     link = Link(0 if upload else loss, reorder, seed)
+    link.drop_syn, link.drop_arp = drop_syn, drop_arp
     relays = [Relay(os.path.join(tmp, d), link) for d in ("tx", "rx")]
     qargs = " ".join("-chardev socket,id=%so,path=%s/%so -chardev socket,id=%si,path=%s/%si "
                      "-object filter-redirector,id=f%s,netdev=u0,queue=%s,indev=%si,outdev=%so" % (d, tmp, d, d, tmp, d, d, d, d, d)
@@ -165,6 +175,9 @@ def main():
     ap.add_argument("--upload", action="store_true", help="time the guest sending the file instead of receiving it")
     ap.add_argument("--size-mib", type=int, default=2)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--drop-syn", type=int, default=0, help="drop the first N SYN segments the guest sends")
+    ap.add_argument("--drop-arp", type=int, default=0, help="drop the first N ARP requests the guest sends")
+    ap.add_argument("--max-s", type=float, default=0, help="exit status 1 unless every run took less than this")
     ap.add_argument("--memory", type=int, default=128)
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -173,7 +186,7 @@ def main():
         times = {b: [] for b in a.builds}
         for r in range(a.runs):
             for b in a.builds:
-                dt, dropped = one_run(b, loss / 100, a.reorder / 100, 1000 + r, a.size_mib, a.memory, a.upload)
+                dt, dropped = one_run(b, loss / 100, a.reorder / 100, 1000 + r, a.size_mib, a.memory, a.upload, a.drop_syn, a.drop_arp)
                 print("loss %.1f%% run %d %s: %s (dropped %d frames)" % (loss, r, b, "FAILED" if dt is None else "%.2f s" % dt, dropped), flush=True)
                 times[b].append(dt)
         for b, t in times.items():
@@ -181,6 +194,8 @@ def main():
             res["%s loss_%g" % (b, loss)] = {"median_s": statistics.median(good) if good else None, "runs": t}
         print("loss %.1f%% medians: %s" % (loss, "  ".join("%s median %.2f mean %.2f s" % (b, statistics.median([x for x in t if x is not None] or [float("nan")]), statistics.mean([x for x in t if x is not None] or [float("nan")])) for b, t in times.items())), flush=True)
     print(json.dumps(res, indent=1))
+    if a.max_s and any(x is None or x > a.max_s for r in res.values() for x in r["runs"]):
+        sys.exit("a run failed or took longer than %.1f s" % a.max_s)
     if a.out:
         Path(a.out).write_text(json.dumps(res, indent=1))
 

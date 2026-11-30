@@ -43,6 +43,8 @@ def guests():
             path = "/thr/%s_%s" % (prog, libc)
             files[path] = threads_suites._build(prog, libc)
             extra.append(("%s_%s" % (prog, libc), path, 300, "0 failed"))
+    files["/thr/stall_demo"] = threads_suites._build("stall_demo", "musl")      # deadlocks on purpose: the stall dump must name both owners
+    extra.append(("stall_demo", "/thr/stall_demo", 120, "0 failed"))
     res = suite.run_suite(ensure_build(), cmdline=PANIC, extra=extra, files=files)
     for t in res["tests"]:
         print("%s %s (%.1f s)" % ("ok  " if t["ok"] else "FAIL", t["name"], t["seconds"]))

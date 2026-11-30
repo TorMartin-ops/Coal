@@ -37,6 +37,7 @@ void vdso_init(void) {
 
 int vdso_map(mm_struct_t *mm) {
     if (!insert_vma(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, VM_READ | VM_EXEC | VM_USER)) return -ENOMEM;
+    mm_name_range(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, mm_intern_name("[vdso]"), 0);
 
     get_frame(vvar_frame);
     if (paging_map_single_4k(mm->pgd_phys, VVAR_BASE, vvar_frame, USER_RO_NX)) {

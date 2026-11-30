@@ -234,6 +234,135 @@ static void fpu_state(void) {
     CHECK(fpu_loops > 0);
 }
 
+/* ---- MAP_FIXED replacing a range while other threads map, fill and drop their own --------------------------------- */
+
+static volatile long fx_bad;
+static volatile int fx_stop;
+
+static void *fx_owner(void *arg) {                          /* keeps a private page that must never change under it */
+    long id = (long)arg;
+
+    while (!fx_stop) {
+        unsigned char *p = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { fx_bad++; continue; }
+        memset(p, (int)(0x40 + id), PAGE);
+        for (int k = 0; k < 20; k++) {
+            sched_yield();
+            for (int o = 0; o < PAGE; o += 256) if (p[o] != 0x40 + id) fx_bad++;
+        }
+        munmap(p, PAGE);
+    }
+    return NULL;
+}
+
+static void fixed_replace(void) {
+    pthread_t t[3];
+    unsigned char *win = mmap(0, 8 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    fx_stop = 0;
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, fx_owner, (void *)i);
+    for (int i = 0; i < 600; i++) {                          /* replaced memory is fresh zeroes, whatever was written before */
+        memset(win, 0xEE, 8 * PAGE);
+        if (mmap(win, 8 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != win) fx_bad++;
+        for (int o = 0; o < 8 * PAGE; o += 512) if (win[o]) fx_bad++;
+        if ((i & 7) == 0) sched_yield();
+    }
+    fx_stop = 1;
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    CHECK(fx_bad == 0);
+}
+
+/* ---- mremap growing and moving, brk moving, madvise(DONTNEED) while others touch their own memory ----------------- */
+
+static volatile long rm_bad;
+
+static void *rm_worker(void *arg) {
+    long id = (long)arg;
+
+    for (int i = 0; i < 120; i++) {
+        size_t n = 1 + (size_t)(i % 3);
+        unsigned char *p = mmap(0, n * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (size_t o = 0; o < n * PAGE; o += 128) p[o] = (unsigned char)(id + (long)o);
+        unsigned char *q = mremap(p, n * PAGE, (n + 3) * PAGE, MREMAP_MAYMOVE);   /* grows in place or moves with its pages */
+        if (q == MAP_FAILED) { rm_bad++; continue; }
+        for (size_t o = 0; o < n * PAGE; o += 128) if (q[o] != (unsigned char)(id + (long)o)) rm_bad++;
+        for (size_t o = n * PAGE; o < (n + 3) * PAGE; o += 128) if (q[o]) rm_bad++;
+        if (madvise(q, PAGE, MADV_DONTNEED) != 0 || q[0] != 0) rm_bad++;          /* dropped pages read back as zeroes */
+        q = mremap(q, (n + 3) * PAGE, PAGE, 0);                                   /* shrinks */
+        if (q == MAP_FAILED) { rm_bad++; continue; }
+        sched_yield();
+        munmap(q, PAGE);
+    }
+    return NULL;
+}
+
+static long brk_to(long to) { return syscall(SYS_brk, to); }       /* musl's sbrk refuses to move the break */
+
+static void *brk_worker(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 200; i++) {
+        long top = brk_to(0);
+        if (brk_to(top + PAGE * 3) != top + PAGE * 3) { rm_bad++; continue; }
+        ((volatile char *)top)[0] = 1;
+        sched_yield();
+        if (brk_to(top) != top) rm_bad++;
+    }
+    return NULL;
+}
+
+static void remap_brk_madvise(void) {
+    pthread_t t[4];
+
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, rm_worker, (void *)i);
+    pthread_create(&t[3], NULL, brk_worker, NULL);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    CHECK(rm_bad == 0);
+}
+
+/* ---- fork while sibling threads write: the child's copy is a consistent snapshot, the parent's data is intact ------- */
+
+static volatile int fk_stop;
+static volatile long fk_bad;
+static uint64_t fk_data[8 * 512];
+
+static void *fk_writer(void *arg) {
+    long id = (long)arg;
+    uint64_t seq = 0;
+
+    while (!fk_stop) {
+        for (int pg = 0; pg < 8; pg++) {
+            volatile uint64_t *w = &fk_data[pg * 512 + id * 8];
+            *w = ++seq;
+            if (*w != seq) fk_bad++;
+        }
+    }
+    return NULL;
+}
+
+static void fork_siblings(void) {
+    pthread_t t[3];
+
+    fk_stop = 0;
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, fk_writer, (void *)i);
+    for (int i = 0; i < 25; i++) {
+        pid_t c = fork();
+        if (c == 0) {                                          /* single thread here: its copy must hold still */
+            uint64_t snap[3][8];
+            for (int pg = 0; pg < 8; pg++) for (int id = 0; id < 3; id++) snap[id][pg] = fk_data[pg * 512 + id * 8];
+            for (int k = 0; k < 50; k++) sched_yield();
+            for (int pg = 0; pg < 8; pg++) for (int id = 0; id < 3; id++)
+                if (snap[id][pg] != fk_data[pg * 512 + id * 8]) _exit(3);
+            _exit(0);
+        }
+        int st = 0;
+        waitpid(c, &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) fk_bad++;
+    }
+    fk_stop = 1;
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    CHECK(fk_bad == 0);
+}
+
 /* ---- execve while other threads of the process are running -------------------------------------------------------------- */
 
 static void *spinner(void *arg) {
@@ -265,6 +394,9 @@ int main(int argc, char **argv) {
     RUN(protect_churn);
     RUN(futex_signals);
     RUN(fpu_state);
+    RUN(fixed_replace);
+    RUN(remap_brk_madvise);
+    RUN(fork_siblings);
     RUN(exec_with_threads);
     REPORT("thr_stress");
 }

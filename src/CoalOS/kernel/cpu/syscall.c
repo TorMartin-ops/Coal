@@ -187,6 +187,7 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_SCHED_GETAFFINITY] = SC(sc_sched_getaffinity),
     [SYS_MREMAP] = SC(sc_mremap),
     [SYS_MSYNC] = SC(sc_msync),
+    [SYS_MINCORE] = SC(sc_mincore),
     [SYS_PAUSE] = SC(sc_pause),
     [SYS_RT_SIGPENDING] = SC(sc_rt_sigpending),
     [SYS_RT_SIGTIMEDWAIT] = SC(sc_rt_sigtimedwait),
