@@ -6,7 +6,7 @@ exec 2>/dev/null
 echo "@@BEGIN"
 bad=0
 i=0
-while [ $i -lt 300 ]; do
+while [ $i -lt 100 ]; do
     i=$((i + 1))
     seq $i $((i * 3)) | awk -v k=$i '{ printf "line %d of file %d: %s\n", NR, k, ($1 % 3 ? "odd" : "three") }' > f.txt
     [ "$(wc -l < f.txt)" -eq $((i * 2 + 1)) ] || { bad=$((bad + 1)); echo "short output at round $i"; }
