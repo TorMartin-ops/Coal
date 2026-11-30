@@ -158,6 +158,11 @@ def fork_tests():
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 
 
+def replay_tests():
+    return [host("replay", "run_bundles", ["tools/harness/replay_test.py", "--build-dir", "{build}"], 60, tags=("replay",),
+                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M))]
+
+
 def conformance_tests():
     from . import conformance
     net = host("conformance", "net_vs_host", ["tools/harness/conformance/run.py", "--target", "both", "--category", "net",
@@ -230,6 +235,9 @@ def all_suites():
          Suite("fork", "whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort (host-driven)",
                ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
                fork_tests()),
+         Suite("replay", "replay bundles: a command recorded in a fresh guest replays with identical bytes and instruction count",
+               ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", SRC + "/kernel/drivers/timer"),
+               replay_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",
                ("conformance",), ("tools/harness", SRC + "/userspace/coalbox", SRC + "/userspace/sh", "tools/testkit/baselines"),
                conformance_tests()),

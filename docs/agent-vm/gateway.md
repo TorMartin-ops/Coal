@@ -10,7 +10,7 @@ tools/coal-gateway/
   coal_gateway/
     frames.py transport.py agent.py     agent protocol: framing, carrier, multiplexed client
     machine.py                          build, QEMU, snapshots, handles (workspace_id)
-    tools.py guide.py                   the 30 tools and the system guide
+    tools.py guide.py                   the 32 tools and the system guide
     mcp.py tasks.py                     JSON-RPC dispatcher, tasks extension
     runlog.py                           per-run JSONL log
     stdio.py streamable_http.py auth.py transports and authentication
@@ -97,11 +97,11 @@ claude
 
 ## Tools
 
-30 tools. Every tool also accepts `workspace_id` and `run_id` (see Handles).
+32 tools. Every tool also accepts `workspace_id` and `run_id` (see Handles).
 
 | Group | Tools |
 |---|---|
-| Lifecycle | `coal_guide`, `coal_boot`, `coal_shutdown`, `coal_reboot`, `coal_build`, `coal_snapshot`, `coal_restore`, `coal_reset`, `coal_status`, `coal_fork`, `coal_branch_commit`, `coal_branch_abort` (see [fork.md](fork.md)) |
+| Lifecycle | `coal_guide`, `coal_boot`, `coal_shutdown`, `coal_reboot`, `coal_build`, `coal_snapshot`, `coal_restore`, `coal_reset`, `coal_status`, `coal_fork`, `coal_branch_commit`, `coal_branch_abort` (see [fork.md](fork.md)); `coal_record_run`, `coal_replay` (see [replay.md](replay.md)) |
 | Commands | `coal_run` (wait for the result), `coal_spawn` (background job) |
 | Jobs | `coal_jobs`, `coal_job_status` (`wait_ms`, `release`), `coal_job_output` (offset based), `coal_job_signal` |
 | Files | `coal_read_file`, `coal_write_file` (atomic), `coal_download`, `coal_ls`, `coal_stat`, `coal_mkdir`, `coal_remove` |

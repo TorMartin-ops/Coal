@@ -13,6 +13,7 @@ import urllib.request
 
 from .errors import ToolError
 from .guide import GUIDE
+from . import recorder
 from .machine import default_memory_mb, summarize_build
 
 READ_CHUNK = 96 * 1024         # fallback when agentd has not said its fs_chunk yet
@@ -216,6 +217,40 @@ def coal_snapshot(call, a):
       title="Restore Coal OS snapshot", destructive=True, idem=True, task="always")
 def coal_restore(call, a):
     return call.machine.vm_restore(_str(a, "name"))
+
+
+@tool("coal_record_run", "Run a shell command in a FRESH Coal OS guest under record/replay and keep a replay bundle: the "
+      "command, its inputs, the recording and the result. The guest boots from the pristine image (not this VM's disk); "
+      "the command cannot reach the network or the host while it runs. coal_replay on the bundle runs it again and "
+      "checks the output, exit code and guest instruction count are identical. Returns the output, exit code, guest "
+      "time and the bundle path.",
+      {"command": {"type": "string", "description": "Shell text, run as a script by /bin/sh."},
+       "files": {"type": "object", "description": "Guest path -> text content, written into the image first.",
+                 "additionalProperties": {"type": "string"}},
+       "timeout_s": {"type": "integer", "description": "Guest time limit (default 120)."}}, ["command"],
+      title="Record a command", task="always")
+def coal_record_run(call, a):
+    files = {p: str(c).encode() for p, c in (a.get("files") or {}).items()}
+    m = recorder.record_run(call.machine.build_dir, _str(a, "command"), files, budget_s=_int(a, "timeout_s", 120, 5, 3600))
+    r = m["result"]
+    text = "exit code: %d (guest time %.3fs, %d instructions)\nbundle: %s\n--- output ---\n%s" % (
+        r["exit_code"], r["guest_ns"] / 1e9, r["guest_insn"], m["dir"], r["output"])
+    return text, {"bundle": m["dir"], "exit_code": r["exit_code"], "guest_ns": r["guest_ns"], "guest_insn": r["guest_insn"],
+                  "output": r["output"]}
+
+
+@tool("coal_replay", "Replay a bundle made by coal_record_run (QEMU replays the recording; nothing is run for real) and "
+      "compare: serial output byte for byte, exit code and guest time. Needs the same kernel and disk image as the "
+      "recording.",
+      {"bundle": {"type": "string", "description": "Bundle directory returned by coal_record_run."}}, ["bundle"],
+      title="Replay a bundle", read_only=True, task="always")
+def coal_replay(call, a):
+    r = recorder.replay(call.machine.build_dir, _str(a, "bundle"))
+    if r["identical"]:
+        text = "replay identical: %d instructions, output %d bytes\n--- output ---\n%s" % (r["guest_insn"], len(r["output"]), r["output"])
+    else:
+        text = "REPLAY DIFFERS\n" + "\n".join(r["differences"]) + "\n--- replayed output ---\n" + r["output"]
+    return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"]}
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "
