@@ -11,7 +11,7 @@ output is compared with the same script run by the host's bash. Run with `coalte
 | (c) git init/add/commit/log/diff/branch/merge, local clone | green | extended attributes (tmpfs): get/set/list/remove, syscalls 188-199 | `distro/git` |
 | (d) gcc multi-file project, make -j2 | green | page-table publication race fixed (CAS in `next_table`) | `distro/gcc` |
 | (e) python3 (glibc): unittest, sqlite3, subprocess, threading, multiprocessing (fork Pool, Queue, Value, Pipe, Array; spawn), sockets, ctypes | green | the read hook for shared file mappings was quadratic in the mappings, so once a multiprocessing semaphore existed every exec and read crawled (looked like a hang); image mtimes are the build epoch, so the staged `.pyc` files are stamped to match | `distro/python` |
-| (f) node: fs, child_process, http on loopback, worker_threads | not started | | |
+| (f) node 22 (official glibc build, 109 MB stripped): fs (streams, symlinks, truncate, cp), child_process (exec, spawn, fork with IPC), http on loopback (GET, 100 KB POST, parallel requests), worker_threads (workerData, SharedArrayBuffer and Atomics), zlib, crypto, timers | green | nothing: it ran unchanged on the page cache work (V8 maps its heap and code, the 109 MB binary is mapped, not copied); needs a 320 MB image and 512 MB of guest memory | `distro/node` |
 | (g) cargo build --offline | not started | | |
 
 Differences that are the host file system's and not the kernel's are kept out of the scripts: directory sizes (4096 on ext4,
