@@ -163,6 +163,9 @@ def main(argv=None):
             ctx.lease().release()
             try:
                 r.bundle = repro.make_bundle(t, ctx, r, os.path.join(out_dir, "repro"), started, record=ctx.repro and not args.no_record)
+                kept = repro.keep_bundle(r.bundle, t, r)
+                if kept:
+                    r.detail += "  (kept: %s)" % kept
             except Exception as e:                      # a broken bundle must not hide the failure itself
                 r.detail += "  (repro bundle failed: %s)" % e
         with lock:

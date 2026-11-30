@@ -196,8 +196,29 @@ class Registry(unittest.TestCase):
         xml.dom.minidom.parseString(report.to_junit([r]))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class KeepBundle(unittest.TestCase):
+    def test_bundle_is_copied_pruned_and_the_diff_kept(self):
+        from testkit import repro
+        root = tempfile.mkdtemp()
+        os.environ["COAL_BUNDLE_DIR"] = root
+        saved = repro.KEEP_BUNDLES
+        repro.KEEP_BUNDLES = 2
+        try:
+            test = types.SimpleNamespace(id="distro/coreutils")
+            res = types.SimpleNamespace(runs=[types.SimpleNamespace(seed=1)], diff="- a\n+ b", detail="differs")
+            for i in range(3):
+                b = tempfile.mkdtemp()
+                with open(os.path.join(b, "output_run1_seed1.log"), "w") as f:
+                    f.write("run %d" % i)
+                dest = repro.keep_bundle(b, test, res)
+                time.sleep(1.1)
+            self.assertTrue(os.path.exists(os.path.join(dest, "diff.txt")))
+            self.assertEqual(len(os.listdir(root)), 2)
+            os.environ["COAL_BUNDLE_DIR"] = "off"
+            self.assertEqual(repro.keep_bundle(b, test, res), "")
+        finally:
+            repro.KEEP_BUNDLES = saved
+            del os.environ["COAL_BUNDLE_DIR"]
 
 
 @unittest.skipUnless(os.environ.get("COAL_TESTKIT_QEMU_SELFTEST") and os.path.exists("build/testkit/kernel.bin"),
@@ -217,3 +238,7 @@ class RecordRunCannotWedgeTheSlot(unittest.TestCase):
                             rrfile=os.path.join(work, "rr.bin"), workdir=tempfile.mkdtemp(), wall_s=1500)
         self.assertEqual(rp.verdict, "PASS", rp.detail)
         self.assertEqual(rp.serial, rec.serial)
+
+
+if __name__ == "__main__":
+    unittest.main()

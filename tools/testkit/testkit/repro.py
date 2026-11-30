@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 
 from . import qemu
 from .model import PASS
@@ -119,3 +120,29 @@ def _guest_part(test, ctx, seed, d, manifest):
     except subprocess.TimeoutExpired:
         manifest["replay_identical"] = False
         manifest["replay_stderr"] = "replay.sh did not finish in 2400 s (slot queue plus its own 900 s limit)"
+
+
+KEEP_BUNDLES = 40
+
+
+def keep_bundle(bundle, test, result):
+    """Copies a failure bundle to a directory that outlives --out and /tmp: $COAL_BUNDLE_DIR (default ~/coal-bundles, "off"
+    disables), named <date>-<test>-<seed>, the newest KEEP_BUNDLES kept. A NONDETERMINISM bundle also gets the differing
+    output (diff.txt); every run's serial log is in it already (output_run*.log). Returns the new path or ""."""
+    root = os.environ.get("COAL_BUNDLE_DIR", os.path.expanduser("~/coal-bundles"))
+    if not bundle or root == "off":
+        return ""
+    seed = result.runs[-1].seed if result.runs else 0
+    dest = os.path.join(root, "%s-%s-seed%d" % (time.strftime("%Y%m%d-%H%M%S"), test.id.replace("/", "_"), seed))
+    try:
+        os.makedirs(root, exist_ok=True)
+        shutil.copytree(bundle, dest)
+        if result.diff:
+            with open(os.path.join(dest, "diff.txt"), "w") as f:
+                f.write("%s\n%s\n" % (result.detail, result.diff))
+        old = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        for d in old[:-KEEP_BUNDLES]:
+            shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+    except OSError:
+        return ""
+    return dest

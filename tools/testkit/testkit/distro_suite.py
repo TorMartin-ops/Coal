@@ -202,7 +202,7 @@ def _same_as_host(script):
 def tests():
     from .difftest_suites import Files
     out = []
-    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300), ("meas", "w_meas.sh", 120), ("node", "w_node.sh", 300), ("cargo", "w_cargo.sh", 900)):
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300), ("meas", "w_meas.sh", 120), ("node", "w_node.sh", 300), ("cargo", "w_cargo.sh", 900), ("loop", "w_loop.sh", 70)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb={"node": 512, "cargo": 1024}.get(name, 256), budget_s=int(os.environ.get("COAL_DISTRO_BUDGET_S", "600")),
                                                         files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
