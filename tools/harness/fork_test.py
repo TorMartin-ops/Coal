@@ -27,8 +27,21 @@ def check(name, cond, detail=""):
         print("FAIL %s %s" % (name, detail), flush=True)
 
 
+def diag(m):
+    try:
+        log = open(os.path.join(m.workdir, "com1.log"), errors="replace").read().splitlines()[-25:]
+    except OSError as e:
+        log = [repr(e)]
+    print("# diagnostics for %s: running=%s stderr=%s\n# %s" % (m.workdir, m.running(), list(getattr(m, "qemu_stderr", [])),
+                                                      "\n# ".join(log)), flush=True)
+
+
 def sh(m, command, timeout_ms=60000):
-    r = m.need_agent().request("exec", timeout=timeout_ms / 1000 + 15, cmd=command, timeout_ms=timeout_ms)
+    try:
+        r = m.need_agent().request("exec", timeout=timeout_ms / 1000 + 15, cmd=command, timeout_ms=timeout_ms)
+    except Exception:
+        diag(m)
+        raise
     return r.get("exit_code"), (r["stdout"]["text"] or "").strip()
 
 
@@ -60,8 +73,9 @@ def correctness(build):
         check("parent has /proc/vmgen", g0 == 0, "generation %d" % g0)
 
         sh(m, "echo disk-state > /var/state.txt && echo ram-state > /tmp/ram.txt && sync")
-        sh(m, "sh -c 'sleep 100000' >/dev/null 2>&1 &")
-        t_host = time.time()
+        code, pid = sh(m, "sleep 100000 >/dev/null 2>&1 & echo $!")
+        code, out = sh(m, "ps | grep -c '^ *%s '" % pid)
+        check("parent keeps its background process", out.strip() == "1", "%s: %s" % (pid, out))
         t = m.fork(4)
         kids = list(m.children.values())
         check("fork returns 4 children", len(kids) == 4, str(len(kids)))
@@ -72,9 +86,9 @@ def correctness(build):
         for i, k in enumerate(kids):
             code, out = sh(k, "cat /var/state.txt /tmp/ram.txt")
             check("child %d sees the parent's disk and RAM state" % (i + 1), out.split() == ["disk-state", "ram-state"], out)
-            code, out = sh(k, "ps | grep -c '[s]leep 100000'")
+            code, out = sh(k, "ps | grep -c '^ *%s '" % pid)
             check("child %d still has the parent's process" % (i + 1), out.strip().isdigit() and int(out) >= 1, out)
-            code, out = sh(k, "head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'")
+            code, out = sh(k, "head -n 1 /dev/urandom | xxd -p")
             randoms.add(out)
             gens.add(vmgen(k)[0])
             code, out = sh(k, "date +%s")

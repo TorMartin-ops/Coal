@@ -228,6 +228,12 @@ def child_command(machine, workdir, frozen_disk, ram_file, private):
 
 def start_child(machine, frozen, index, kind="fork"):
     """Starts one VM from `frozen` and returns a Child. The caller owns it from here."""
+    return load_child(frozen, spawn_child(machine, frozen, index, kind))
+
+
+def spawn_child(machine, frozen, index, kind="fork"):
+    """Starts the child's QEMU, paused and waiting for its state. Call it from the thread that lives as long as the
+    gateway: QEMU dies with the thread that started it (PR_SET_PDEATHSIG is per thread)."""
     from .machine import Machine, _die_with_parent, _drain
     import collections
     import threading
@@ -255,6 +261,14 @@ def start_child(machine, frozen, index, kind="fork"):
     child.stderr_thread = threading.Thread(target=_drain, args=(child.proc.stderr, child.qemu_stderr), daemon=True)
     child.stderr_thread.start()
     child.slot = None                                          # the family runs under the parent's slot
+    child.fork_t0 = t0
+    return child
+
+
+def load_child(frozen, child):
+    """Feeds the frozen state to a spawned child, resumes it and connects to its agentd."""
+    wd = child.workdir
+    t0 = child.fork_t0
     com2 = os.path.join(wd, "com2.sock")
     deadline = time.monotonic() + 30
     while not (os.path.exists(os.path.join(wd, "qmp.sock")) and os.path.exists(com2)) and time.monotonic() < deadline:
@@ -344,8 +358,8 @@ def fork(machine, n):
 
     def one(i):
         try:
-            t1 = time.monotonic()
-            c = start_child(machine, frozen, i + 1)
+            t1 = starts[i]
+            c = load_child(frozen, spawned[i])
             if not c.agent.wait_ready(60, c.running):
                 raise ToolError("child %d: agentd did not answer: %s" % (i + 1, c.qemu_fate()))
             notify_cloned(c, generation)
@@ -355,17 +369,26 @@ def fork(machine, n):
         except ToolError as e:
             errors.append(str(e))
         except BaseException as e:           # noqa: BLE001 - one child's failure must not leak the others
-            errors.append(repr(e))
+            import traceback
+            errors.append(repr(e) + " " + traceback.format_exc().strip().splitlines()[-3].strip())
 
+    spawned, starts = [], []
+    for i in range(n):
+        starts.append(time.monotonic())
+        try:
+            spawned.append(spawn_child(machine, frozen, i + 1))
+        except BaseException:
+            for c in spawned:
+                _kill(c)
+            raise
     threads = [threading.Thread(target=one, args=(i,)) for i in range(n)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
     if errors:
-        for c in kids:
-            if c is not None:
-                _kill(c)
+        for c in spawned:
+            _kill(c)
         try:
             resume(machine)
         except ToolError:
