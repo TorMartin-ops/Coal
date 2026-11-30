@@ -2,6 +2,8 @@
  * mappings are shared with fork children, mincore, mprotect on a mapping, rights checks. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -140,6 +142,93 @@ static void truncated(void) {
     close(fd);
 }
 
+static void two_views_one_page(void) {                      /* one frame behind every shared mapping of the file */
+    int fd = make_file(), fd2 = open(path, O_RDWR);
+    char *a = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *b = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+
+    CHECK(a != MAP_FAILED && b != MAP_FAILED && a != b);
+    CHECK(b[5] == 'A');
+    a[5] = 'S';
+    CHECK(b[5] == 'S');                                     /* at once, no msync, no system call */
+    b[6] = 'T';
+    CHECK(a[6] == 'T');
+    pid_t c = fork();
+    if (c == 0) {
+        a[8] = 'K';
+        _exit(b[8] == 'K' ? 0 : 1);
+    }
+    int st = 0;
+    CHECK(waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(a[8] == 'K' && b[8] == 'K');                      /* the child's write is the parent's */
+    munmap(a, PAGE);
+    munmap(b, PAGE);
+    CHECK(file_byte(5) == 'S' && file_byte(6) == 'T' && file_byte(8) == 'K');
+    close(fd);
+    close(fd2);
+}
+
+static void private_copy_on_write(void) {                   /* a private page is shared with the file until it is written */
+    int fd = make_file();
+    char *sh = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *pr = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    char b = 'Z';
+
+    CHECK(sh != MAP_FAILED && pr != MAP_FAILED);
+    CHECK(pr[10] == 'A');                                   /* read-only mapped from the cache */
+    sh[10] = 'N';
+    CHECK(pr[10] == 'N');                                   /* untouched private pages follow the file */
+    pr[10] = 'P';                                           /* the copy */
+    CHECK(sh[10] == 'N' && pr[10] == 'P');
+    sh[10] = 'O';
+    CHECK(pr[10] == 'P');
+    CHECK(pwrite(fd, &b, 1, 11) == 1 && pr[11] == 'A');                   /* the copy is a snapshot */
+    munmap(sh, PAGE);
+    munmap(pr, PAGE);
+    CHECK(file_byte(10) == 'O');
+    close(fd);
+}
+
+static sigjmp_buf g_jmp;
+static void on_bus(int sig) { (void)sig; siglongjmp(g_jmp, 1); }
+
+static void beyond_the_end(void) {                          /* a page wholly past the end of the file is SIGBUS */
+    int fd = make_file();
+    CHECK(ftruncate(fd, PAGE + 10) == 0);
+    char *p = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    struct sigaction sa = { .sa_handler = on_bus }, old;
+
+    CHECK(p != MAP_FAILED);
+    sigaction(SIGBUS, &sa, &old);
+    CHECK(p[PAGE + 9] == 'B');                              /* the last page of the file */
+    CHECK(p[PAGE + 20] == 0);                               /* the rest of that page reads as zero */
+    volatile int got = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) got = p[2 * PAGE];
+    else got = -1;
+    CHECK(got == -1);
+    got = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) p[2 * PAGE + 5] = 1;
+    else got = -1;
+    CHECK(got == -1);
+    sigaction(SIGBUS, &old, NULL);
+    munmap(p, 3 * PAGE);
+    close(fd);
+}
+
+static void dirty_pages_reach_the_file(void) {              /* sync() and the flusher write mapped pages back while mapped */
+    int fd = make_file();
+    char *p = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+
+    p[2 * PAGE + 1] = 'd';
+    sync();
+    CHECK(file_byte(2 * PAGE + 1) == 'd');
+    p[2 * PAGE + 2] = 'e';
+    CHECK(msync(p, PAGES * PAGE, MS_ASYNC) == 0);
+    munmap(p, PAGES * PAGE);
+    CHECK(file_byte(2 * PAGE + 2) == 'e');
+    close(fd);
+}
+
 static void residency(void) {
     int fd = make_file();
     char *p = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -163,6 +252,10 @@ int main(void) {
     RUN(coherent_with_io);
     RUN(exit_writes_back);
     RUN(truncated);
+    RUN(two_views_one_page);
+    RUN(private_copy_on_write);
+    RUN(beyond_the_end);
+    RUN(dirty_pages_reach_the_file);
     RUN(residency);
     unlink(path);
     REPORT("mmap_file");
