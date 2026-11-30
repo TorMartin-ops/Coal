@@ -60,6 +60,7 @@ static int getname(uintptr_t u, bool empty_ok, char **out) {
     rc = copy_path_from_user((const char *)u, k, PATH_MAX_SYS);
     if (rc == -ENOENT && empty_ok) { k[0] = '\0'; rc = 0; }
     if (rc) { kfree(k); return rc; }
+    if (!strcmp(k, "/dev/fd") || !strcmp(k, "/dev/fd/")) strcpy(k, "/proc/self/fd");        /* devfs has no symbolic links: /dev/fd is this one */
     *out = k;
     return 0;
 }
