@@ -62,15 +62,19 @@ static vma_struct_t *overlap(mm_struct_t *mm, uintptr_t start, uintptr_t end) {
 
 /* Frees a VMA that is no longer in the tree: a file mapping stops counting as a user of its page cache. */
 static void vma_free(vma_struct_t *v) {
-    if (v->inode)
+    if (v->inode) {
+        mc_rmap_del(v->inode, v);
         mc_map_put(v->inode);
+    }
     kfree(v);
 }
 
 /* A copy of a VMA (split) maps the same file once more. */
 static void vma_copied(vma_struct_t *v) {
-    if (v->inode)
+    if (v->inode) {
         mc_map_get(v->inode);
+        mc_rmap_add(v->inode, v);
+    }
 }
 
 static vma_struct_t *insert_locked_file(mm_struct_t *mm, uintptr_t start, uintptr_t end, uint32_t vm_flags,
@@ -90,6 +94,8 @@ static vma_struct_t *insert_locked_file(mm_struct_t *mm, uintptr_t start, uintpt
         v->name = fm->name;
     }
     vma_link(mm, v);
+    if (fm)
+        mc_rmap_add(fm->inode, v);
     return v;
 }
 
@@ -509,6 +515,29 @@ intptr_t mm_mmap_file(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_f
 
 intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags) {
     return mm_mmap_file(mm, hint, len, vm_flags, NULL);
+}
+
+void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+
+    for (struct rb_node *nd = rb_tree_first(&mm->vma_tree); nd; nd = rb_node_next(nd)) {
+        vma_struct_t *v = rb_entry(nd, vma_struct_t, rb_node);
+
+        if (v->inode != ino) continue;
+        for (uintptr_t a = v->vm_start; a < v->vm_end; a += PAGE_SIZE) {
+            uint64_t idx = (v->pgoff + (a - v->vm_start)) >> 12;
+            pte_t *pte;
+
+            if (idx < first || !(pte = paging_pte(mm->pgd_phys, a, false)) || !(*pte & PAGE_PRESENT)) continue;
+            if ((*pte & PAGING_ADDR_MASK) != mc_page_phys(ino, idx)) continue;      /* a private copy stays */
+            uintptr_t phys = *pte & PAGING_ADDR_MASK;
+
+            *pte = 0;
+            paging_invalidate_page((void *)a);
+            put_frame(phys);
+        }
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
 }
 
 int mm_shared_file_inodes(mm_struct_t *mm, uintptr_t start, uintptr_t end, struct inode **out, int max) {

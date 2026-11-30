@@ -50,6 +50,14 @@ void mc_before_io(struct file *f);
 void mc_after_write(struct file *f, uint64_t pos, int64_t n);
 /** The file is now `size` bytes long: pages beyond are dropped, the tail of the last one is zeroed. */
 void mc_truncate(struct inode *ino, uint64_t size);
+/** Closes the cache's files of ino if nothing maps it (an unlinked file must not stay open for the cache). The caller holds a reference of ino. */
+void mc_close_inode(struct inode *ino);
+struct vma_struct;
+/** The VMA (already counted by mc_attach or mc_map_get) is on / off the list of mappings of its file. Never sleeps. */
+void mc_rmap_add(struct inode *ino, struct vma_struct *v);
+void mc_rmap_del(struct inode *ino, struct vma_struct *v);
+/** The frame the cache holds for page idx, or 0; no reference taken (compare only). */
+uintptr_t mc_page_phys(struct inode *ino, uint64_t idx);
 /** The inode is being freed. */
 void mc_free(struct inode *ino);
 /** Free up to `want` clean pages that no page table maps; returns how many. */

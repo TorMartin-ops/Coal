@@ -45,6 +45,7 @@ typedef struct vma_struct {
     const char *name;           /* the mapped file's path or [vdso], interned (never freed); NULL for anonymous memory */
     uint64_t pgoff;             /* byte offset in the file of vm_start */
     struct inode *inode;        /* VM_FILEMAP: the mapped file; the VMA counts as a user of its page cache */
+    struct vma_struct *rm_next, *rm_prev;   /* the VMAs of that file (pcache->vmas), under the cache's lock */
 } vma_struct_t;
 
 typedef struct mm_struct {
@@ -109,6 +110,10 @@ struct vm_filemap { struct inode *inode; uint64_t pgoff; const char *name; };
  *  the VMA owns the mapping count of pc_attach; on failure the caller releases it. */
 intptr_t mm_map_file_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags, const struct vm_filemap *fm);
 intptr_t mm_mmap_file(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags, const struct vm_filemap *fm);
+
+/** Drops the pages of ino's mappings in mm from page `first` of the file on that are the cache's own frames (the file got
+ *  shorter): the next access faults and gets SIGBUS. Private copies stay. */
+void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first);
 
 /** The inodes of the writable shared file mappings in [start, end), at most `max` of them (msync, munmap). */
 int mm_shared_file_inodes(mm_struct_t *mm, uintptr_t start, uintptr_t end, struct inode **out, int max);

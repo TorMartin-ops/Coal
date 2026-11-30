@@ -857,7 +857,7 @@ static int check_sticky(const struct inode *dir, const struct inode *victim) {
 int vfs_unlink_at(const struct path *start, const char *name, bool rmdir) {
     struct nameidata nd;
     struct dentry *d;
-    struct inode *di, *vi;
+    struct inode *di, *vi, *held = NULL;
     int rc = vfs_walk(start, name, LOOKUP_PARENT, &nd);
 
     if (rc < 0) return rc;
@@ -884,6 +884,7 @@ int vfs_unlink_at(const struct path *start, const char *name, bool rmdir) {
     } else {
         if (S_ISDIR(vi->mode)) { rc = -EISDIR; goto put; }
         if (nd.trailing_slash) { rc = -ENOTDIR; goto put; }
+        if (vi->pc) held = iget(vi);
         rc = di->ops->unlink ? di->ops->unlink(di, d) : -EPERM;
     }
     if (rc == 0) d_delete(d);
@@ -892,6 +893,10 @@ put:
 unlock:
     mutex_unlock(&di->lock);
     path_put(&nd.path);
+    if (held) {
+        if (rc == 0) mc_close_inode(held);               /* the cache's open files would keep the unlinked inode alive */
+        iput(held);
+    }
     return rc;
 }
 
