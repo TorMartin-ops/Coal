@@ -25,6 +25,7 @@ class Test:
     count: re.Pattern = None           # regex whose first group is the number of cases/checks in the output
     check: object = None               # callable(text) -> None or a failure message (guest tests with a verdict of their own)
     volatile: tuple = ()               # regexes for numbers that legitimately vary with device timing (blanked before hashing)
+    repeat_cap: int = None             # most runs per seed under --repeat (a test that takes tens of minutes)
     seed_sensitive: bool = False       # output must differ between seeds (it prints random data)
 
     @property

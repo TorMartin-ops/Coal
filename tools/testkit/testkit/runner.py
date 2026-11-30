@@ -209,7 +209,8 @@ def _diff(test, a, b):
 
 def run_test(test, ctx):
     """Executes the test repeat times for each seed and applies the determinism rules to the runs."""
-    runs = [execute(test, ctx, seed) for seed in ctx.seeds for _ in range(ctx.repeat)]
+    repeat = min(ctx.repeat, test.repeat_cap) if test.repeat_cap else ctx.repeat
+    runs = [execute(test, ctx, seed) for seed in ctx.seeds for _ in range(repeat)]
     if test.seed_sensitive and len(ctx.seeds) == 1 and runs[0].verdict == PASS:
         runs.append(execute(test, ctx, ctx.seeds[0] + 1))      # the seed must be what makes the output differ
     seeds = sorted({r.seed for r in runs})

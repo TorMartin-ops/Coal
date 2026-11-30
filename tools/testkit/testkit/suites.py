@@ -168,8 +168,10 @@ def bench_tests():
 def debug_tests():
     k = "tools/sanitizers/kit.py"
     t = ("host-io", "debug")
-    return [host("debug", "guests_panic_mode", [k, "guests"], 250, tags=t, qemu=True, count=None),
-            host("debug", "sanitizer_selftest", [k, "selftest"], 150, tags=t, qemu=True, count=None)]
+    tests = [host("debug", "guests_panic_mode", [k, "guests"], 250, tags=t, qemu=True, count=None),
+             host("debug", "sanitizer_selftest", [k, "selftest"], 150, tags=t, qemu=True, count=None)]
+    tests[1].repeat_cap = 2         # 21 deliberate bugs, tens of minutes a run: `debug --repeat 30` is about guests_panic_mode
+    return tests
 
 
 def ext2_tests():
