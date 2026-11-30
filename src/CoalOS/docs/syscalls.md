@@ -85,11 +85,11 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 83 | mkdir | `sc_mkdir` |  |
 | 84 | rmdir | `sc_rmdir` |  |
 | 85 | creat | `sc_creat` |  |
-| 86 | link | `sc_link` | tmpfs; EPERM on FAT |
+| 86 | link | `sc_link` | tmpfs and ext2; EPERM on FAT |
 | 87 | unlink | `sc_unlink` |  |
-| 88 | symlink | `sc_symlink` | tmpfs; EPERM on FAT |
+| 88 | symlink | `sc_symlink` | tmpfs and ext2; EPERM on FAT |
 | 89 | readlink | `sc_readlink` | EINVAL for anything but a symbolic link |
-| 90 | chmod | `sc_chmod` | permission bits on tmpfs; FAT keeps 0644/0755 by the read-only attribute |
+| 90 | chmod | `sc_chmod` | permission bits on tmpfs and ext2; FAT keeps 0644/0755 by the read-only attribute |
 | 91 | fchmod | `sc_fchmod` |  |
 | 92 | chown | `sc_chown` | tmpfs only (EPERM on FAT) |
 | 93 | fchown | `sc_fchown` |  |
@@ -234,10 +234,10 @@ Behaviour worth knowing:
   empty directory with `st_nlink` 0.
 - `select` and `pselect6` accept descriptors below 32 (`EBADF` above) and report only read,
   write and error readiness like `poll`.
-- `statfs`/`fstatfs` report cluster counts for FAT, block counts for tmpfs and a type for devfs/procfs.
+- `statfs`/`fstatfs` report cluster counts for FAT, block counts for ext2 and tmpfs and a type for devfs/procfs.
   FAT cannot hold links, symbolic links, owners or arbitrary modes: `link` and `symlink` return `EPERM` there.
 - The file system is a dentry/inode VFS (`kernel/fs/vfs`). `/tmp`, `/run` and `/dev/shm` are tmpfs (limit
-  `size=`, default half of physical memory; `ENOSPC` beyond), `/` stays FAT. Path resolution is iterative with at most
+  `size=`, default half of physical memory; `ENOSPC` beyond), `/` is ext2 (FAT16 with `rootfstype=fat`). Path resolution is iterative with at most
   40 symbolic links (`ELOOP`), honours trailing slashes (`ENOTDIR`) and `O_NOFOLLOW`, `O_DIRECTORY`, `O_PATH`,
   `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH` and `AT_FDCWD`. Permission checks use the owner, group and mode of the inode, the
   sticky bit and `S_ISGID` directories; root bypasses them. `getdents64` returns `d_type`.
