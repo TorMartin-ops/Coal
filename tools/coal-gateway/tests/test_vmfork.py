@@ -17,12 +17,17 @@ class Sweep(unittest.TestCase):
     def tearDown(self):
         subprocess.run(["rm", "-rf", self.root])
 
+    @staticmethod
+    def write(path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
     def make(self, name, owner=None, age=0):
         d = os.path.join(self.root, name)
         os.mkdir(d)
-        open(os.path.join(d, "ram"), "w").write("x")
+        self.write(os.path.join(d, "ram"), "x")
         if owner is not None:
-            open(os.path.join(d, vmfork.OWNER), "w").write(owner)
+            self.write(os.path.join(d, vmfork.OWNER), owner)
         if age:
             t = time.time() - age
             os.utime(d, (t, t))
@@ -50,15 +55,15 @@ class Sweep(unittest.TestCase):
 
     def test_a_qemu_left_running_from_it_is_killed(self):
         d = self.make("coal-fork2-orphan", "999999999 1\n")
-        p = subprocess.Popen(["sleep", "300", d])                # the work directory is in its command line
-        open(os.path.join(d, "qemu.pid"), "w").write("%d\n" % p.pid)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", d])    # the work directory is in its command line
+        self.write(os.path.join(d, "qemu.pid"), "%d\n" % p.pid)
         self.assertEqual(vmfork.sweep_stale(self.root), 1)
         self.assertEqual(p.wait(timeout=5), -9)
 
     def test_a_pid_that_is_not_ours_is_not_killed(self):
         d = self.make("coal-fork3-stale", "999999999 1\n")
         p = subprocess.Popen(["sleep", "300"])                   # unrelated: no work directory in its command line
-        open(os.path.join(d, "qemu.pid"), "w").write("%d\n" % p.pid)
+        self.write(os.path.join(d, "qemu.pid"), "%d\n" % p.pid)
         vmfork.sweep_stale(self.root)
         self.assertIsNone(p.poll())
         p.kill()

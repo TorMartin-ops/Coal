@@ -122,14 +122,16 @@ def sweep_stale(root=None):
         if not name.startswith("coal-") or not os.path.isdir(d) or os.stat(d).st_uid != os.getuid():
             continue
         try:
-            pid, start = open(os.path.join(d, OWNER)).read().split()
+            with open(os.path.join(d, OWNER)) as f:
+                pid, start = f.read().split()
             if _starttime(int(pid)) == start:
                 continue                                         # its gateway is alive
         except (OSError, ValueError):
             if time.time() - os.stat(d).st_mtime < 600:
                 continue
         try:                                                     # a QEMU still running from it
-            qpid = int(open(os.path.join(d, "qemu.pid")).read().split()[0])
+            with open(os.path.join(d, "qemu.pid")) as f:
+                qpid = int(f.read().split()[0])
             with open("/proc/%d/cmdline" % qpid, "rb") as f:
                 if d.encode() in f.read():
                     os.kill(qpid, 9)
