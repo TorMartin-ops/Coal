@@ -146,7 +146,7 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     ram_root = RAM_ROOT_FOR_RECORD and mode != "run" and spec.profile != "microvm" and spec.fs == "ext2" and not persist
     if ram_root:                                            # no host block device at all
         cmdline = ["root=ram" if w.startswith("root=") else w for w in cmdline]
-        memory += (os.path.getsize(disk) + (1 << 20) - 1) >> 20
+        memory += ((os.path.getsize(disk) if os.path.exists(disk) else 0) + (1 << 20) - 1) >> 20
     if ram_root:
         drive = ["-initrd", disk]
     elif spec.log_writes and persist:
