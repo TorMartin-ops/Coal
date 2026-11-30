@@ -4,6 +4,7 @@ Every run gets its own directory (disk overlay, serial log, pidfile), its own pr
 the admission controller. QEMU is only ever stopped through its own pid; nothing here looks processes up by name.
 """
 import atexit
+import contextlib
 import hashlib
 import os
 import socket
@@ -134,7 +135,7 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     topology of the run it reproduces. Recordings use a snapshot overlay, so a replay starts from the same disk; with
     `persist` the image is the run's private copy and keeps what the guest wrote. record/replay needs sleep=on; QEMU
     hangs with sleep=off."""
-    cmdline = kernel_cmdline(spec, seed)
+    cmdline = kernel_cmdline(spec, seed) + []
     machine = ["-machine", "pc"]
     if spec.log_writes and persist:
         open(spec.log_writes, "wb").close()                 # blklogwrites opens the log, it does not create it
@@ -168,6 +169,43 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     if gdb:
         args += ["-s", "-S"]
     return args
+
+
+STALL_S = 120.0                    # QEMU that neither runs nor writes to the serial port this long is hung
+
+
+def _cpu_ticks(pid):
+    """utime + stime of the process in clock ticks, or None when it is gone."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+class Progress:
+    """Tells a hung QEMU from a slow one: it hangs when its CPU time and the serial log both stand still."""
+
+    def __init__(self, pid, limit_s):
+        self.pid, self.limit_s = pid, limit_s
+        self.last = (None, 0)
+        self.since = time.monotonic()
+
+    def stalled(self, serial_size):
+        cur = (_cpu_ticks(self.pid), serial_size)
+        now = time.monotonic()
+        if cur != self.last:
+            self.last, self.since = cur, now
+        return now - self.since > self.limit_s
+
+
+def _host_stacks(pid, out):
+    """Where a hung QEMU waits: the stacks of its threads, kept next to the serial log."""
+    if shutil.which("gdb"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError), open(out, "w") as f:
+            subprocess.run(["gdb", "-batch", "-p", str(pid), "-ex", "thread apply all bt 12"], stdout=f,
+                           stderr=subprocess.STDOUT, timeout=60)
 
 
 def _kill_group(pid, sig):
@@ -251,6 +289,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     with _live_lock:
         _live[proc.pid] = workdir
     verdict, detail, text, grace_end = None, "", "", None
+    progress = Progress(proc.pid, STALL_S * load.scale())
     try:
         while True:
             try:
@@ -266,6 +305,14 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
                 verdict, detail = "PANIC", "kernel panic"
                 break
             if not alive or (grace_end and time.monotonic() > grace_end):
+                break
+            if alive and progress.stalled(len(text)):
+                _host_stacks(proc.pid, os.path.join(workdir, "qemu.stacks"))
+                _inject_nmi(workdir, serial)            # the guest's own view: what every thread waits for
+                with open(serial, "rb") as f:
+                    text = f.read().decode("utf-8", "replace")
+                verdict, detail = "WATCHDOG", "QEMU made no progress for %.0f s (no CPU time, no serial output; mode %s)" % (
+                    progress.limit_s, mode)
                 break
             if time.monotonic() > deadline:
                 _inject_nmi(workdir, serial)            # the kernel dumps every thread's state into the serial log

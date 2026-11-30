@@ -94,6 +94,13 @@ same as `replay.sh`. Host-driven tests get the logs but no recording (QEMU is dr
 uses `sleep=on` because QEMU's record/replay hangs with `sleep=off`; the virtual time of the recording differs from the
 failing run only in how idle time is spent, which is what a replay of a recording needs.
 
+Limit: with QEMU 8.2 a guest that waits for a block-device interrupt (virtio-blk or ATA, every ext2 root) can hang a
+recording under `blkreplay`: the vCPU and the main loop both wait, no CPU time is used, and without `blkreplay` the replay
+of a longer run diverges. A watchdog ends such a recording when QEMU has used no CPU time and written no serial output for
+120 s (scaled by host load); the slot is released, the manifest says `record_failed: record failed: ...`, the replay is
+skipped, and `record/qemu.stacks` holds the host stacks of QEMU. The bundle still has the kernel, the disk image, the
+command line and the output of the failing run. The same watchdog applies to every guest run.
+
 ## Outputs
 
 `coaltest` prints a table (result, runs, cases or checks counted, guest milliseconds, guest Mi-instructions, host
