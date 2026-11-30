@@ -19,6 +19,13 @@ struct pvh_start_info {                     /* hvm_start_info, version 1 */
     uint32_t memmap_entries, reserved;
 };
 
+struct pvh_modlist_entry {
+    uint64_t paddr, size, cmdline_paddr, reserved;
+};
+
+static uintptr_t g_initrd_start;
+static size_t g_initrd_size;
+
 struct pvh_memmap_entry {
     uint64_t addr, size;
     uint32_t type, reserved;
@@ -92,6 +99,14 @@ static void read_pvh(uintptr_t info, struct boot_memmap *m, size_t *size) {
         if (e[i].type == PVH_MEMMAP_RAM)
             add_ram(m, e[i].addr, e[i].addr + e[i].size);
     carve(m, si->memmap_paddr, si->memmap_paddr + si->memmap_entries * sizeof(*e));
+    if (si->version >= 1 && si->nr_modules && si->modlist_paddr) {      /* qemu -initrd: the first module is a RAM disk */
+        const struct pvh_modlist_entry *mod = phys_to_virt(si->modlist_paddr);
+
+        g_initrd_start = (uintptr_t)mod->paddr;
+        g_initrd_size = (size_t)mod->size;
+        carve(m, si->modlist_paddr, si->modlist_paddr + si->nr_modules * sizeof(*mod));
+        carve(m, g_initrd_start, ALIGN_UP(g_initrd_start + g_initrd_size, PAGE_SIZE));
+    }
     *size = sizeof(*si);
 }
 
@@ -124,4 +139,10 @@ void boot_info_memmap(uint32_t magic, uintptr_t info_phys, struct boot_memmap *o
     carve(out, (uintptr_t)_kernel_start_phys, ALIGN_UP((uintptr_t)_kernel_end_phys, PAGE_SIZE));
     if (!out->count)
         KERNEL_PANIC_HALT("no usable memory");
+}
+
+bool boot_info_initrd(uintptr_t *start, size_t *size) {
+    *start = g_initrd_start;
+    *size = g_initrd_size;
+    return g_initrd_size != 0;
 }

@@ -27,4 +27,7 @@ void boot_info_memmap(uint32_t magic, uintptr_t info_phys, struct boot_memmap *o
 /** The kernel command line from the loader's structure (NUL terminated, inside the direct map), or NULL. */
 const char *boot_info_cmdline(uint32_t magic, uintptr_t info_phys);
 
+/** The first boot module (qemu -initrd, PVH only): its physical range, which is not in the memory map. False if none. */
+bool boot_info_initrd(uintptr_t *start, size_t *size);
+
 #endif

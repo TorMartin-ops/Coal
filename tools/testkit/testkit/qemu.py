@@ -128,6 +128,11 @@ def kernel_cmdline(spec, seed):
     return words
 
 
+# A recording keeps its root disk in guest RAM (qemu -initrd, the kernel's "ram" device): QEMU 8.2's blkreplay hangs a
+# recording at the first guest disk read, and a RAM disk has no host I/O to order. The failing run itself stays on virtio-blk.
+RAM_ROOT_FOR_RECORD = True
+
+
 def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, gdb=False, persist=False):
     """QEMU argument vector (without the binary). `mode` is run, record or replay.
 
@@ -135,16 +140,26 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     topology of the run it reproduces. Recordings use a snapshot overlay, so a replay starts from the same disk; with
     `persist` the image is the run's private copy and keeps what the guest wrote. record/replay needs sleep=on; QEMU
     hangs with sleep=off."""
-    cmdline = kernel_cmdline(spec, seed) + []
+    cmdline = kernel_cmdline(spec, seed)
     machine = ["-machine", "pc"]
-    if spec.log_writes and persist:
+    memory = spec.memory_mb
+    ram_root = RAM_ROOT_FOR_RECORD and mode != "run" and spec.profile != "microvm" and spec.fs == "ext2" and not persist
+    if ram_root:                                            # no host block device at all
+        cmdline = ["root=ram" if w.startswith("root=") else w for w in cmdline]
+        memory += (os.path.getsize(disk) + (1 << 20) - 1) >> 20
+    if ram_root:
+        drive = ["-initrd", disk]
+    elif spec.log_writes and persist:
         open(spec.log_writes, "wb").close()                 # blklogwrites opens the log, it does not create it
         drive = ["-drive", "driver=blklogwrites,if=none,id=img-direct,file.driver=file,file.filename=%s,"
                  "log.driver=file,log.filename=%s,log-sector-size=512" % (disk, spec.log_writes)]
     else:
         drive = ["-drive", "file=%s,if=none,%sid=img-direct,format=raw" % (disk, "" if persist else "snapshot=on,")]
-    drive += ["-drive", "driver=blkreplay,if=none,image=img-direct,id=img"]
-    if spec.profile == "ide":
+    if not ram_root:
+        drive += ["-drive", "driver=blkreplay,if=none,image=img-direct,id=img"]
+    if ram_root:
+        pass
+    elif spec.profile == "ide":
         drive += ["-device", "ide-hd,drive=img,bus=ide.0,unit=0"]
     elif spec.profile == "virtio":
         drive += ["-device", "virtio-blk-pci,drive=img,disable-legacy=on"]
@@ -154,7 +169,7 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     else:
         raise ValueError("unknown profile %r" % spec.profile)
     monitor = ["-monitor", "unix:%s,server,nowait" % os.path.join(workdir, "mon.sock")]
-    args = ["-display", "none"] + monitor + ["-m", str(spec.memory_mb), "-smp", "1", "-no-reboot"] + machine
+    args = ["-display", "none"] + monitor + ["-m", str(memory), "-smp", "1", "-no-reboot"] + machine
     args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", RTC,
              "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid")]
     args += drive
