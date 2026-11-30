@@ -326,6 +326,17 @@ int sys_dupfd(int oldfd, int min, bool cloexec) {
     return fd;
 }
 
+unsigned sys_fd_list(int *out, unsigned max) {
+    struct files_struct *ft = get_current_process()->files;
+    uintptr_t fl = spinlock_acquire_irqsave(&ft->lock);
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < ft->size && n < max; i++)
+        if (ft->fd[i]) out[n++] = (int)i;
+    spinlock_release_irqrestore(&ft->lock, fl);
+    return n;
+}
+
 int sys_dup(int oldfd) {
     pcb_t *p = get_current_process();
     sys_file_t *sf = sys_file_get(oldfd);

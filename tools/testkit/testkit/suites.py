@@ -7,7 +7,7 @@ import glob
 import os
 import re
 
-from . import difftest_suites, dynamic_suites, python_suite, threads_suites
+from . import difftest_suites, distro_suite, dynamic_suites, python_suite, threads_suites
 from .model import Suite, Test
 from .qemu import GuestSpec
 
@@ -196,6 +196,9 @@ def all_suites():
          Suite("python", "CPython 3.12 (pinned python-build-standalone, musl) in a guest: threads, subprocess, json, os, sockets, unittest, pytest",
                ("python", "deterministic"), ("tools/testkit/guest", "tools/testkit/testkit/python_suite.py", SRC + "/kernel", SRC + "/include"),
                python_suite.tests()),
+         Suite("distro", "real Ubuntu binaries (bash, coreutils, ...) with their shared libraries in a guest; each workload's output must equal the host's",
+               ("distro", "deterministic"), ("tools/testkit/guest/distro", "tools/testkit/testkit/distro_suite.py", SRC + "/kernel", SRC + "/include"),
+               distro_suite.tests()),
          Suite("debug", "debug kernel (UBSan, heap hardening, lock checker; panic mode): every guest program and the sanitizer selftest",
                ("debug", "host-io"), (SRC + "/kernel", SRC + "/include", SRC + "/CMakeLists.txt", "tools/sanitizers"),
                debug_tests()),

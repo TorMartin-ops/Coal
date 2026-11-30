@@ -31,7 +31,7 @@ COREUTILS = ["ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "ch
              "head", "tail", "wc", "sort", "uniq", "cut", "tr", "tee", "env", "basename", "dirname", "readlink", "realpath", "seq",
              "sleep", "expr", "date", "id", "uname", "stat", "du", "df", "od", "md5sum", "sha256sum", "cksum", "split", "paste", "join",
              "comm", "fold", "nl", "rev", "tac", "yes", "xargs", "find", "grep", "egrep", "fgrep", "sed", "awk", "tar", "gzip", "gunzip",
-             "zcat", "diff", "cmp", "which", "pwd", "kill", "ps", "mktemp", "install", "dd", "sync", "wc", "nproc", "whoami", "hostname"]
+             "zcat", "diff", "cmp", "which", "pwd", "kill", "ps", "mktemp", "install", "dd", "sync", "wc", "nproc", "whoami", "hostname", "mkfifo", "bc", "ls", "tr"]
 PROGRAMS = {"bash": BASH, "coreutils": COREUTILS}
 
 
@@ -63,9 +63,9 @@ def _tree(names):
             wanted[n] = os.path.realpath(p)
     files = {}                                  # guest path -> host path (symlinks resolved)
     for n, real in wanted.items():
-        files["/bin/" + n] = real
+        files["/usr/bin/" + n] = real
         for lib in _closure(real):
-            files[lib if lib.startswith(("/lib/", "/lib64/")) else "/lib/x86_64-linux-gnu/" + os.path.basename(lib)] = os.path.realpath(lib)
+            files[lib if lib.startswith("/lib64/") else "/usr/lib/x86_64-linux-gnu/" + os.path.basename(lib)] = os.path.realpath(lib)
     manifest = {g: _sha256(h) for g, h in sorted(files.items())}
     key = hashlib.sha256(json.dumps([RECIPE, manifest], sort_keys=True).encode()).hexdigest()[:16]
     tree = os.path.join(CACHE, "tree-" + key)
@@ -74,7 +74,8 @@ def _tree(names):
         for g, h in files.items():
             dest = tree + g
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            subprocess.run(["strip", "-o", dest, h], stderr=subprocess.DEVNULL) if g.startswith("/bin/") else shutil.copyfile(h, dest)
+            if g.startswith("/usr/bin/"):
+                subprocess.run(["strip", "-o", dest, h], stderr=subprocess.DEVNULL)
             if not os.path.exists(dest):
                 shutil.copyfile(h, dest)
             os.chmod(dest, 0o755)
@@ -119,6 +120,11 @@ def _script(name):
         return f.read()
 
 
+def _block(text):
+    """What lies between the @@BEGIN and @@END lines, or None."""
+    return text[text.find("@@BEGIN\n") + 8:text.rfind("@@END")] if "@@BEGIN\n" in text and "@@END" in text else None
+
+
 def _host_output(script):
     """The script run by the host's bash in a fresh directory, with the same environment the guest gives it."""
     with tempfile.TemporaryDirectory() as w:
@@ -128,12 +134,12 @@ def _host_output(script):
         os.mkdir(os.path.join(w, "w"))
         p = subprocess.run(["/bin/bash", src, os.path.join(w, "w")], cwd=w, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "HOME": w},
                            capture_output=True, text=True, timeout=300)
-        return p.stdout
+        return _block(p.stdout)
 
 
 def _same_as_host(script):
     def check(text):
-        got = text[text.find("@@BEGIN\n") + 8:text.rfind("@@END")] if "@@BEGIN\n" in text and "@@END" in text else None
+        got = _block(text)
         if got is None:
             return "the guest script printed no @@BEGIN/@@END block"
         want = _host_output(script)
@@ -152,7 +158,7 @@ def tests():
     out = []
     for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
-        out.append(Test("distro", name, guest=GuestSpec(argv=["/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
+        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
                                                         files=files, image=image),
                         deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "mtools", "mkfs.fat", "strip", "bash"),
                         expect=r"@@END", check=_same_as_host(script), count=re.compile(r"@@END (\d+)")))

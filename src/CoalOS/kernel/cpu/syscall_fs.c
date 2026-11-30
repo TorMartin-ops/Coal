@@ -101,6 +101,12 @@ static long do_openat(int dirfd, uintptr_t upath, uint32_t flags, uint32_t mode)
     if (rc) return rc;
     if ((flags & O_TMPFILE) == O_TMPFILE) rc = -EOPNOTSUPP;
     else if ((flags & O_CREAT) && (flags & O_DIRECTORY)) rc = -EINVAL;
+    int nfd;
+
+    if (!rc && procfs_fd_name(name, &nfd)) {         /* /dev/fd/N, /proc/self/fd/N: the file behind that descriptor, opened anew */
+        kfree(name);
+        return procfs_fd_reopen(nfd, flags, mode);
+    }
     if (!rc) rc = base_get(dirfd, name, &b);
     if (!rc) {
         rc = vfs_open_at(b.start, name, (int)(flags & ~(uint32_t)O_CLOEXEC), mode & 07777, &f);
@@ -958,6 +964,16 @@ long sc_faccessat2(int dirfd, uintptr_t path, uint32_t mode, uint32_t flags) {
         if (dirfd == AT_FDCWD) return 0;
         WITH_FD(dirfd, vfs_fstat(f, &st));
     }
+    int nfd;
+
+    if ((flags & AT_SYMLINK_NOFOLLOW) == 0 && procfs_fd_name(name, &nfd)) {
+        sys_file_t *sf = sys_file_get(nfd);
+
+        kfree(name);
+        if (!sf) return -ENOENT;
+        sys_file_put(sf);
+        return 0;
+    }
     rc = base_get(dirfd, name, &b);
     if (!rc) {
         rc = vfs_access_at(b.start, name, (int)mode, follow(flags), (flags & AT_EACCESS) != 0);
@@ -989,6 +1005,30 @@ static long stat_common(int dirfd, uintptr_t path, uint32_t flags, struct kstat 
         if (!sf) return -EBADF;
         rc = (sf->vfs_file->flags & O_PATH) && sf->vfs_file->path.dentry ? vfs_getattr(&sf->vfs_file->path, st)
                                                                           : vfs_fstat(sf->vfs_file, st);
+        sys_file_put(sf);
+        return rc;
+    }
+    int nfd;
+
+    if ((flags & AT_SYMLINK_NOFOLLOW) && procfs_fd_name(name, &nfd) && !strncmp(name, "/proc/", 6)) {     /* the magic link itself */
+        char tgt[64];
+        long len = procfs_readlink(name, tgt, sizeof tgt);
+
+        kfree(name);
+        if (len < 0) return len;
+        memset(st, 0, sizeof *st);
+        st->st_mode = S_IFLNK | 0777;
+        st->st_nlink = 1;
+        st->st_size = len;
+        st->st_ino = 3000 + (uint64_t)nfd;
+        return 0;
+    }
+    if ((flags & AT_SYMLINK_NOFOLLOW) == 0 && procfs_fd_name(name, &nfd)) {      /* /dev/fd/N: the descriptor's own file */
+        sys_file_t *sf = sys_file_get(nfd);
+
+        kfree(name);
+        if (!sf) return -ENOENT;
+        rc = vfs_fstat(sf->vfs_file, st);
         sys_file_put(sf);
         return rc;
     }

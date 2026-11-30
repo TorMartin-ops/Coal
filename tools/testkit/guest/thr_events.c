@@ -294,6 +294,51 @@ static void test_epoll_edge_per_object(void) {
     close(a[0]); close(a[1]); close(b[0]); close(b[1]);
 }
 
+/* /dev/fd, /dev/stdin and /proc/self/fd: reopen a descriptor by name, list the table, read the links. */
+#include <dirent.h>
+static void test_proc_fd(void) {
+    int pp[2], fd, listed = 0, found = 0;
+    char path[64], link[256], buf[16];
+
+    CHECK(pipe(pp) == 0);
+    snprintf(path, sizeof path, "/dev/fd/%d", pp[0]);
+    fd = open(path, O_RDONLY);
+    CHECK(fd >= 0 && fd != pp[0]);
+    CHECK(write(pp[1], "hi", 2) == 2);
+    CHECK(read(fd, buf, 16) == 2 && !memcmp(buf, "hi", 2));
+    snprintf(path, sizeof path, "/proc/self/fd/%d", pp[1]);
+    int w = open(path, O_WRONLY);
+    CHECK(w >= 0 && write(w, "yo", 2) == 2 && read(pp[0], buf, 16) == 2 && !memcmp(buf, "yo", 2));
+    ssize_t n = readlink(path, link, sizeof link - 1);
+    CHECK(n > 6 && !strncmp(link, "pipe:[", 6));
+
+    char name[64];
+    snprintf(name, sizeof name, "/tmp/procfd.%d", (int)getpid());
+    int f1 = open(name, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    CHECK(f1 >= 0 && write(f1, "abcdef", 6) == 6);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", f1);
+    n = readlink(path, link, sizeof link - 1);
+    CHECK(n == (ssize_t)strlen(name) && !strncmp(link, name, (size_t)n));
+    int f2 = open(path, O_RDONLY);                          /* a file: a new description with its own offset */
+    CHECK(f2 >= 0 && read(f2, buf, 3) == 3 && !memcmp(buf, "abc", 3));
+    CHECK(lseek(f1, 0, SEEK_CUR) == 6);
+    unlink(name);
+
+    DIR *d = opendir("/proc/self/fd");
+    CHECK(d != NULL);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        int v = atoi(e->d_name);
+        if (e->d_name[0] == '.') continue;
+        listed++;
+        if (v == f1 || v == f2 || v == pp[0]) found++;
+    }
+    if (d) closedir(d);
+    CHECK(found == 3 && listed >= 6);
+    int o = open("/dev/stdout", O_WRONLY);
+    CHECK(o >= 0);
+    close(o); close(f1); close(f2); close(fd); close(w); close(pp[0]); close(pp[1]);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -506,6 +551,7 @@ int main(void) {
     RUN(test_epoll_edge_unrelated_wakes);
     RUN(test_epoll_edge_all_kinds);
     RUN(test_epoll_edge_per_object);
+    RUN(test_proc_fd);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);

@@ -71,6 +71,8 @@ ssize_t sys_write(int fd, const void *buf, size_t count);
 int     sys_fstat(int fd, struct kstat *st);
 int     sys_ioctl(int fd, uint32_t cmd, void *arg);
 int     sys_dup(int oldfd);
+/** The open descriptors of the caller, in order (at most max); returns how many. */
+unsigned sys_fd_list(int *out, unsigned max);
 /** dup2/dup3: newfd must be below RLIMIT_NOFILE. */
 int     sys_dup2(int oldfd, int newfd, bool cloexec);
 /** F_DUPFD: lowest free descriptor >= min. */
