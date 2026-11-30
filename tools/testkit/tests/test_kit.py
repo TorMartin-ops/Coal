@@ -104,9 +104,12 @@ class QemuArgs(unittest.TestCase):
         rec = qemu.build_args(qemu.GuestSpec(argv=["/usr/bin/hello"]), "k.bin", "d.img", "/w", 7, "record", "r.bin")
         rep = qemu.build_args(qemu.GuestSpec(argv=["/usr/bin/hello"]), "k.bin", "d.img", "/w", 7, "replay", "r.bin")
         strip = lambda a: [x for x in a if "icount" not in x and not x.startswith("shift=")]    # noqa: E731
-        self.assertEqual(strip(run), strip(rec))
-        self.assertEqual(strip(rec), strip(rep))
+        self.assertEqual(strip(rec), strip(rep))                    # one topology for record and replay
         self.assertIn("shift=6,rr=record,rrfile=r.bin", rec)
+        self.assertIn("root=ram coal.seed=7 coal.budget=120 coal.test=/usr/bin/hello", rec)    # root disk in guest RAM
+        self.assertIn("-initrd", rec)
+        self.assertNotIn("-drive", rec)
+        self.assertIn("-drive", run)
 
     def test_profiles(self):
         self.assertIn("virtio-blk-pci,drive=img,disable-legacy=on", self.args(profile="virtio"))
