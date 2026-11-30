@@ -229,6 +229,40 @@ static void dirty_pages_reach_the_file(void) {              /* sync() and the fl
     close(fd);
 }
 
+static void truncate_zaps_mappings(void) {                  /* shrinking a file takes its pages out of every mapping */
+    int fd = make_file();
+    char *sh = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *pr = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    struct sigaction sa = { .sa_handler = on_bus }, old;
+    volatile int got;
+
+    CHECK(sh != MAP_FAILED && pr != MAP_FAILED);
+    for (int i = 0; i < PAGES; i++) CHECK(sh[i * PAGE] == 'A' + i && pr[i * PAGE] == 'A' + i);
+    pr[3 * PAGE + 1] = 'p';                                 /* a private copy of the last page */
+    sigaction(SIGBUS, &sa, &old);
+    int fd2 = open(path, O_RDWR | O_TRUNC);                 /* another opener empties it */
+    CHECK(fd2 >= 0);
+    got = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) got = sh[0]; else got = -1;
+    CHECK(got == -1);
+    got = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) got = pr[PAGE]; else got = -1;
+    CHECK(got == -1);
+    CHECK(pr[3 * PAGE + 1] == 'p');                         /* private copies are not the file's */
+    CHECK(ftruncate(fd, 2 * PAGE + 5) == 0);                /* growing again: zeros, not the old bytes */
+    CHECK(sh[PAGE + 100] == 0 && sh[2 * PAGE + 4] == 0);
+    sh[2 * PAGE + 4] = 'g';
+    CHECK(ftruncate(fd, PAGE) == 0);
+    got = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) got = sh[2 * PAGE + 4]; else got = -1;
+    CHECK(got == -1);
+    sigaction(SIGBUS, &old, NULL);
+    munmap(sh, PAGES * PAGE);
+    munmap(pr, PAGES * PAGE);
+    close(fd);
+    close(fd2);
+}
+
 static void residency(void) {
     int fd = make_file();
     char *p = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -244,8 +278,8 @@ static void residency(void) {
     close(fd);
 }
 
-int main(void) {
-    snprintf(path, sizeof path, "/tmp/mmap_file_%d", (int)getpid());
+int main(int argc, char **argv) {
+    snprintf(path, sizeof path, "%s/mmap_file_%d", argc > 1 ? argv[1] : "/tmp", (int)getpid());   /* the directory picks the file system */
     RUN(private_map);
     RUN(shared_map);
     RUN(shared_fork);
@@ -256,6 +290,7 @@ int main(void) {
     RUN(private_copy_on_write);
     RUN(beyond_the_end);
     RUN(dirty_pages_reach_the_file);
+    RUN(truncate_zaps_mappings);
     RUN(residency);
     unlink(path);
     REPORT("mmap_file");

@@ -32,4 +32,12 @@ def tests():
             out.append(Test("threads", "%s_%s" % (prog, libc), guest=GuestSpec(argv=[path], files=files, budget_s=300),
                             deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
                             expect=r"%s: \d+ checks, 0 failed" % prog, count=re.compile(r"(\d+) checks, \d+ failed")))
+    for fs in ("ext2", "fat"):          # the same file mappings on the root file systems (an ext2 volume must pass e2fsck afterwards)
+        for libc in LIBCS:
+            path = "/thr/mmap_file_%s" % libc
+            files = Files(lambda l=libc, g=path: {g: _build("mmap_file", l)})
+            out.append(Test("threads", "mmap_file_%s_%s" % (fs, libc),
+                            guest=GuestSpec(argv=[path, "/"], files=files, budget_s=300, profile="ide", memory_mb=128, fs=fs),
+                            deterministic=True, cost_s=8, tags=("guest", "threads", fs), needs=("qemu", "mtools", "e2fsprogs", LIBCS[libc][0]),
+                            expect=r"mmap_file: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     return out

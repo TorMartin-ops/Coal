@@ -236,7 +236,21 @@ long sc_ioctl(uint32_t fd, uint32_t cmd, uintptr_t arg) {
         }
         sys_file_put(sf);
     }
-    return sys_ioctl((int)fd, cmd, (void *)arg);
+    long rr = sys_ioctl((int)fd, cmd, (void *)arg);
+
+    if (rr == -ENOTTY && cmd == FIONBIO) {                  /* pipes and files: the same as fcntl(F_SETFL, O_NONBLOCK) (Rust's std uses it) */
+        int on = 0;
+
+        if (copy_from_user(&on, (const void *)arg, sizeof(on))) return -EFAULT;
+        if (!(sf = sys_file_get((int)fd))) return -EBADF;
+        sf->flags = on ? (sf->flags | O_NONBLOCK) : (sf->flags & ~O_NONBLOCK);
+        sf->vfs_file->flags = (uint32_t)sf->flags;
+        if (sf->vfs_file->vnode->fs_driver->set_nonblock)
+            sf->vfs_file->vnode->fs_driver->set_nonblock(sf->vfs_file->vnode, on != 0);
+        sys_file_put(sf);
+        return 0;
+    }
+    return rr;
 }
 
 //============================================================================

@@ -10,6 +10,8 @@
 #define LOG_MODULE "mapcache"
 
 #include <kernel/memory/mapcache.h>
+#include <kernel/memory/mm.h>
+#include <kernel/process/process.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/paging.h>
@@ -38,6 +40,8 @@ struct pcache {
     mutex_t klock;                      /* opens and closes rf and wf */
     mutex_t flush_lock;                 /* one flush at a time */
     file_t *rf, *wf;
+    struct vma_struct *vmas;            /* every VMA mapping the file, linked through rm_next */
+    uint32_t nvmas;
     uint32_t flush_gen;                 /* the last mc_flush_all pass that took it */
     struct pcache *next;                /* g_pcs */
 };
@@ -152,27 +156,39 @@ int mc_attach(struct inode *ino, const struct path *path, bool writable) {
 void mc_map_get(struct inode *ino) { __atomic_add_fetch(&ino->pc->nmaps, 1, __ATOMIC_ACQ_REL); }
 void mc_map_put(struct inode *ino) { __atomic_sub_fetch(&ino->pc->nmaps, 1, __ATOMIC_ACQ_REL); }
 
+/* Closes the files of an idle cache (nothing maps it, nothing is dirty). */
+static bool close_files(struct pcache *pc) {
+    file_t *rf = NULL, *wf = NULL;
+
+    mutex_lock(&pc->klock);                     /* a cache with open files cannot be freed: the files hold the inode */
+    if (!__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty) {
+        rf = pc->rf;
+        wf = pc->wf;
+        pc->rf = pc->wf = NULL;
+    }
+    mutex_unlock(&pc->klock);
+    if (!rf && !wf) return false;               /* someone mapped it again meanwhile: try next time */
+    if (rf) vfs_close(rf);                      /* the last reference of the inode may go here, and with it `pc` */
+    if (wf) vfs_close(wf);
+    return true;
+}
+
 void mc_close_idle(void) {
     for (;;) {
         struct pcache *pc;
-        file_t *rf = NULL, *wf = NULL;
 
         uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
         for (pc = g_pcs; pc; pc = pc->next)
             if ((pc->rf || pc->wf) && !__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty) break;
         spinlock_release_irqrestore(&g_pc_lock, fl);
-        if (!pc) return;
-        mutex_lock(&pc->klock);                 /* a cache with open files cannot be freed: the files hold the inode */
-        if (!__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty) {
-            rf = pc->rf;
-            wf = pc->wf;
-            pc->rf = pc->wf = NULL;
-        }
-        mutex_unlock(&pc->klock);
-        if (!rf && !wf) return;                 /* someone mapped it again meanwhile: try next time */
-        if (rf) vfs_close(rf);                  /* the last reference of the inode may go here, and with it `pc` */
-        if (wf) vfs_close(wf);
+        if (!pc || !close_files(pc)) return;
     }
+}
+
+void mc_close_inode(struct inode *ino) {
+    struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
+
+    if (pc && (pc->rf || pc->wf)) (void)close_files(pc);
 }
 
 /* ---- pages -------------------------------------------------------------------------------------------------------- */
@@ -185,10 +201,44 @@ static void fill_frame(file_t *f, uint64_t idx, uintptr_t phys, uint64_t size) {
     if (len) f->vnode->fs_driver->read(f->vnode, (off_t)off, phys_to_virt(phys), len);
 }
 
+/* Adds the page after a fill: reads page idx into a fresh frame and inserts it. *phys gets a reference for the caller when
+ * it is not NULL. 0, -ENOMEM, or -EEXIST when somebody else was first (then *phys is that page, with a reference). */
+static int fill_page(struct pcache *pc, file_t *rf, uint64_t idx, uint64_t size, uintptr_t *phys) {
+    struct cpage *fresh = kmalloc(sizeof(*fresh));
+    uintptr_t frame = frame_alloc_user_zeroed();
+    int rc = 0;
+
+    if (!fresh || !frame) {
+        kfree(fresh);
+        if (frame) put_frame(frame);
+        return -ENOMEM;
+    }
+    fill_frame(rf, idx, frame, size);
+    fresh->idx = idx;
+    fresh->phys = frame;
+    fresh->dirty = false;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    struct cpage *cp = cp_find(pc, idx);
+    if (cp) {                                                   /* somebody else was first */
+        if (phys) { get_frame(cp->phys); *phys = cp->phys; }
+        rc = -EEXIST;
+    } else {
+        cp_insert(pc, fresh);
+        if (phys) { get_frame(frame); *phys = frame; }
+        fresh = NULL;                                           /* the cache's reference is the allocation's */
+        frame = 0;
+    }
+    spinlock_release_irqrestore(&pc->lock, fl);
+    if (frame) put_frame(frame);
+    kfree(fresh);
+    return rc;
+}
+
+#define READAHEAD 8                                             /* pages read around a missing one (aligned window) */
+
 int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
     struct pcache *pc = ino->pc;
-    struct cpage *cp, *fresh;
-    uintptr_t frame;
+    struct cpage *cp;
     uint64_t size;
     int rc = 0;
 
@@ -207,33 +257,15 @@ int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
     if (!rf) { rc = -EIO; goto out; }
     size = file_size(rf);
     if ((idx << 12) >= size) { rc = -EFAULT; goto out; }
-    fresh = kmalloc(sizeof(*fresh));
-    frame = frame_alloc_user_zeroed();
-    if (!fresh || !frame) {
-        kfree(fresh);
-        if (frame) put_frame(frame);
-        rc = -ENOMEM;
-        goto out;
+    rc = fill_page(pc, rf, idx, size, phys);
+    if (rc == -EEXIST) rc = 0;
+    if (rc) goto out;
+    for (uint64_t j = idx + 1; j < (idx | (READAHEAD - 1)) + 1 && (j << 12) < size; j++) {    /* the rest of the window, if absent */
+        fl = spinlock_acquire_irqsave(&pc->lock);
+        bool have = cp_find(pc, j) != NULL;
+        spinlock_release_irqrestore(&pc->lock, fl);
+        if (!have && fill_page(pc, rf, j, size, NULL) == -ENOMEM) break;
     }
-    fill_frame(rf, idx, frame, size);
-    fresh->idx = idx;
-    fresh->phys = frame;
-    fresh->dirty = false;
-    fl = spinlock_acquire_irqsave(&pc->lock);
-    cp = cp_find(pc, idx);
-    if (cp) {                                                   /* somebody else was first */
-        get_frame(cp->phys);
-        *phys = cp->phys;
-    } else {
-        cp_insert(pc, fresh);
-        get_frame(frame);
-        *phys = frame;
-        fresh = NULL;                                           /* the cache's reference is the allocation's */
-        frame = 0;
-    }
-    spinlock_release_irqrestore(&pc->lock, fl);
-    if (frame) put_frame(frame);
-    kfree(fresh);
 out:
     __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
     return rc;
@@ -378,11 +410,87 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n) {
     }
 }
 
+void mc_rmap_add(struct inode *ino, struct vma_struct *v) {
+    struct pcache *pc = ino->pc;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+
+    v->rm_prev = NULL;
+    v->rm_next = pc->vmas;
+    if (pc->vmas) pc->vmas->rm_prev = v;
+    pc->vmas = v;
+    pc->nvmas++;
+    spinlock_release_irqrestore(&pc->lock, fl);
+}
+
+void mc_rmap_del(struct inode *ino, struct vma_struct *v) {
+    struct pcache *pc = ino->pc;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+
+    if (v->rm_prev) v->rm_prev->rm_next = v->rm_next; else pc->vmas = v->rm_next;
+    if (v->rm_next) v->rm_next->rm_prev = v->rm_prev;
+    v->rm_next = v->rm_prev = NULL;
+    pc->nvmas--;
+    spinlock_release_irqrestore(&pc->lock, fl);
+}
+
+int mc_peek_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
+    struct pcache *pc = ino->pc;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    struct cpage *cp = cp_find(pc, idx);
+
+    if (cp) {
+        get_frame(cp->phys);
+        *phys = cp->phys;
+    }
+    spinlock_release_irqrestore(&pc->lock, fl);
+    return cp ? 0 : -ENOENT;
+}
+
+uintptr_t mc_page_phys(struct inode *ino, uint64_t idx) {
+    struct pcache *pc = ino->pc;
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    struct cpage *cp = cp_find(pc, idx);
+    uintptr_t phys = cp ? cp->phys : 0;
+
+    spinlock_release_irqrestore(&pc->lock, fl);
+    return phys;
+}
+
+/* The file got shorter: the address spaces that map it lose the pages past the new end. The address spaces are found
+ * through the VMA list (one reference each, taken under the cache's lock), then cleaned one by one. */
+static void zap_mappers(struct pcache *pc, uint64_t first_gone) {
+    mm_struct_t **mms;
+    uint32_t n = 0, cap;
+
+    uintptr_t fl = spinlock_acquire_irqsave(&pc->lock);
+    cap = pc->nvmas;
+    spinlock_release_irqrestore(&pc->lock, fl);
+    if (!cap) return;
+    cap += 8;                                                   /* VMAs added meanwhile are born after the truncation began */
+    mms = kmalloc(cap * sizeof(*mms));
+    if (!mms) return;
+    fl = spinlock_acquire_irqsave(&pc->lock);
+    for (struct vma_struct *v = pc->vmas; v && n < cap; v = v->rm_next) {
+        bool seen = false;
+
+        for (uint32_t i = 0; i < n; i++) seen |= mms[i] == v->vm_mm;
+        if (!seen && mm_get_unless_zero(v->vm_mm)) mms[n++] = v->vm_mm;
+    }
+    spinlock_release_irqrestore(&pc->lock, fl);
+    for (uint32_t i = 0; i < n; i++) {
+        mm_zap_file(mms[i], pc->ino, first_gone);
+        mm_put(mms[i]);
+    }
+    kfree(mms);
+}
+
 void mc_truncate(struct inode *ino, uint64_t size) {
     struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
 
-    if (!pc || !pc->npages) return;
+    if (!pc || (!pc->npages && !pc->nvmas)) return;
     uint64_t first_gone = (size + PAGE_SIZE - 1) >> 12;
+
+    zap_mappers(pc, first_gone);
 
     for (;;) {
         uintptr_t old;

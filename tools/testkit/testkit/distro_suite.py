@@ -8,6 +8,7 @@ tools/testkit/guest/distro; the guest runs it with the guest's bash, the test ru
 identical. Scripts print nothing that varies (no dates, pids or absolute paths of the working directory).
 """
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -35,7 +36,9 @@ COREUTILS = ["ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "ch
 GIT = ["git"]
 PYTHON = ["python3.12"]
 GCC = ["gcc", "make", "size", "as", "ld", "touch"]
-PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON}
+NODE = ["node"]
+RUST_ROOT = os.path.realpath(os.path.expanduser("~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"))
+PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"]}
 EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
                  "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 
@@ -63,7 +66,7 @@ def _tree(names, extra=None, listed=()):
     """Stage the programs and their libraries; returns the directory and the manifest."""
     wanted = {}
     for n in names:
-        p = shutil.which(n, path="/usr/bin:/bin:/usr/sbin:/sbin")
+        p = shutil.which(n, path="/usr/bin:/bin:/usr/sbin:/sbin:/opt/node22/bin")
         if p:
             wanted[n] = os.path.realpath(p)
     files = {}                                  # guest path -> host path (symlinks resolved)
@@ -76,6 +79,8 @@ def _tree(names, extra=None, listed=()):
     for g in listed:                            # files named by path (headers, crt files, cc1): the host's own, and what they link against
         files[g] = os.path.realpath(g)
         for lib in _closure(files[g]):
+            if os.path.realpath(lib).startswith(RUST_ROOT):
+                continue                        # the toolchain's own libraries are listed at their host path
             files[lib if lib.startswith("/lib64/") else "/lib/x86_64-linux-gnu/" + os.path.basename(lib)] = os.path.realpath(lib)
     manifest = {g: _sha256(h) for g, h in sorted(files.items())}
     key = hashlib.sha256(json.dumps([RECIPE, manifest], sort_keys=True).encode()).hexdigest()[:16]
@@ -85,7 +90,7 @@ def _tree(names, extra=None, listed=()):
         for g, h in files.items():
             dest = tree + g
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            if g.startswith("/usr/bin/") and os.path.getsize(h) > 100000:
+            if g.startswith("/usr/bin/") and os.path.getsize(h) > 100000:     # (strip breaks libLLVM: it leaves a segment whose offset and address disagree modulo its alignment)
                 subprocess.run(["strip", "-o", dest, h], stderr=subprocess.DEVNULL)
             if not os.path.exists(dest):
                 shutil.copyfile(h, dest)
@@ -96,12 +101,22 @@ def _tree(names, extra=None, listed=()):
     return tree, key
 
 
+def _rust_files():
+    """The toolchain at its host path (the guest gets the same paths): cargo, rustc, the compiler and LLVM libraries, the std libraries of the host target."""
+    out = [os.path.join(RUST_ROOT, "bin", "cargo"), os.path.join(RUST_ROOT, "bin", "rustc")]
+    out += sorted(glob.glob(os.path.join(RUST_ROOT, "lib", "*.so*")))
+    for d, _, names in os.walk(os.path.join(RUST_ROOT, "lib", "rustlib", "x86_64-unknown-linux-gnu")):
+        out += [os.path.join(d, n) for n in sorted(names)]
+    return [p for p in out if os.path.isfile(p)]
+
+
 def _listed(group):
     path = os.path.join(GUEST, group + ".files")
+    out = _rust_files() if group == "rust" and os.path.isdir(RUST_ROOT) else []
     if not os.path.exists(path):
-        return []
+        return out
     with open(path) as f:
-        return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+        return out + [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
 
 def _stamp_pycs(root, epoch):
@@ -119,13 +134,17 @@ def _stamp_pycs(root, epoch):
                     f.write(struct.pack("<I", epoch & 0xFFFFFFFF))
 
 
-def image(base_disk, groups=("bash", "coreutils", "git", "gcc", "python")):
+NODE_GROUPS = ("bash", "coreutils", "node")
+RUST_GROUPS = ("bash", "coreutils", "gcc", "rust")
+
+
+def image(base_disk, groups=("bash", "coreutils", "git", "gcc", "python"), mb=IMAGE_MB):
     """The base disk's files plus the staged tree on a bigger ext2 image, cached per base disk, tree and size."""
     from . import ext2img
     names = sorted({n for g in groups for n in PROGRAMS[g]})
     tree, tkey = _tree(names, {g: h for grp in groups for g, h in EXTRA.get(grp, {}).items()}, [p for grp in groups for p in _listed(grp)])
-    key = hashlib.sha256(("pyc1 %s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
-    img = os.path.join(CACHE, "image-ext2-%dm.img" % IMAGE_MB)
+    key = hashlib.sha256(("pyc1 %s %s %d" % (_sha256(base_disk), tkey, mb)).encode()).hexdigest()[:16]
+    img = os.path.join(CACHE, "image-ext2-%dm%s.img" % (mb, "" if mb == IMAGE_MB else "-" + "-".join(groups)))
     os.makedirs(CACHE, exist_ok=True)
     with open(img + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -135,7 +154,7 @@ def image(base_disk, groups=("bash", "coreutils", "git", "gcc", "python")):
             extra = os.path.join(t, "extra")
             shutil.copytree(tree, extra, symlinks=True, ignore=shutil.ignore_patterns("done", "manifest.json"))
             _stamp_pycs(extra, ext2img.mkext2().EPOCH)
-            ext2img.rebuild(base_disk, img, extra, size_mib=IMAGE_MB)
+            ext2img.rebuild(base_disk, img, extra, size_mib=mb)
         with open(img + ".key", "w") as f:
             f.write(key)
     return img
@@ -183,10 +202,10 @@ def _same_as_host(script):
 def tests():
     from .difftest_suites import Files
     out = []
-    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300), ("loop", "w_loop.sh", 70)):
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300), ("meas", "w_meas.sh", 120), ("node", "w_node.sh", 300), ("cargo", "w_cargo.sh", 900), ("loop", "w_loop.sh", 70)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
-        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=int(os.environ.get("COAL_DISTRO_BUDGET_S", "600")),
-                                                        files=files, image=image),
-                        deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "e2fsprogs", "strip", "bash"),
-                        expect=r"@@END", check=_same_as_host(script), count=re.compile(r"@@END (\d+)")))
+        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb={"node": 512, "cargo": 1024}.get(name, 256), budget_s=int(os.environ.get("COAL_DISTRO_BUDGET_S", "600")),
+                                                        files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
+                        deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name in ("meas", "cargo") else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
+                        expect=r"@@END", check=(lambda text: "RESULT " + " | ".join(l for l in text.splitlines() if "MEAS" in l)) if name == "meas" else _same_as_host(script), count=re.compile(r"@@END (\d+)")))
     return out

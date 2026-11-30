@@ -433,3 +433,31 @@ costs two EEVDF context switches (ctx_2 went from 0.9 to 3.0 us in the same run)
 
 Downloads are limited by slirp's own sender (BSD stack, RTO of about 1.5 s whenever fewer than three duplicate ACKs
 follow a loss); the guest can only keep its window open.
+
+## Page cache for file mappings and exec (workloads branch)
+
+Before = 60ba1a5 (every `mmap` of a file copied the range, `exec` read the whole ELF and copied it), after = the per-inode
+map cache. Same host, icount (`shift=6`), one run each (the guest is deterministic; host seconds are not).
+
+| measurement | before | after |
+|-------------|-------:|------:|
+| fork_exec_wait (coalbench, ns) | 7154337 | 7281066 (+1.8%, no gain) |
+| python3 start-up (`-c pass`, mean of 5, guest ms) | 3026 | 2524 (-17%) |
+| memory used by 10 python processes (MemFree delta, kB) | 130400 | 31372 (-76%) |
+| distro/bash guest time (ms) | 17131 | 5625 |
+| distro/coreutils | 89245 | 26173 |
+| distro/git | 77032 | 47654 |
+| distro/gcc | 126743 | 103091 |
+| distro/python | 111078 | 89803 |
+| distro suite, 5 workloads, host seconds | 121.9 | 57.4 |
+
+`fork_exec_wait` runs a small program, so what exec saved by not copying it is paid back by faulting its pages one at a
+time; the large dynamic programs and libraries gain the most. Reproduce: `coaltest distro/meas` (prints both python
+numbers as its verdict text), `coaltest distro`, `coalbench`. `coal.execcopy=1` switches exec back to copying for an A/B
+comparison on the same kernel.
+
+Readahead (8 pages around a missing one) and fault-around (the cached pages of the 16-page window around a read fault are
+mapped in one go) were added afterwards: python3 start-up 2524 -> 2482 ms (-1.7%), ten python processes 31372 -> 31508 kB
+(unchanged), fork_exec_wait 7281066 -> 7309895 ns (unchanged: coalbench execs a 5 KB program, so there is nothing to
+read ahead). Distro guest times fall further: bash 5.6 -> 4.7 s, coreutils 26.2 -> 18.1, git 47.7 -> 22.5, gcc 103.1 -> 94.1, python 89.8 -> 69.3 (all with output equal to the host). The cost of exec is not in the faults of the program
+any more; python's start-up is dominated by what the interpreter does (imports).
