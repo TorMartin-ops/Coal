@@ -158,10 +158,9 @@ static int listed_mms(mm_struct_t **out) {
     int n = 0;
     uintptr_t flags = spinlock_acquire_irqsave(&g_shf_lock);
 
-    for (mm_struct_t *m = g_shf_head; m && n < MAX_LISTED; m = m->shf_next) {
-        mm_get(m);
-        out[n++] = m;
-    }
+    for (mm_struct_t *m = g_shf_head; m && n < MAX_LISTED; m = m->shf_next)
+        if (mm_get_unless_zero(m))              /* one whose last user is gone is on its way out */
+            out[n++] = m;
     spinlock_release_irqrestore(&g_shf_lock, flags);
     return n;
 }

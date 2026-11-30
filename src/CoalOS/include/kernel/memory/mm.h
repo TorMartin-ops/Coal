@@ -66,6 +66,7 @@ mm_struct_t *create_mm(void *pgd_phys);
 
 /** Another task shares mm. mm_put() drops one; the last one destroys the address space (never the one that is loaded). */
 void mm_get(mm_struct_t *mm);
+bool mm_get_unless_zero(mm_struct_t *mm);
 void mm_put(mm_struct_t *mm);
 
 /** Writes len bytes into mm's memory at addr from the kernel, faulting pages in and breaking copy-on-write. -EFAULT if unmapped. */
