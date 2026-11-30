@@ -433,3 +433,25 @@ costs two EEVDF context switches (ctx_2 went from 0.9 to 3.0 us in the same run)
 
 Downloads are limited by slirp's own sender (BSD stack, RTO of about 1.5 s whenever fewer than three duplicate ACKs
 follow a loss); the guest can only keep its window open.
+
+## Page cache for file mappings and exec (workloads branch)
+
+Before = 60ba1a5 (every `mmap` of a file copied the range, `exec` read the whole ELF and copied it), after = the per-inode
+map cache. Same host, icount (`shift=6`), one run each (the guest is deterministic; host seconds are not).
+
+| measurement | before | after |
+|-------------|-------:|------:|
+| fork_exec_wait (coalbench, ns) | 7154337 | 7281066 (+1.8%, no gain) |
+| python3 start-up (`-c pass`, mean of 5, guest ms) | 3026 | 2524 (-17%) |
+| memory used by 10 python processes (MemFree delta, kB) | 130400 | 31372 (-76%) |
+| distro/bash guest time (ms) | 17131 | 5625 |
+| distro/coreutils | 89245 | 26173 |
+| distro/git | 77032 | 47654 |
+| distro/gcc | 126743 | 103091 |
+| distro/python | 111078 | 89803 |
+| distro suite, 5 workloads, host seconds | 121.9 | 57.4 |
+
+`fork_exec_wait` runs a small program, so what exec saved by not copying it is paid back by faulting its pages one at a
+time; the large dynamic programs and libraries gain the most. Reproduce: `coaltest distro/meas` (prints both python
+numbers as its verdict text), `coaltest distro`, `coalbench`. `coal.execcopy=1` switches exec back to copying for an A/B
+comparison on the same kernel.
