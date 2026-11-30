@@ -39,8 +39,11 @@ void page_fault_handler(isr_frame_t *regs) {
         KLOG_WARN(LOG_MODULE, "PID %u: bus error at %#lx (rip %#lx)", (unsigned)p->pid, (unsigned long)addr, (unsigned long)regs->rip);
         signal_force(SIGBUS);
     } else if (r != VM_FAULT_OK) {
-        KLOG_WARN(LOG_MODULE, "PID %u: segmentation fault at %#lx (rip %#lx)", (unsigned)p->pid,
-                  (unsigned long)addr, (unsigned long)regs->rip);
+        char where[96];
+
+        mm_describe(p->mm, addr, where, sizeof where);
+        KLOG_WARN(LOG_MODULE, "PID %u: segmentation fault at %#lx (rip %#lx, err %#lx, %s)", (unsigned)p->pid,
+                  (unsigned long)addr, (unsigned long)regs->rip, (unsigned long)regs->err_code, where);
         signal_force(SIGSEGV);
     }
 }

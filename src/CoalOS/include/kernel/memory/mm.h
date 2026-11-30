@@ -111,6 +111,9 @@ struct vm_filemap { struct inode *inode; uint64_t pgoff; const char *name; };
 intptr_t mm_map_file_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags, const struct vm_filemap *fm);
 intptr_t mm_mmap_file(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags, const struct vm_filemap *fm);
 
+/** Describes the VMA at addr (bounds, flags, file offset) or says there is none, for the log. */
+void mm_describe(mm_struct_t *mm, uintptr_t addr, char *out, size_t cap);
+
 /** Drops the pages of ino's mappings in mm from page `first` of the file on that are the cache's own frames (the file got
  *  shorter): the next access faults and gets SIGBUS. Private copies stay. */
 void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first);

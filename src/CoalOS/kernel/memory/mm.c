@@ -517,6 +517,18 @@ intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_f
     return mm_mmap_file(mm, hint, len, vm_flags, NULL);
 }
 
+void mm_describe(mm_struct_t *mm, uintptr_t addr, char *out, size_t cap) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
+
+    if (!v)
+        pf(out, cap, "no vma");
+    else
+        pf(out, cap, "vma %#lx-%#lx flags %#x off %#lx", (unsigned long)v->vm_start, (unsigned long)v->vm_end,
+                 (unsigned)v->vm_flags, (unsigned long)v->pgoff);
+    spinlock_release_irqrestore(&mm->lock, flags);
+}
+
 void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first) {
     uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
 

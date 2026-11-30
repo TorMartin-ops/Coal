@@ -1,0 +1,9 @@
+# What rustc's link step (cc, then ld) opens besides the toolchain and the gcc group: -lm -ldl -lpthread -lrt -lutil -lgcc_s.
+/usr/lib/x86_64-linux-gnu/libm.so
+/usr/lib/x86_64-linux-gnu/libdl.a
+/usr/lib/x86_64-linux-gnu/libpthread.a
+/usr/lib/x86_64-linux-gnu/librt.a
+/usr/lib/x86_64-linux-gnu/libutil.a
+/usr/lib/x86_64-linux-gnu/libm.a
+/lib/x86_64-linux-gnu/libmvec.so.1
+/usr/lib/gcc/x86_64-linux-gnu/13/libgcc_eh.a
