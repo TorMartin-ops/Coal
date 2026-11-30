@@ -7,6 +7,7 @@
  */
 #include <kernel/process/vdso.h>
 #include <kernel/cpu/vdso_abi.h>
+#include <kernel/core/vmgen.h>
 #include <kernel/drivers/timer/clock.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/assert.h>
@@ -33,6 +34,12 @@ void vdso_init(void) {
     code = phys_to_virt(vdso_frame);
     memcpy(code, vdso_image, size);
     clock_publish(phys_to_virt(vvar_frame));
+}
+
+void vdso_republish(void) {
+    volatile struct vdso_data *page = phys_to_virt(vvar_frame);
+    clock_publish(page);
+    page->vm_generation = vmgen_generation();
 }
 
 int vdso_map(mm_struct_t *mm) {

@@ -3,6 +3,7 @@
  * @brief Read-only /proc. Each open renders a small text snapshot.
  */
 #include <kernel/fs/procfs.h>
+#include <kernel/core/vmgen.h>
 #include <kernel/fs/vfs/vfs.h>
 #include <kernel/fs/vfs/sys_file.h>
 #include <kernel/drivers/display/terminal.h>
@@ -26,7 +27,7 @@
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN };
 
 struct node {
     enum kind kind;
@@ -62,6 +63,8 @@ static size_t render(const struct node *n, char *out) {
     }
     case K_UPTIME:
         return (size_t)pf(out, SNAPSHOT_MAX, "%u.%u%u %u.00\n", ms / 1000, ms / 100 % 10, ms / 10 % 10, ms / 1000);
+    case K_VMGEN:
+        return vmgen_format(out, SNAPSHOT_MAX);
     case K_VERSION:
         return (size_t)pf(out, SNAPSHOT_MAX, "Coal OS version %s (x86_64)\n", COAL_VERSION);
     case K_MOUNTS: {                                /* Linux format: device mountpoint type options dump pass */
@@ -194,6 +197,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;
+        else if (nc == 1 && cl[0] == 5 && !strncmp(c[0], "vmgen", 5)) kind = K_VMGEN;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "mounts", 6)) kind = K_MOUNTS;
         else if (nc == 1 && cl[0] == 10 && !strncmp(c[0], "interrupts", 10)) kind = K_INTERRUPTS;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "cmdline", 7)) kind = K_KCMDLINE;
@@ -259,7 +263,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
-    static const char *const root_names[] = { "meminfo", "uptime", "version", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
+    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
     static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task", "fd" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;

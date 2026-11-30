@@ -61,3 +61,7 @@ void clock_publish(volatile struct vdso_data *page) {
     clk.seq += 2;
     page->seq = clk.seq;
 }
+
+void clock_set_realtime_ns(uint64_t ns) {
+    clk.real_base_ns = ns - since_boot_ns() + clk.mono_base_ns;
+}

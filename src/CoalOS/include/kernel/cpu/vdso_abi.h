@@ -22,7 +22,14 @@ struct vdso_data {
     uint64_t tsc_base;          /* TSC value that mono_base_ns and real_base_ns belong to */
     uint64_t mono_base_ns;      /* CLOCK_MONOTONIC at tsc_base */
     uint64_t real_base_ns;      /* CLOCK_REALTIME at tsc_base */
+    volatile uint32_t vm_generation;   /* how many times this VM was restored or forked (/proc/vmgen); a user-space random
+                                        * generator that keeps this value from when it was seeded reseeds when it changes */
 };
+
+/* The VM generation as a program sees it: one load from the read-only time page, no system call. */
+static inline uint32_t coal_vm_generation(void) {
+    return ((const volatile struct vdso_data *)VVAR_BASE)->vm_generation;
+}
 
 static inline uint64_t vdso_scale(uint64_t delta, uint32_t mult, uint32_t shift) {
     return (uint64_t)(((unsigned __int128)delta * mult) >> shift);

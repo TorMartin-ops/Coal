@@ -23,6 +23,9 @@ void clock_init(void);
 uint64_t clock_monotonic_ns(void);
 uint64_t clock_realtime_ns(void);
 
+/** Steps CLOCK_REALTIME to `ns` since the epoch (a restored or forked VM learns the host's time). Publish afterwards. */
+void clock_set_realtime_ns(uint64_t ns);
+
 /** Writes the current clock parameters into the vDSO time page, under its seqlock. */
 void clock_publish(volatile struct vdso_data *page);
 

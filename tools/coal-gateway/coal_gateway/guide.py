@@ -82,7 +82,9 @@ poweroff, halt and reboot inside Coal end or restart the session (use coal_reboo
 Everything done to the disk persists in the image until coal_restore / coal_reset.
 
 RECOVERY
-coal_snapshot NAME  saves the disk (runs sync first).  coal_restore NAME  puts it back and reboots.
+coal_snapshot NAME  saves the disk (runs sync first); on a VM booted with forkable=true it saves the whole VM, and coal_restore
+NAME resumes it in about a tenth of a second.  coal_fork N  makes N copies of a forkable VM to try things in parallel (workspace_id
+names each child); coal_branch_commit CHILD keeps one, coal_branch_abort drops them all.  coal_restore otherwise puts the disk back and reboots.
 coal_reset  rebuilds the pristine image from the sources and reboots.  coal_reboot keeps the disk.
 If agentd does not answer: coal_kernel_log and coal_screen show the state; coal_restore/coal_reset recovers
 even a broken /sbin/init. coal_boot with snapshot=true discards all disk writes when the VM stops.

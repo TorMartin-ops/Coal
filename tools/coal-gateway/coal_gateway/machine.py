@@ -16,6 +16,7 @@ import uuid
 from .agent import AgentClient, scaled
 from .errors import ToolError
 from .transport import parse_address
+from . import vmfork
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "tools", "testkit"))
@@ -68,6 +69,17 @@ class Machine:
             self.agent = AgentClient(parse_address(attach))
         self.build_dir = os.environ.get("COAL_BUILD_DIR", os.path.join(ROOT, "build", "coal-mcp"))
         self.lock = threading.Lock()
+        self.forkable = False
+        self.memory_mb = default_memory_mb()
+        self.keep_dirs = []                   # work directories of VMs that a running one still reads from
+        self.generation = 0                   # restores and forks this VM went through
+        self.ws_override = None               # a child's workspace id
+        self.disk_file = None                 # the disk layer the VM writes to (forkable VMs)
+        self.qemu_cmd = []
+        self.ram_private = False
+        self.branch = None                    # vmfork.Branch while children exist
+        self.children = {}                    # workspace_id -> child Machine of the branch
+        self.last_used = time.monotonic()     # last tool call that reached this VM (a branch with no use is aborted)
 
     # paths inside the work directory
     def _p(self, name):
@@ -102,7 +114,7 @@ class Machine:
         return (os.path.join(self.build_dir, "kernel.iso"),
                 os.path.join(self.build_dir, "disk.img"))
 
-    def _virtio_setup(self, disk, com2):
+    def _virtio_setup(self, disk, com2, disk_format="raw"):
         """QEMU arguments, kernel command line and agentd link address for the configured virtio devices.
 
         With virtio the kernel is booted directly (-kernel) so it can be given a command line. The link is the
@@ -110,7 +122,7 @@ class Machine:
         """
         v, args, cmdline = self.virtio, [], ["root=vda" if "blk" in self.virtio else "root=hda"]
         if "blk" in v:
-            args += ["-drive", "file=%s,if=none,id=root,format=raw" % disk,
+            args += ["-drive", "file=%s,if=none,id=root,format=%s" % (disk, disk_format),
                      "-device", "virtio-blk-pci,drive=root,disable-legacy=on"]
         else:
             args += ["-hda", disk]
@@ -130,7 +142,7 @@ class Machine:
             cmdline.append("agentd.link=/dev/hvc0")
         return args, cmdline, "unix:" + com2
 
-    def boot(self, rebuild=False, memory_mb=None, snapshot=False, timeout=60):
+    def boot(self, rebuild=False, memory_mb=None, snapshot=False, timeout=60, forkable=None):
         with self.lock:
             if self.attached:
                 return "attached to an existing Coal instance; nothing to boot"
@@ -153,24 +165,41 @@ class Machine:
                     raise ToolError("kernel build failed:\n" + summarize_build(text))
             self._cleanup_workdir()
             self._release_slot()
+            vmfork.sweep_stale()                                     # RAM files of gateways that died without cleaning up
             self.slot = slots.acquire("coal-mcp")                  # waits while other guests use the host
-            self.workdir = tempfile.mkdtemp(prefix="coal-mcp-")      # mode 0700: QEMU monitor and COM2 sockets
-            os.chmod(self.workdir, 0o700)
+            if forkable is None:
+                forkable = os.environ.get("COAL_FORKABLE", "") not in ("", "0")
+            if forkable and "blk" not in self.virtio:
+                raise ToolError("a forkable VM needs the virtio block device (--virtio blk)")
+            self.forkable = bool(forkable)
+            self.workdir = tempfile.mkdtemp(prefix="coal-mcp-", dir=vmfork.fork_root() if forkable else None)
+            os.chmod(self.workdir, 0o700)                            # mode 0700: QEMU monitor and COM2 sockets
+            vmfork.stamp_owner(self.workdir)
             com2, mon = self._p("com2.sock"), self._p("monitor.sock")
-            cmd = [qemu, "-display", "none", "-m", str(memory_mb or default_memory_mb()), "-no-shutdown",
+            self.memory_mb = memory_mb or default_memory_mb()
+            cmd = [qemu, "-display", "none", "-m", str(self.memory_mb), "-no-shutdown",
                    "-pidfile", self._p("qemu.pid"),
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
                    "-nic", os.environ.get("COAL_NIC", "user,model=e1000")]
             link = "unix:" + com2
+            disk_format = "raw"
+            if forkable:                                            # RAM in a file, disk as an overlay: see vmfork.py
+                disk = vmfork.make_overlay(disk, self._p("top0.qcow2"))
+                disk_format = "qcow2"
+                cmd += vmfork.parent_args(self.workdir, self.memory_mb)
             if self.virtio:
-                args, cmdline, link = self._virtio_setup(disk, com2)
+                args, cmdline, link = self._virtio_setup(disk, com2, disk_format)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
             else:
                 cmd += ["-cdrom", iso, "-hda", disk, "-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
             if snapshot:
                 cmd.append("-snapshot")
             cmd += os.environ.get("COAL_QEMU_ARGS", "").split()
+            self.qemu_cmd = list(cmd)
+            if forkable:
+                self.disk_file = disk
+                self.ram_private = False
             try:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -215,6 +244,9 @@ class Machine:
             self.slot = None
 
     def _cleanup_workdir(self):
+        for d in self.keep_dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        self.keep_dirs = []
         if self.workdir:
             shutil.rmtree(self.workdir, ignore_errors=True)
             self.workdir = None
@@ -223,6 +255,9 @@ class Machine:
         with self.lock:
             if self.attached:
                 return "attached instance left running"
+            for c in list(self.children.values()):
+                vmfork._kill(c)
+            self.branch, self.children = None, {}
             if self.agent:
                 self.agent.close()
             was = self.running()
@@ -343,7 +378,44 @@ class Machine:
             return "restored %s; %s" % (what, self.boot())
         return "restored %s; call coal_boot" % what
 
+    # -- whole-VM snapshots and fork (vmfork.py) ----------------------------------------------------------------
+    def vm_snap_dir(self, name):
+        return os.path.join(self.build_dir, "vmsnap", name)
+
+    def vm_snapshot(self, name):
+        """A whole-VM snapshot of a forkable running VM, else the disk-only one."""
+        if self.forkable and self.running() and not self.attached:
+            self._snap_path(name)                                   # validates the name
+            with self.lock:
+                secs = vmfork.save(self, name, self.vm_snap_dir(name))
+            return "VM snapshot '%s' saved in %.2fs (memory, devices and disk)" % (name, secs)
+        return self.snapshot(name)
+
+    def vm_restore(self, name):
+        self._snap_path(name)
+        d = self.vm_snap_dir(name)
+        if os.path.exists(os.path.join(d, "meta.json")):
+            with self.lock:
+                secs = vmfork.load(self, d)
+            return "restored VM snapshot '%s' in %.2fs; agentd is ready" % (name, secs)
+        return self.restore(name)
+
+    def fork(self, n, pause_parent=False):
+        with self.lock:
+            return vmfork.fork(self, n, pause_parent)
+
+    def branch_commit(self, workspace_id):
+        with self.lock:
+            vmfork.commit(self, workspace_id)
+        return "branch committed: %s is now the VM" % workspace_id
+
+    def branch_abort(self):
+        with self.lock:
+            vmfork.abort(self)
+        return "branch aborted: the children are gone and the parent runs again"
+
     def need_agent(self):
+        self.last_used = time.monotonic()
         if self.agent is None or (not self.attached and not self.running()):
             raise ToolError("Coal is not running; call coal_boot first")
         return self.agent
@@ -351,6 +423,8 @@ class Machine:
     @property
     def workspace_id(self):
         """Stable name of this workspace (disk image plus build directory); minted on first use."""
+        if self.ws_override:
+            return self.ws_override
         path = os.path.join(self.build_dir, "workspace_id")
         try:
             with open(path) as f:

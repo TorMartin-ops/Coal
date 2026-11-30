@@ -1112,6 +1112,13 @@ static void test_vdso(void) {
     CHECK(gettimeofday(&tv, NULL) == 0 && clock_gettime(CLOCK_REALTIME, &rt) == 0);
     CHECK(t > 1700000000 && tv.tv_sec >= t && tv.tv_sec - t <= 1 && rt.tv_sec >= tv.tv_sec && tv.tv_usec < 1000000);
     CHECK(clock_gettime(7777, &rt) == -1 && errno == EINVAL);          /* another clock goes to the kernel */
+    {   /* the VM generation on the time page is the one /proc/vmgen reports */
+        char vg[64] = "";
+        int fd = open("/proc/vmgen", O_RDONLY);
+        ssize_t n = fd >= 0 ? read(fd, vg, sizeof vg - 1) : -1;
+        if (fd >= 0) close(fd);
+        CHECK(n > 11 && !strncmp(vg, "generation ", 11) && (uint32_t)atoi(vg + 11) == coal_vm_generation());
+    }
 
     /* a program that single-steps through a system call (TF set) is trapped between the instructions,
      * and the call itself still works: SYSCALL and SYSRET must not trip over TF */

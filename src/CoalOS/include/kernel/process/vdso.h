@@ -12,6 +12,9 @@
 void vdso_init(void);
 
 /** Maps the time page and the vDSO read-only into mm. 0 or -ENOMEM (mm is then released by the caller). */
+/** Publishes the clock parameters into the time page again (after the realtime clock was stepped). */
+void vdso_republish(void);
+
 int vdso_map(mm_struct_t *mm);
 
 #endif
