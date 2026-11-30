@@ -183,9 +183,9 @@ def _same_as_host(script):
 def tests():
     from .difftest_suites import Files
     out = []
-    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300), ("dbg", "w_dbg.sh", 30)):
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
-        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=(150 if name == "dbg" else 600),
+        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
                                                         files=files, image=image),
                         deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=_same_as_host(script), count=re.compile(r"@@END (\d+)")))

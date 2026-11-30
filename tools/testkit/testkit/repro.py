@@ -52,7 +52,7 @@ fi
 """
 
 
-def make_bundle(test, ctx, result, bundle_root, started_at=0):
+def make_bundle(test, ctx, result, bundle_root, started_at=0, record=True):
     """Returns the bundle directory (str). `result` is the failing Result; guest tests get the record/replay run."""
     first = result.runs[-1]
     seed = first.seed
@@ -65,7 +65,9 @@ def make_bundle(test, ctx, result, bundle_root, started_at=0):
     for i, r in enumerate(result.runs):
         with open(os.path.join(d, "output_run%d_seed%d.log" % (i + 1, r.seed)), "w") as f:
             f.write(r.output)
-    if test.guest:
+    if test.guest and not record:
+        manifest["record_replay"] = "skipped (--no-record or --no-repro); the serial log of each run is output_run*.log"
+    elif test.guest:
         _guest_part(test, ctx, seed, d, manifest)
     else:
         logs = [p for p in glob.glob(os.path.join(ctx.build.dir, "runs", "*.jsonl"))

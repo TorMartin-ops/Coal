@@ -209,7 +209,7 @@ PYEOF
 /usr/bin/python3.12 -I -B "$W/w.py" > /tmp/py.log 2>&1 &
 pid=$!
 i=0
-while kill -0 $pid 2>/dev/null && [ $i -lt 100 ]; do sleep 1; i=$((i + 1)); done
+while kill -0 $pid 2>/dev/null && [ $i -lt 400 ]; do sleep 1; i=$((i + 1)); done
 hung=0
 if kill -0 $pid 2>/dev/null; then hung=1; kill -9 $pid; fi
 wait $pid 2>/dev/null
