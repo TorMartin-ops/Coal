@@ -134,7 +134,10 @@ void *vq_get_buf(virtqueue_t *vq, uint32_t *len) {
     if (s->in_len && written > s->in_len) return vq_fail(vq, "more bytes than the buffer holds");
     if (len) *len = s->in_len ? written : 0;
     vq->last_used++;
-    if (vq->event_idx) used_event(vq) = vq->last_used;      /* interrupt for the next completion */
+    if (vq->event_idx) {
+        used_event(vq) = vq->last_used;     /* interrupt for the next completion */
+        mb();                               /* the event index before the used index is read again: else a completion is missed */
+    }
 
     void *cookie = s->cookie;
     uint16_t last = (uint16_t)id;
