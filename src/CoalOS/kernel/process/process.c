@@ -3,6 +3,9 @@
  * exec and the user stack live in exec.c, signals in signal.c.
  */
 #include <kernel/process/process.h>
+#include <kernel/cpu/msr.h>
+#define LOG_MODULE "process"
+#include <kernel/core/log.h>
 #include <kernel/process/fpu.h>
 #include <kernel/process/exec.h>
 #include <kernel/process/signal.h>
@@ -403,6 +406,17 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
     child->robust_list = 0;
     if (fl & CLONE_CHILD_CLEARTID) child->clear_child_tid = a->child_tid;
     fpu_fork(child, parent);
+#ifdef COAL_DEBUG_KERNEL
+    {                                                   /* diagnostics for a lost kernel stack mapping */
+        uintptr_t a = (uintptr_t)user_regs_of(child);
+        pte_t *k = paging_pte((void *)g_kernel_page_directory_phys, a, false);
+        pte_t *c = paging_pte((void *)(uintptr_t)read_cr3(), a, false);
+
+        if (!k || !(*k & PAGE_PRESENT) || !c || !(*c & PAGE_PRESENT))
+            LOG_ERROR("kstack %lx lost: kernel pte %lx, current pte %lx, cr3 %lx kpd %lx", (unsigned long)a, k ? (unsigned long)*k : 0ul,
+                      c ? (unsigned long)*c : 0ul, (unsigned long)read_cr3(), (unsigned long)g_kernel_page_directory_phys);
+    }
+#endif
     *user_regs_of(child) = *regs;
     user_regs_of(child)->rax = 0;
     if (a->stack) user_regs_of(child)->rsp = a->stack;
