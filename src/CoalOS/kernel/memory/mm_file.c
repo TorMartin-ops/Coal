@@ -153,14 +153,22 @@ void mm_file_unregister(mm_struct_t *mm) {
 
 #define MAX_LISTED 16
 
+/* A reference unless the last user has already left (the address space is then being freed). */
+static bool mm_tryget(mm_struct_t *mm) {
+    int u = __atomic_load_n(&mm->users, __ATOMIC_ACQUIRE);
+
+    while (u > 0)
+        if (__atomic_compare_exchange_n(&mm->users, &u, u + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return true;
+    return false;
+}
+
 /* The address spaces with shared file mappings, each with a reference. */
 static int listed_mms(mm_struct_t **out) {
     int n = 0;
     uintptr_t flags = spinlock_acquire_irqsave(&g_shf_lock);
 
     for (mm_struct_t *m = g_shf_head; m && n < MAX_LISTED; m = m->shf_next) {
-        mm_get(m);
-        out[n++] = m;
+        if (mm_tryget(m)) out[n++] = m;                 /* one whose last user has left is being torn down: not ours to revive */
     }
     spinlock_release_irqrestore(&g_shf_lock, flags);
     return n;
