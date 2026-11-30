@@ -95,6 +95,7 @@ def unit_tests():
         host("unit", "gateway_frames", [gw + "test_frames.py"], 1, deterministic=True),
         host("unit", "gateway_http", [gw + "test_http.py"], 10),
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
+        host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "agentd_fuzz", [mcp + "test_agentd_fuzz.py"], 5, needs=("gcc",)),
         host("unit", "mcp_server", [mcp + "test_server.py"], 6, needs=("gcc",)),
         host("unit", "conformance_corpus", ["tools/harness/conformance/run.py", "--target", "host"], 5,
@@ -151,8 +152,8 @@ def net_loss_tests():
 
 
 def fork_tests():
-    return [host("fork", "vm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 240, tags=("host-io", "fork"),
-                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
+    return [host("fork", "vm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 20, tags=("fork",),
+                 qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 
@@ -225,7 +226,7 @@ def all_suites():
                ("host-io", "network", "smoke"), ("tools/coal-mcp", "tools/coal-gateway", SRC + "/userspace/agentd"),
                smoke_tests()),
          Suite("fork", "whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort (host-driven)",
-               ("host-io", "fork"), ("tools/coal-gateway", "tools/harness/fork_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
+               ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
                fork_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",
                ("conformance",), ("tools/harness", SRC + "/userspace/coalbox", SRC + "/userspace/sh", "tools/testkit/baselines"),

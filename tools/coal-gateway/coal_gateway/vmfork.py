@@ -91,6 +91,62 @@ def shim_path():
     return so
 
 
+OWNER = "owner"
+
+
+def _starttime(pid):
+    """Start time of a process in clock ticks since boot (field 22 of /proc/PID/stat); None when it does not exist."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def stamp_owner(workdir):
+    """Marks a work directory with the gateway process that made it, so a later gateway can tell it was abandoned."""
+    with open(os.path.join(workdir, OWNER), "w") as f:
+        f.write("%d %s\n" % (os.getpid(), _starttime(os.getpid())))
+
+
+def sweep_stale(root=None):
+    """Removes work directories (and QEMU processes) left behind by a gateway that crashed or was killed. A directory is
+    abandoned when its owner process no longer exists; one without an owner stamp is abandoned after ten minutes. Returns
+    the number removed."""
+    root = root or fork_root()
+    removed = 0
+    if not root:
+        return 0
+    for name in os.listdir(root):
+        d = os.path.join(root, name)
+        if not name.startswith("coal-") or not os.path.isdir(d) or os.stat(d).st_uid != os.getuid():
+            continue
+        try:
+            pid, start = open(os.path.join(d, OWNER)).read().split()
+            if _starttime(int(pid)) == start:
+                continue                                         # its gateway is alive
+        except (OSError, ValueError):
+            if time.time() - os.stat(d).st_mtime < 600:
+                continue
+        try:                                                     # a QEMU still running from it
+            qpid = int(open(os.path.join(d, "qemu.pid")).read().split()[0])
+            with open("/proc/%d/cmdline" % qpid, "rb") as f:
+                if d.encode() in f.read():
+                    os.kill(qpid, 9)
+        except (OSError, ValueError, IndexError):
+            pass
+        shutil.rmtree(d, ignore_errors=True)
+        removed += 1
+    return removed
+
+
+def idle_limit_s():
+    try:
+        return float(os.environ.get("COAL_FORK_IDLE_S", "1800"))
+    except ValueError:
+        return 1800.0
+
+
 def _img(args):
     p = subprocess.run(["qemu-img"] + args, capture_output=True, text=True)
     if p.returncode:
@@ -169,10 +225,13 @@ class Frozen:
     def __init__(self, state, ram, disk, ram_in_file, mem_mb, workdir):
         self.state, self.ram, self.disk, self.ram_in_file = state, ram, disk, ram_in_file
         self.mem_mb, self.workdir = mem_mb, workdir
+        self.ram_copy = False                     # the RAM file is a copy made for the children (the parent runs on)
 
 
-def freeze(machine, tag):
-    """Pauses the machine and writes its state next to its work directory. The machine stays paused."""
+def freeze(machine, tag, keep_running=False):
+    """Pauses the machine and writes its state next to its work directory. The machine stays paused, unless keep_running:
+    then its RAM file is copied (only the pages it has touched) so the children's memory no longer changes under them, and
+    the machine runs on at once."""
     if not getattr(machine, "forkable", False):
         raise ToolError("this VM was not booted forkable; coal_boot with forkable=true (or COAL_FORKABLE=1) first")
     if not machine.running():
@@ -192,6 +251,12 @@ def freeze(machine, tag):
         machine.disk_file = top
         q.cmd("migrate", uri="exec:cat > %s" % state)
         _wait_migration(q, "completed")
+        ram = os.path.join(wd, "ram")
+        if keep_running and in_file:
+            ram = os.path.join(wd, "ram-%s" % tag)
+            _copy_sparse(os.path.join(wd, "ram"), ram)
+        if keep_running:
+            q.cmd("cont")
     except ToolError:
         try:
             q.cmd("cont")
@@ -200,7 +265,9 @@ def freeze(machine, tag):
         raise
     finally:
         q.close()
-    return Frozen(state, os.path.join(wd, "ram") if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
+    f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
+    f.ram_copy = bool(keep_running and in_file)
+    return f
 
 
 def resume(machine):
@@ -240,6 +307,7 @@ def spawn_child(machine, frozen, index, kind="fork"):
     t0 = time.monotonic()
     wd = tempfile.mkdtemp(prefix="coal-%s%d-" % (kind, index), dir=fork_root())
     os.chmod(wd, 0o700)
+    stamp_owner(wd)
     disk = os.path.join(wd, "disk.qcow2")
     make_overlay(frozen.disk, disk, base_format="qcow2" if frozen.disk.endswith(".qcow2") else "raw")
     # the memory: the frozen RAM file mapped privately; or, when the parent's RAM is not in a file, an empty file that
@@ -330,9 +398,34 @@ class Branch:
 
     def __init__(self, frozen, children, timing):
         self.frozen, self.children, self.timing = frozen, children, timing
+        self.parent_paused = True
+
+
+def _watch_idle(machine, branch, limit):
+    """Aborts a branch nobody has used for `limit` seconds: the parent is paused until then, which must not outlive an
+    agent that went away."""
+    import threading
+
+    def run():
+        while machine.branch is branch:
+            time.sleep(min(5.0, max(0.2, limit / 4)))
+            last = max([machine.last_used] + [c.last_used for c in list(branch.children)])
+            if time.monotonic() - last > limit and machine.branch is branch:
+                try:
+                    machine.branch_abort()
+                except ToolError:
+                    pass
+                return
+    threading.Thread(target=run, daemon=True, name="fork-idle").start()
 
 
 def _kill(m):
+    for g in list(getattr(m, "children", {}).values()):          # a branch opened inside this child goes with it
+        _kill(g)
+    m.children, m.branch = {}, None
+    for d in getattr(m, "keep_dirs", []):
+        shutil.rmtree(d, ignore_errors=True)
+    m.keep_dirs = []
     if m.agent:
         m.agent.close()
     if m.proc is not None and m.proc.poll() is None:
@@ -343,14 +436,15 @@ def _kill(m):
     m.proc, m.workdir = None, None
 
 
-def fork(machine, n):
-    """Pauses `machine`, starts n children from its state and tells each guest it is a clone. Returns timing data."""
+def fork(machine, n, pause_parent=False):
+    """Starts n children from the state of `machine` and tells each guest it is a clone. The parent runs on, or with
+    pause_parent stays paused until the branch ends (cheaper: no RAM copy). Returns timing data."""
     if machine.branch is not None:
         raise ToolError("a branch is open (%d children); coal_branch_commit or coal_branch_abort first" % len(machine.branch.children))
     if not 1 <= n <= 64:
         raise ToolError("n must be 1..64")
     t0 = time.monotonic()
-    frozen = freeze(machine, "b%d" % int(time.time()))
+    frozen = freeze(machine, "b%d" % int(time.time() * 1000), keep_running=not pause_parent)
     t_frozen = time.monotonic()
     generation = machine.generation + 1
     kids, errors, times = [None] * n, [], [None] * n
@@ -389,13 +483,18 @@ def fork(machine, n):
     if errors:
         for c in spawned:
             _kill(c)
-        try:
-            resume(machine)
-        except ToolError:
-            pass
+        if pause_parent:
+            try:
+                resume(machine)
+            except ToolError:
+                pass
         raise ToolError("fork failed: " + "; ".join(errors[:3]))
     machine.branch = Branch(frozen, kids, {"freeze_s": t_frozen - t0, "child_ready_s": times, "total_s": time.monotonic() - t0})
+    machine.branch.parent_paused = pause_parent
     machine.children = {c.workspace_id: c for c in kids}
+    limit = idle_limit_s()
+    if limit > 0:
+        _watch_idle(machine, machine.branch, limit)
     return machine.branch.timing
 
 
@@ -406,11 +505,17 @@ def abort(machine):
     for c in b.children:
         _kill(c)
     machine.branch, machine.children = None, {}
-    resume(machine)
-    try:
-        notify_cloned(machine, machine.generation)       # the parent's clock stood still while it was paused
-    except ToolError:
-        pass
+    if b.frozen.ram_copy:
+        try:
+            os.unlink(b.frozen.ram)
+        except OSError:
+            pass
+    if b.parent_paused:
+        resume(machine)
+        try:
+            notify_cloned(machine, machine.generation)   # the parent's clock stood still while it was paused
+        except ToolError:
+            pass
 
 
 def commit(machine, workspace_id):
@@ -423,6 +528,9 @@ def commit(machine, workspace_id):
     for c in b.children:
         if c is not keep:
             _kill(c)
+    for g in list(keep.children.values()):             # a branch still open inside the child ends with the commit
+        _kill(g)
+    keep.children, keep.branch = {}, None
     old_agent, old_proc, old_wd = machine.agent, machine.proc, machine.workdir
     if old_agent:
         old_agent.close()

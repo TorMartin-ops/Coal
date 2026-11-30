@@ -79,6 +79,7 @@ class Machine:
         self.ram_private = False
         self.branch = None                    # vmfork.Branch while children exist
         self.children = {}                    # workspace_id -> child Machine of the branch
+        self.last_used = time.monotonic()     # last tool call that reached this VM (a branch with no use is aborted)
 
     # paths inside the work directory
     def _p(self, name):
@@ -164,6 +165,7 @@ class Machine:
                     raise ToolError("kernel build failed:\n" + summarize_build(text))
             self._cleanup_workdir()
             self._release_slot()
+            vmfork.sweep_stale()                                     # RAM files of gateways that died without cleaning up
             self.slot = slots.acquire("coal-mcp")                  # waits while other guests use the host
             if forkable is None:
                 forkable = os.environ.get("COAL_FORKABLE", "") not in ("", "0")
@@ -172,6 +174,7 @@ class Machine:
             self.forkable = bool(forkable)
             self.workdir = tempfile.mkdtemp(prefix="coal-mcp-", dir=vmfork.fork_root() if forkable else None)
             os.chmod(self.workdir, 0o700)                            # mode 0700: QEMU monitor and COM2 sockets
+            vmfork.stamp_owner(self.workdir)
             com2, mon = self._p("com2.sock"), self._p("monitor.sock")
             self.memory_mb = memory_mb or default_memory_mb()
             cmd = [qemu, "-display", "none", "-m", str(self.memory_mb), "-no-shutdown",
@@ -397,9 +400,9 @@ class Machine:
             return "restored VM snapshot '%s' in %.2fs; agentd is ready" % (name, secs)
         return self.restore(name)
 
-    def fork(self, n):
+    def fork(self, n, pause_parent=False):
         with self.lock:
-            return vmfork.fork(self, n)
+            return vmfork.fork(self, n, pause_parent)
 
     def branch_commit(self, workspace_id):
         with self.lock:
@@ -412,6 +415,7 @@ class Machine:
         return "branch aborted: the children are gone and the parent runs again"
 
     def need_agent(self):
+        self.last_used = time.monotonic()
         if self.agent is None or (not self.attached and not self.running()):
             raise ToolError("Coal is not running; call coal_boot first")
         return self.agent

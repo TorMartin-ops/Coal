@@ -218,16 +218,18 @@ def coal_restore(call, a):
     return call.machine.vm_restore(_str(a, "name"))
 
 
-@tool("coal_fork", "Pause the VM and start n copies of it (1 to 64). Each child is the VM exactly as it was, with its "
-      "own disk changes and fresh random numbers; memory is shared copy-on-write with the paused parent. Children are "
-      "addressed with workspace_id (returned here); the parent stays paused until coal_branch_commit (one child "
-      "replaces it, the others and the parent are discarded) or coal_branch_abort (all children are discarded and "
-      "the parent runs again).",
-      {"n": {"type": "integer", "description": "Number of children (default 2)."}}, [],
+@tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "
+      "own disk changes and fresh random numbers; memory is shared copy-on-write. Children are addressed with "
+      "workspace_id (returned here); the parent keeps running (or stays paused with pause_parent) until "
+      "coal_branch_commit (one child replaces it, the others and the parent are discarded) or coal_branch_abort (all "
+      "children are discarded). A child can be forked again: pass its workspace_id.",
+      {"n": {"type": "integer", "description": "Number of children (default 2)."},
+       "pause_parent": {"type": "boolean", "description": "Keep the parent paused until the branch ends (slightly faster; "
+                        "default false: the parent runs on)."}}, [],
       title="Fork Coal OS", task="always")
 def coal_fork(call, a):
     n = _int(a, "n", 2, 1, 64)
-    t = call.machine.fork(n)
+    t = call.machine.fork(n, bool(a.get("pause_parent", False)))
     ids = list(call.machine.children)
     ready = ", ".join("%.2f" % x for x in t["child_ready_s"])
     text = "forked %d children in %.2fs (pause + state %.2fs; per child to agentd-ready: %s s)\n%s" % (

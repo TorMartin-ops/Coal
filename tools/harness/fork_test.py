@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
 sys.path.insert(0, os.path.join(HERE, "..", "testkit"))
 
 failures = []
+TIMINGS = []                  # "# ..." lines: kept out of stdout (they differ every run); written to <build>/fork-vm-timing.txt
 
 
 def check(name, cond, detail=""):
@@ -68,7 +69,7 @@ def correctness(build):
     try:
         t0 = time.monotonic()
         m.boot(forkable=True, memory_mb=256, timeout=120)
-        print("# cold boot to agentd %.2fs" % (time.monotonic() - t0))
+        TIMINGS.append("cold boot to agentd %.2fs" % (time.monotonic() - t0))
         g0, _ = vmgen(m)
         check("parent has /proc/vmgen", g0 == 0, "generation %d" % g0)
 
@@ -79,7 +80,7 @@ def correctness(build):
         t = m.fork(4)
         kids = list(m.children.values())
         check("fork returns 4 children", len(kids) == 4, str(len(kids)))
-        print("# fork 4: total %.2fs, pause+state %.2fs, children ready %s" % (
+        TIMINGS.append("fork 4: total %.2fs, pause+state %.2fs, children ready %s" % (
             t["total_s"], t["freeze_s"], ["%.2f" % x for x in t["child_ready_s"]]))
 
         randoms, gens = set(), set()
@@ -107,12 +108,46 @@ def correctness(build):
         check("the committed child is the VM now", out == "child-2", out)
         check("committed generation", vmgen(m)[0] == 1)
 
+        # the parent runs on while children exist; what it does after the fork is invisible to them, and the reverse
         m.fork(2)
+        kid = list(m.children.values())[0]
+        sh(m, "echo later > /var/later.txt; echo later > /tmp/later_ram.txt; sync")
+        code, out = sh(kid, "ls /var /tmp | grep -c later")
+        check("a running parent's later writes do not reach the children", out == "0", out)
+        sh(kid, "echo kid > /var/kidonly.txt; sync")
+        code, out = sh(m, "ls /var | grep -c kidonly")
+        check("the children's writes do not reach the running parent", out == "0", out)
+        # a child forks again
+        kt = kid.fork(2)
+        grand = list(kid.children.values())
+        check("a child can fork (nested)", len(grand) == 2 and all(g.running() for g in grand), str(len(grand)))
+        for i, g in enumerate(grand):
+            code, out = sh(g, "cat /var/kidonly.txt; cat /var/mine.txt")
+            check("grandchild %d sees the child's and the grandparent's state" % (i + 1), out.split() == ["kid", "child-2"], out)
+        check("grandchildren are generation 2", {vmgen(g)[0] for g in grand} == {2}, str([vmgen(g) for g in grand]))
+        kid.branch_commit(list(kid.children)[1])
+        code, out = sh(kid, "cat /var/kidonly.txt")
+        check("committing inside a child", out == "kid", out)
         for k in m.children.values():
             sh(k, "echo aborted > /var/aborted.txt")
         m.branch_abort()
         code, out = sh(m, "ls /var | grep -c aborted; cat /var/mine.txt")
-        check("abort discards the children's writes", out.split() == ["0", "child-2"] or out.split()[0] == "0", out)
+        check("abort discards the children's writes", out.split() == ["0", "child-2"], out)
+        check("abort leaves no children", not m.children and m.branch is None)
+        code, out = sh(m, "cat /var/later.txt")
+        check("the parent kept what it wrote while the branch was open", out == "later", out)
+
+        # a branch nobody uses is aborted by itself
+        os.environ["COAL_FORK_IDLE_S"] = "3"
+        m.fork(1, pause_parent=True)
+        check("idle branch: opened", len(m.children) == 1)
+        deadline = time.monotonic() + 30
+        while m.branch is not None and time.monotonic() < deadline:
+            time.sleep(0.5)
+        os.environ.pop("COAL_FORK_IDLE_S")
+        check("idle branch: aborted by the watchdog", m.branch is None and not m.children)
+        code, out = sh(m, "cat /var/later.txt")
+        check("idle branch: the paused parent runs again", out == "later", out)
         code, out = sh(m, "date +%s")
         check("parent clock sane after abort", abs(int(out) - time.time()) < 30, out)
 
@@ -121,7 +156,7 @@ def correctness(build):
         sh(m, "echo after > /var/after.txt; rm /tmp/ram.txt; sync")
         t1 = time.monotonic()
         m.vm_restore("t1")
-        print("# restore to agentd %.2fs" % (time.monotonic() - t1))
+        TIMINGS.append("restore to agentd %.2fs" % (time.monotonic() - t1))
         code, out = sh(m, "ls /var | grep -c after; cat /tmp/ram.txt")
         check("restore brings back RAM and disk", out.split() == ["0", "ram-state"], out)
         check("restore bumps the generation", vmgen(m)[0] == 2, str(vmgen(m)))
@@ -184,6 +219,8 @@ def main():
         bench(a.build_dir)
         return 0
     ok = correctness(a.build_dir)
+    with open(os.path.join(a.build_dir, "fork-vm-timing.txt"), "w") as f:
+        f.write("\n".join(TIMINGS) + "\n")
     print("fork_test: %s (%d failed)" % ("PASSED" if ok else "FAILED", len(failures)))
     return 0 if ok else 1
 

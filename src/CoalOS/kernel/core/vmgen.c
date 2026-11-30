@@ -17,10 +17,8 @@ uint64_t vmgen_generation(void) { return g_generation; }
 void vmgen_restored(uint64_t generation, uint64_t unix_s, uint32_t unix_ns) {
     g_generation = generation;
     g_restores++;
-    if (unix_s) {
-        clock_set_realtime_ns(unix_s * 1000000000ull + unix_ns);
-        vdso_republish();
-    }
+    if (unix_s) clock_set_realtime_ns(unix_s * 1000000000ull + unix_ns);
+    vdso_republish();                                    /* the time page carries the generation too */
     LOG_INFO("restored: generation %u", (unsigned)generation);
 }
 
