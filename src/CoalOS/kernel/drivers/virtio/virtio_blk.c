@@ -10,6 +10,7 @@
 #include <kernel/drivers/virtio/virtio.h>
 #include <kernel/drivers/virtio/virtio_blk.h>
 #include <kernel/drivers/wait.h>
+#include <kernel/drivers/timer/timer.h>
 #include <kernel/core/log.h>
 #include <kernel/memory/dma.h>
 #include <kernel/memory/kmalloc.h>
@@ -89,7 +90,9 @@ static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t
         drv_wait_uninterruptible(&b->wq);                   /* ring full: wait for a completion */
     if (rc == 0) {
         vq_kick(b->vq);
+        clockevent_io_begin();
         while (!req->done && !vq_broken(b->vq)) drv_wait_uninterruptible(&b->wq);    /* the device owns req until it completes */
+        clockevent_io_end();
     }
     local_irq_restore(fl);
 
