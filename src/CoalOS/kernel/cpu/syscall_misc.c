@@ -222,27 +222,27 @@ long sc_getresgid(uintptr_t r, uintptr_t e, uintptr_t s) { return get_res(get_cu
 // Thread pointer, thread id, random bytes, memory totals
 //============================================================================
 
+/* The user FS and GS bases live in the CPU (MSRs) while the task runs and in the process while it does not; a task
+ * switch moves them from one to the other. A switch between the read of the CPU's values, the store into the process
+ * and the write back would save the old MSR value over the new one, so the whole update runs with interrupts off. */
 long sc_arch_prctl(int code, uintptr_t addr) {
     pcb_t *p = get_current_process();
     uint64_t fs, gs;
+    uintptr_t flags;
 
+    if ((code == ARCH_SET_FS || code == ARCH_SET_GS) && addr >= USER_SPACE_MAX) return -EPERM;   /* only canonical user addresses */
+    if (code != ARCH_SET_FS && code != ARCH_SET_GS && code != ARCH_GET_FS && code != ARCH_GET_GS) return -EINVAL;
+    flags = local_irq_save();
     cpu_get_user_bases(&fs, &gs);
+    if (code == ARCH_SET_FS) fs = addr;
+    else if (code == ARCH_SET_GS) gs = addr;
+    cpu_set_user_bases(fs, gs);
     p->fs_base = fs;
     p->gs_base = gs;
-    switch (code) {
-    case ARCH_SET_FS:
-    case ARCH_SET_GS:
-        if (addr >= USER_SPACE_MAX) return -EPERM;                  /* only canonical user addresses */
-        if (code == ARCH_SET_FS) p->fs_base = addr; else p->gs_base = addr;
-        cpu_set_user_bases(p->fs_base, p->gs_base);
-        return 0;
-    case ARCH_GET_FS:
-        return copy_to_user((void *)addr, &p->fs_base, sizeof(p->fs_base)) ? -EFAULT : 0;
-    case ARCH_GET_GS:
-        return copy_to_user((void *)addr, &p->gs_base, sizeof(p->gs_base)) ? -EFAULT : 0;
-    default:
-        return -EINVAL;
-    }
+    local_irq_restore(flags);
+    if (code == ARCH_GET_FS) return copy_to_user((void *)addr, &fs, sizeof(fs)) ? -EFAULT : 0;
+    if (code == ARCH_GET_GS) return copy_to_user((void *)addr, &gs, sizeof(gs)) ? -EFAULT : 0;
+    return 0;
 }
 
 long sc_set_tid_address(uintptr_t ptr) {

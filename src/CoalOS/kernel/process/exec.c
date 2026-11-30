@@ -435,8 +435,10 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     fpu_exec_reset(p);
     exec_set_name(p, path, argv);
     memcpy(p->tg->exe, img.exe, sizeof(p->tg->exe));
+    flags = local_irq_save();               /* no task switch between the process and the CPU copies (see sc_arch_prctl) */
     p->fs_base = p->gs_base = 0;
     cpu_set_user_bases(0, 0);
+    local_irq_restore(flags);
     process_init_user_frame(regs, img.entry, img.sp);
     return 0;
 }
