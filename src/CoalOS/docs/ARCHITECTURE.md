@@ -41,6 +41,22 @@ including an IPv4 stack.
 - Per-process `mm_struct` with a red-black tree of VMAs (`mm.c`), demand-paged
   anonymous memory, copy-on-write fork, `brk`, anonymous `mmap`, `mprotect` (splits VMAs;
   `PROT_NONE` is a present page without the user bit) and `madvise` (accepted, no effect).
+- File mappings (`mapcache.c`, VMAs with `VM_FILEMAP`): every regular file that is mapped or executed has a per-inode
+  cache of page frames (`struct pcache` hanging off the inode, an rb tree of `cpage`). A fault fills a missing page through
+  the file system's ordinary `read` driver op, so tmpfs, FAT and ext2 are all served by the same code. The fault handler
+  drops `mm->lock` for the fill and re-checks the VMA afterwards (optimistic: a fill that lost a race is put back), which
+  replaces a sleeping mmap rwsem without a lock that every page fault and every `mmap` must take. A PTE owns one frame
+  reference. `MAP_SHARED` maps the cache frame itself, so all mappings and processes share one page; the first write
+  makes the PTE writable and marks the page dirty. `MAP_PRIVATE` maps the frame read-only with `PAGE_COW` and copies on the
+  first write. Dirty pages go back through a write-only open of the file on `msync`/`munmap`, `sync`, unmount, the flusher,
+  and before any `read`/`pread`/`ftruncate` of the file; a page is marked clean only when no page table maps it any more
+  (frame count 1). `read`/`write` and `ftruncate` keep the cache coherent (`mc_before_io`, `mc_after_write`,
+  `mc_truncate`). A page wholly past the end of the file is `SIGBUS` on a fault. Known limit: truncating a file does not
+  yet remove pages that are already mapped beyond the new end (they stay readable until unmapped; new faults get
+  `SIGBUS`). `exec` maps `PT_LOAD` segments of the program and its interpreter from the cache (private, only the first 8 KiB
+  is read into the kernel); the page that holds the end of a writable segment's file bytes is copied with its tail zeroed.
+  `coal.execcopy=1` on the kernel command line makes `exec` copy segments again (for comparisons). The cache is trimmed by
+  the out-of-memory path (`mc_shrink`: clean pages that nothing maps).
 - User pointers are accessed through `uaccess.asm` with an exception table
   (`kernel/cpu/exception_table.c`): a fault inside a copy returns `-EFAULT`. SMAP is enforced:
   the copy routines bracket their accesses with `stac`/`clac`, any other kernel touch of user memory
