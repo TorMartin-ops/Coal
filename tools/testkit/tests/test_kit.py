@@ -104,9 +104,12 @@ class QemuArgs(unittest.TestCase):
         rec = qemu.build_args(qemu.GuestSpec(argv=["/usr/bin/hello"]), "k.bin", "d.img", "/w", 7, "record", "r.bin")
         rep = qemu.build_args(qemu.GuestSpec(argv=["/usr/bin/hello"]), "k.bin", "d.img", "/w", 7, "replay", "r.bin")
         strip = lambda a: [x for x in a if "icount" not in x and not x.startswith("shift=")]    # noqa: E731
-        self.assertEqual(strip(run), strip(rec))
-        self.assertEqual(strip(rec), strip(rep))
+        self.assertEqual(strip(rec), strip(rep))                    # one topology for record and replay
         self.assertIn("shift=6,rr=record,rrfile=r.bin", rec)
+        self.assertIn("root=ram coal.seed=7 coal.budget=120 coal.test=/usr/bin/hello", rec)    # root disk in guest RAM
+        self.assertIn("-initrd", rec)
+        self.assertNotIn("-drive", rec)
+        self.assertIn("-drive", run)
 
     def test_profiles(self):
         self.assertIn("virtio-blk-pci,drive=img,disable-legacy=on", self.args(profile="virtio"))
@@ -200,16 +203,17 @@ if __name__ == "__main__":
 @unittest.skipUnless(os.environ.get("COAL_TESTKIT_QEMU_SELFTEST") and os.path.exists("build/testkit/kernel.bin"),
                      "boots QEMU under the admission slot: set COAL_TESTKIT_QEMU_SELFTEST=1 in the repository root")
 class RecordRunCannotWedgeTheSlot(unittest.TestCase):
-    """A record run either completes or is stopped by the progress watchdog (QEMU 8.2 hangs when a guest waits for a
-    block interrupt under blkreplay), and its verdict says which."""
+    """A recording of a guest on the ext2 root completes and its replay is byte-identical. The root disk is in guest RAM
+    during record/replay: QEMU 8.2's blkreplay hangs a recording at the first disk read."""
 
-    def test_record_run_ends(self):
-        qemu.STALL_S = 40.0
-        spec = qemu.GuestSpec(argv=["/usr/bin/hello"], budget_s=60)
+    def test_record_and_replay(self):
+        qemu.STALL_S = 60.0
+        spec = qemu.GuestSpec(argv=os.environ.get("COAL_RR_ARGV", "/usr/bin/hello").split(), budget_s=600)
         work = tempfile.mkdtemp()
-        res = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="record",
-                             rrfile=os.path.join(work, "rr.bin"), workdir=work, keep=True, wall_s=300)
-        self.assertIn(res.verdict, ("PASS", "WATCHDOG"), res.detail)
-        if res.verdict == "WATCHDOG":
-            self.assertIn("no progress", res.detail)
-            self.assertTrue(os.path.exists(os.path.join(work, "qemu.stacks")) or not qemu.shutil.which("gdb"))
+        rec = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="record",
+                             rrfile=os.path.join(work, "rr.bin"), workdir=work, keep=True, wall_s=1500)
+        self.assertEqual(rec.verdict, "PASS", rec.detail)
+        rp = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="replay",
+                            rrfile=os.path.join(work, "rr.bin"), workdir=tempfile.mkdtemp(), wall_s=1500)
+        self.assertEqual(rp.verdict, "PASS", rp.detail)
+        self.assertEqual(rp.serial, rec.serial)

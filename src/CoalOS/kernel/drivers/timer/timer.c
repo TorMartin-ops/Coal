@@ -10,6 +10,7 @@
 #include <kernel/drivers/timer/timer.h>
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/lapic.h>
+#include <kernel/core/cmdline.h>
 #include <kernel/lib/div64.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/sync/spinlock.h>
@@ -215,12 +216,36 @@ void clockevent_request(uint64_t abs_ns) {
     local_irq_restore(flags);
 }
 
+/* Block I/O in flight: an idle CPU that waits for the disk would otherwise sleep until the next far timer, and under
+ * QEMU's icount (sleep=off) the virtual clock jumps there at once, so the host's I/O latency would show up as days of guest
+ * time. While a request is out (and only in test mode, coal.test=) a short event keeps every idle step small. */
+#define IO_STEP_NS 200000u
+
+static int g_io_inflight;
+static int g_io_bounded = -1;                   /* -1: not read yet */
+
+void clockevent_io_begin(void) {
+    if (g_io_bounded < 0) {
+        char v[8];
+
+        g_io_bounded = cmdline_get("coal.test", 0, v, sizeof v) ? 1 : 0;
+    }
+    if (!g_io_bounded) return;
+    __atomic_add_fetch(&g_io_inflight, 1, __ATOMIC_ACQ_REL);
+    clockevent_request(clock_ns() + IO_STEP_NS);
+}
+
+void clockevent_io_end(void) {
+    if (g_io_bounded > 0) __atomic_sub_fetch(&g_io_inflight, 1, __ATOMIC_ACQ_REL);
+}
+
 void timer_interrupt(void) {
     uint64_t now_ns = clock_ns(), now_ms = div64_32(now_ns, NS_PER_MS);
 
     armed_ns = 0;
     wheel_run((uint32_t)now_ms);
     request_wheel(now_ms, next_due);
+    if (__atomic_load_n(&g_io_inflight, __ATOMIC_ACQUIRE) > 0) clockevent_request(now_ns + IO_STEP_NS);
     scheduler_timer_event(now_ns);      /* may switch tasks and return much later */
 }
 

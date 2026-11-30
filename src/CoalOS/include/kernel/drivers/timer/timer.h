@@ -47,6 +47,10 @@ const char *timer_device_name(void);
 /** Makes sure an interrupt arrives at clock_ns() >= abs_ns (an earlier armed one is kept). */
 void clockevent_request(uint64_t abs_ns);
 
+/** A block request is in flight / done: while any is, the clock event fires every few hundred microseconds (test mode). */
+void clockevent_io_begin(void);
+void clockevent_io_end(void);
+
 /** The device's interrupt handlers call this after acknowledging the interrupt. */
 void timer_interrupt(void);
 
