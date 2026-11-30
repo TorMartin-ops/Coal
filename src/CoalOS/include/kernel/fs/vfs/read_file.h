@@ -12,4 +12,11 @@
  */
 void *read_file(const char *path, size_t *file_size);
 
+struct file;
+/**
+ * Reads the first `max` bytes of a regular file and leaves it open in *keep (the caller closes it with vfs_close), so
+ * a loader can map the rest from the page cache. *got is the bytes returned, *total the file size.
+ */
+void *read_file_head(const char *path, size_t max, size_t *got, size_t *total, struct file **keep);
+
 #endif

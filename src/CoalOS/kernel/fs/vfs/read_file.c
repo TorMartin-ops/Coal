@@ -39,3 +39,32 @@ out:
     *file_size = total;
     return buf;
 }
+
+void *read_file_head(const char *path, size_t max, size_t *got, size_t *total, file_t **keep) {
+    file_t *f;
+    struct kstat st;
+    char *buf = NULL;
+    size_t n = 0, want;
+
+    if (!path || !got || !total || !keep) return NULL;
+    *got = *total = 0;
+    *keep = NULL;
+    if (vfs_open(path, O_RDONLY, 0, &f) < 0) return NULL;
+    if (vfs_fstat(f, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 0x10000000) goto fail;
+    want = (size_t)st.st_size < max ? (size_t)st.st_size : max;
+    buf = kmalloc(want);
+    if (!buf) goto fail;
+    while (n < want) {
+        ssize_t r = vfs_read(f, buf + n, want - n);
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    if (n != want) { kfree(buf); goto fail; }
+    *got = n;
+    *total = (size_t)st.st_size;
+    *keep = f;
+    return buf;
+fail:
+    vfs_close(f);
+    return NULL;
+}

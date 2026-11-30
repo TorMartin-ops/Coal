@@ -8,6 +8,8 @@
 #include <kernel/core/types.h>
 #include <kernel/memory/mm.h>
 
+struct file;
+
 typedef struct {
     uintptr_t entry;
     uintptr_t brk;      /* first page above the highest segment */
@@ -20,7 +22,9 @@ typedef struct {
 } elf_info_t;
 
 /**
- * Validates the image in file[0..size) and maps its PT_LOAD segments into mm
+ * Validates the image whose first `have` bytes (headers) are in file; `size` is the whole file. With `backing` (the open
+ * file) the segments are mapped from the page cache, private; without it have == size and they are copied. Validates
+ * the image in file[0..size) and maps its PT_LOAD segments into mm
  * (frames, page tables and VMAs). An ET_DYN image is placed at `bias` (the caller picks it, randomised or not); nothing
  * outside [USER_SPACE_MIN, limit) is ever mapped. With allow_interp a PT_INTERP path is returned in info->interp, otherwise
  * it makes the file invalid (the interpreter itself cannot have one). `name` (interned, may be NULL) is what
@@ -28,6 +32,6 @@ typedef struct {
  * On failure the partly built mm is left for the caller to destroy.
  * @return 0, -ENOEXEC for a malformed or unsupported file, -ENOMEM
  */
-int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uintptr_t limit, bool allow_interp, const char *name, elf_info_t *info);
+int elf_load(mm_struct_t *mm, const void *file, size_t have, size_t size, struct file *backing, uintptr_t bias, uintptr_t limit, bool allow_interp, const char *name, elf_info_t *info);
 
 #endif

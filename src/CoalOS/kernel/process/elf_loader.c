@@ -5,6 +5,8 @@
 #include <kernel/memory/paging.h>
 #include <kernel/lib/string.h>
 #include <kernel/fs/vfs/fs_errno.h>
+#include <kernel/fs/vfs/vfs.h>
+#include <kernel/memory/mapcache.h>
 
 #define MAX_PHNUM       64
 #define MAX_IMAGE_BYTES (1ul << 30)      /* sanity cap on the sum of all p_memsz */
@@ -46,14 +48,47 @@ static int load_page(void *pd, uintptr_t page, bool shared, uint64_t flags,
     return 0;
 }
 
-int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uintptr_t limit, bool allow_interp, const char *name, elf_info_t *info) {
+/* Maps the file pages of a segment, private and straight from the page cache. Pages are brought in by the fault handler. The
+ * last page may hold file bytes past p_filesz (the next section): when the segment is writable and has bss in that page
+ * it is copied now with the tail zeroed. */
+static int map_segment_cached(mm_struct_t *mm, struct file *backing, const char *name, const Elf64_Phdr *p, uintptr_t vaddr,
+                              uintptr_t from, uintptr_t fend, uint64_t flags) {
+    struct inode *ino = backing->vnode->inode;
+    uintptr_t first = PAGE_ALIGN_DOWN(vaddr);
+    uint32_t vf = VM_USER | VM_FILEMAP | VM_READ | ((p->p_flags & PF_W) ? VM_WRITE : 0) | ((p->p_flags & PF_X) ? VM_EXEC : 0);
+    struct vm_filemap fm = { ino, (p->p_offset & ~(uint64_t)PAGING_OFFSET_MASK) + (from - first), name };
+    int r = mc_attach(ino, &backing->path, false);
+
+    if (r) return r;
+    if (mm_map_file_fixed(mm, from, fend - from, vf, &fm) < 0) {
+        mc_map_put(ino);
+        return -ENOMEM;
+    }
+    uintptr_t file_end = vaddr + p->p_filesz, tail = PAGE_ALIGN_DOWN(file_end);
+
+    if ((p->p_flags & PF_W) && (file_end & PAGING_OFFSET_MASK) && p->p_memsz > p->p_filesz && tail >= from) {
+        uintptr_t src, copy;
+
+        r = mc_get_page(ino, (fm.pgoff + (tail - from)) >> 12, &src);
+        if (r) return r == -ENOMEM ? -ENOMEM : -ENOEXEC;
+        copy = frame_alloc_user();
+        if (!copy) { put_frame(src); return -ENOMEM; }
+        frame_copy(copy, src);
+        put_frame(src);
+        memset((uint8_t *)phys_to_virt(copy) + (file_end - tail), 0, PAGE_SIZE - (file_end - tail));
+        if (paging_map_single_4k(mm->pgd_phys, tail, copy, flags)) { put_frame(copy); return -ENOMEM; }
+    }
+    return 0;
+}
+
+int elf_load(mm_struct_t *mm, const void *file, size_t have, size_t size, struct file *backing, uintptr_t bias, uintptr_t limit, bool allow_interp, const char *name, elf_info_t *info) {
     const uint8_t *base = file;
     const Elf64_Ehdr *eh = file;
     const Elf64_Phdr *ph;
     uintptr_t prev_end = 0, mapped_end = 0, high = 0, total = 0, entry;
     bool entry_ok = false;
 
-    if (size < sizeof(*eh) ||
+    if (have < sizeof(*eh) || (!backing && have != size) ||
         eh->e_ident[EI_MAG0] != ELFMAG0 || eh->e_ident[EI_MAG1] != ELFMAG1 ||
         eh->e_ident[EI_MAG2] != ELFMAG2 || eh->e_ident[EI_MAG3] != ELFMAG3 ||
         eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_ident[EI_DATA] != ELFDATA2LSB ||
@@ -61,7 +96,7 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uin
         eh->e_machine != EM_X86_64 ||
         eh->e_phentsize != sizeof(Elf64_Phdr) || eh->e_phnum == 0 || eh->e_phnum > MAX_PHNUM)
         return -ENOEXEC;
-    if (eh->e_phoff > size || (size_t)eh->e_phnum * sizeof(Elf64_Phdr) > size - eh->e_phoff)
+    if (eh->e_phoff > have || (size_t)eh->e_phnum * sizeof(Elf64_Phdr) > have - eh->e_phoff)
         return -ENOEXEC;
     if (eh->e_type != ET_DYN) bias = 0;
     else if (bias & PAGING_OFFSET_MASK) return -ENOEXEC;
@@ -81,8 +116,8 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uin
         uintptr_t vaddr = p->p_vaddr + bias, end;
 
         if (p->p_type == PT_INTERP) {
-            if (!allow_interp || p->p_filesz < 2 || p->p_filesz > sizeof(info->interp) || p->p_offset > size ||
-                p->p_filesz > size - p->p_offset || base[p->p_offset + p->p_filesz - 1] != 0 || info->interp[0])
+            if (!allow_interp || p->p_filesz < 2 || p->p_filesz > sizeof(info->interp) || p->p_offset > have ||
+                p->p_filesz > have - p->p_offset || base[p->p_offset + p->p_filesz - 1] != 0 || info->interp[0])
                 return -ENOEXEC;
             memcpy(info->interp, base + p->p_offset, p->p_filesz);
             continue;
@@ -117,7 +152,18 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uin
         uintptr_t last = PAGE_ALIGN_UP(vaddr + p->p_memsz);
         uintptr_t vma_start = first < mapped_end ? mapped_end : first;
 
+        uintptr_t fend = PAGE_ALIGN_UP(vaddr + p->p_filesz);
+        bool cached = backing && p->p_filesz && first >= mapped_end && ((p->p_offset ^ vaddr) & PAGING_OFFSET_MASK) == 0;
+        uintptr_t cache_from = first;
+
+        if (cached) {                       /* the file pages come from the page cache */
+            int r = map_segment_cached(mm, backing, name, p, vaddr, cache_from, fend, flags);
+            if (r) return r;
+        } else {
+            cached = false;
+        }
         for (uintptr_t pg = first; pg < last; pg += PAGE_SIZE) {
+            if (cached && pg >= cache_from) break;                  /* only a page shared with the previous segment is copied */
             uintptr_t lo = pg < vaddr ? vaddr : pg;
             uintptr_t file_end = vaddr + p->p_filesz;
             uintptr_t hi = pg + PAGE_SIZE < file_end ? pg + PAGE_SIZE : file_end;
@@ -130,6 +176,7 @@ int elf_load(mm_struct_t *mm, const void *file, size_t size, uintptr_t bias, uin
             if (r) return r;
         }
 
+        if (cached) vma_start = vma_start < fend ? fend : vma_start;
         if (vma_start < last) {
             uint32_t vf = VM_USER | VM_ANONYMOUS | VM_READ |
                           ((p->p_flags & PF_W) ? VM_WRITE : 0) | ((p->p_flags & PF_X) ? VM_EXEC : 0);

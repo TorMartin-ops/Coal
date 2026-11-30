@@ -202,25 +202,45 @@ out:
     return ret;
 }
 
+#define EXEC_HEAD_MAX (128u * 1024)     /* what is read up front: headers, the interpreter name, a script's first line */
+
+/* Reads the head of an executable. A file the page cache can serve stays open in *backing (the segments are mapped from it);
+ * any other is read whole. */
+static void *exec_read(const char *path, size_t *have, size_t *total, file_t **backing) {
+    void *buf = read_file_head(path, EXEC_HEAD_MAX, have, total, backing);
+
+    if (!buf) return NULL;
+    if ((*backing)->vnode && (*backing)->vnode->inode && (*backing)->path.dentry) return buf;
+    vfs_close(*backing);
+    *backing = NULL;
+    kfree(buf);
+    buf = read_file(path, total);
+    *have = *total;
+    return buf;
+}
+
 /* Maps the program and, when it names one, its interpreter (the dynamic loader). `*entry` is where the new image starts
  * running: the interpreter's entry, or the program's. The interpreter goes to the start of the mmap window, as the
  * loader maps the libraries after itself. */
-static int load_program(mm_struct_t *mm, const char *path, const void *file, size_t fsize, elf_info_t *ei, uintptr_t *entry) {
+static int load_program(mm_struct_t *mm, const char *path, const void *file, size_t have, size_t fsize, file_t *backing,
+                        elf_info_t *ei, uintptr_t *entry) {
     uintptr_t pie = PIE_BASE + (aslr_pages(PIE_RANDOM_BITS) << 12);
-    int ret = elf_load(mm, file, fsize, pie, MM_MMAP_BASE, true, mm_intern_name(path), ei);
+    int ret = elf_load(mm, file, have, fsize, backing, pie, MM_MMAP_BASE, true, mm_intern_name(path), ei);
 
     if (ret) return ret;
     mm->mmap_base = MM_MMAP_BASE + (aslr_pages(MMAP_RANDOM_BITS) << 12);
     *entry = ei->entry;
     if (!ei->interp[0]) return 0;
 
-    size_t isize = 0;
-    void *ifile = read_file(ei->interp, &isize);
+    size_t ihave = 0, isize = 0;
+    file_t *ibacking = NULL;
+    void *ifile = exec_read(ei->interp, &ihave, &isize, &ibacking);
     elf_info_t ii;
 
     if (!ifile) return -ENOENT;
-    ret = elf_load(mm, ifile, isize, mm->mmap_base, MM_MMAP_LIMIT, false, mm_intern_name(ei->interp), &ii);
+    ret = elf_load(mm, ifile, ihave, isize, ibacking, mm->mmap_base, MM_MMAP_LIMIT, false, mm_intern_name(ei->interp), &ii);
     kfree(ifile);
+    if (ibacking) vfs_close(ibacking);
     if (ret) return ret;
     ei->interp_base = ii.bias;
     *entry = ii.entry;
@@ -290,20 +310,22 @@ static int build_image(const char *path, const char *const *argv, const char *co
     mm_struct_t *mm = NULL;
     elf_info_t ei;
     uintptr_t entry;
-    size_t fsize = 0;
-    void *file = read_file(path, &fsize);
+    size_t fsize = 0, have = 0;
+    file_t *backing = NULL;
+    void *file = exec_read(path, &have, &fsize, &backing);
     int ret;
 
     if (!file) return -ENOENT;
-    if (fsize >= 2 && ((char *)file)[0] == '#' && ((char *)file)[1] == '!') {
-        ret = exec_script(path, file, fsize, argv, envp, img, depth);
+    if (have >= 2 && ((char *)file)[0] == '#' && ((char *)file)[1] == '!') {
+        ret = exec_script(path, file, have, argv, envp, img, depth);
         kfree(file);
+        if (backing) vfs_close(backing);
         return ret;
     }
     ret = new_address_space(&mm);
     if (ret) goto out;
     absolute_path(path, img->exe, sizeof img->exe);
-    ret = load_program(mm, img->exe, file, fsize, &ei, &entry);
+    ret = load_program(mm, img->exe, file, have, fsize, backing, &ei, &entry);
     if (ret) goto fail;
 
     mm->start_brk = mm->end_brk = ei.brk + (aslr_pages(BRK_RANDOM_BITS) << 12);
@@ -329,6 +351,7 @@ fail:
     exec_free_mm(mm);
 out:
     kfree(file);
+    if (backing) vfs_close(backing);
     return ret;
 }
 
