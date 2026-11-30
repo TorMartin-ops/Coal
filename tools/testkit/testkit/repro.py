@@ -93,6 +93,8 @@ def _guest_part(test, ctx, seed, d, manifest):
     res = qemu.run_guest(spec, os.path.join(d, "kernel.bin"), os.path.join(d, "disk.img"), seed, mode="record",
                          rrfile=os.path.join(d, "rr.bin"), shift=ctx.shift, workdir=rec, wall_s=900)
     manifest["record_verdict"] = res.verdict
+    if res.verdict in ("WATCHDOG", "CRASH"):
+        manifest["record_failed"] = "record failed: %s" % res.detail
     manifest["reproduced_under_record"] = res.verdict != PASS
     manifest["rr_bytes"] = os.path.getsize(os.path.join(d, "rr.bin")) if os.path.exists(os.path.join(d, "rr.bin")) else 0
     disk_rel = "disk.img"
@@ -104,11 +106,14 @@ def _guest_part(test, ctx, seed, d, manifest):
     os.chmod(os.path.join(d, "replay.sh"), 0o755)
     manifest["replay_command"] = "sh %s" % os.path.join(d, "replay.sh")
     manifest["replay_gdb_command"] = "sh %s gdb" % os.path.join(d, "replay.sh")
-    # verify the replay: same serial bytes as the recording
+    # verify the replay: same serial bytes as the recording (not when the recording itself did not complete)
+    if "record_failed" in manifest:
+        manifest["replay_identical"] = False
+        return
     os.makedirs(os.path.join(d, "replay"), exist_ok=True)
     try:
         rp = subprocess.run(["sh", os.path.join(d, "replay.sh")], capture_output=True, text=True, timeout=2400,
-                            env=dict(os.environ, COAL_REPLAY_TIMEOUT="900"))
+                            env=dict(os.environ, COAL_REPLAY_TIMEOUT=str(int(max(120, 3 * res.host_s)))))
         manifest["replay_identical"] = "replay identical to the recording" in rp.stdout
         manifest["replay_stderr"] = rp.stderr.strip()[-300:]
     except subprocess.TimeoutExpired:

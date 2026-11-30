@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import contextlib
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -56,7 +57,12 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
                 r = g.run(cmd, timeout)
                 out = "".join((r.get(k) or {}).get("text", "") for k in ("stdout", "stderr"))
                 ok = r.get("exit_code") == 0 and not r.get("timed_out") and (marker is None or marker in out)
-                entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), tail=out[-600:])
+                if not ok:
+                    with contextlib.suppress(OSError):
+                        g.monitor("inject-nmi")             # the kernel dumps every thread's state into its log
+                    time.sleep(1)
+                    entry["kernel_tail"] = g.tail(60)
+                entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), timed_out=bool(r.get("timed_out")), tail=out[-600:])
             except GuestDied as e:
                 entry.update(ok=False, exit_code=None, tail="guest died: %s" % e)
                 res["tests"].append(entry)

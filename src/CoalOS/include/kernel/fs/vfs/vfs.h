@@ -231,6 +231,8 @@ struct inode_ops {
     /** Open the object: fill v (data, type, driver). */
     int (*open)(struct dentry *d, int flags, vnode_t *v);
     void (*evict)(struct inode *i);                                 /* last reference gone */
+    /** The attribute list of i changed (i->lock held): make it durable. NULL: it lives in memory only. */
+    int (*xattr_commit)(struct inode *i);
 };
 
 #define SB_PERMISSIVE 1u                /* no owner or mode enforcement (FAT, devfs, procfs) */
@@ -410,6 +412,9 @@ long vfs_setxattr(struct inode *i, const char *name, const void *val, size_t len
 long vfs_listxattr(struct inode *i, char *buf, size_t size);
 long vfs_removexattr(struct inode *i, const char *name);
 void xattr_free(struct inode *i);
+/** For a file system that stores the attributes: put one on the list without checks or commit (loading), or visit them all. */
+int xattr_load(struct inode *i, const char *name, const void *val, size_t len);
+int xattr_each(struct inode *i, int (*fn)(void *ctx, const char *name, const void *val, size_t len), void *ctx);
 
 int  inode_permission(const struct inode *i, int mask);
 int  inode_permission_real(const struct inode *i, int mask);       /* with the real ids, for access(2) */

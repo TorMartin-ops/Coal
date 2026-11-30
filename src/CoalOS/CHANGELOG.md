@@ -12,6 +12,9 @@
   microvm smoke suites; a user-space harness with a differential fuzz against the host file system; a power-cut suite
   (QEMU `blklogwrites`, seeded cuts, `e2fsck -fn/-fy`, read-back of fsynced files in Coal); an ext2 variant of the
   difftest fuzzer; `ext2_full` (ENOSPC on blocks and inodes, 8 MiB image); `ext2/xcheck` (debugfs and mke2fs cross-checks).
+- ext2 extended attributes (`user.`, `trusted.`, `security.`): one attribute block per inode in the standard layout, so
+  `e2fsck` and `debugfs` read it; written after every change, freed with the inode. A value that does not fit the block
+  gives `ENOSPC` and leaves the list as it was.
 - Boot options `coal.flush=MS` (0 turns the flusher off) and `coal.ext2wd=SECONDS` (ext2 diagnostic watchdog).
 - Security audit 2026-11 (`docs/security/audit-2026-11.md`): `accept` and `socketpair` reserve the descriptor before
   consuming the connection (use after free at `EMFILE`); `rt_sigreturn` validates selectors, RFLAGS, addresses and

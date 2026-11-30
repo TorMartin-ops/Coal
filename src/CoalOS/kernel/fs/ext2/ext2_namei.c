@@ -252,5 +252,5 @@ static int ext2_open(struct dentry *d, int flags, vnode_t *v) {
 const struct inode_ops ext2_iops = {
     .lookup = ext2_lookup, .create = ext2_create, .mkdir = ext2_mkdir, .mknod = ext2_mknod, .symlink = ext2_symlink,
     .link = ext2_link, .unlink = ext2_unlink, .rmdir = ext2_rmdir, .rename = ext2_rename, .readlink = ext2_readlink,
-    .getattr = ext2_getattr, .setattr = ext2_setattr, .open = ext2_open, .evict = ext2_evict,
+    .getattr = ext2_getattr, .setattr = ext2_setattr, .open = ext2_open, .evict = ext2_evict, .xattr_commit = ext2_xattr_commit,
 };

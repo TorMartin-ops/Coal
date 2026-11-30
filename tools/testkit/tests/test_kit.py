@@ -195,3 +195,21 @@ class Registry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.environ.get("COAL_TESTKIT_QEMU_SELFTEST") and os.path.exists("build/testkit/kernel.bin"),
+                     "boots QEMU under the admission slot: set COAL_TESTKIT_QEMU_SELFTEST=1 in the repository root")
+class RecordRunCannotWedgeTheSlot(unittest.TestCase):
+    """A record run either completes or is stopped by the progress watchdog (QEMU 8.2 hangs when a guest waits for a
+    block interrupt under blkreplay), and its verdict says which."""
+
+    def test_record_run_ends(self):
+        qemu.STALL_S = 40.0
+        spec = qemu.GuestSpec(argv=["/usr/bin/hello"], budget_s=60)
+        work = tempfile.mkdtemp()
+        res = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="record",
+                             rrfile=os.path.join(work, "rr.bin"), workdir=work, keep=True, wall_s=300)
+        self.assertIn(res.verdict, ("PASS", "WATCHDOG"), res.detail)
+        if res.verdict == "WATCHDOG":
+            self.assertIn("no progress", res.detail)
+            self.assertTrue(os.path.exists(os.path.join(work, "qemu.stacks")) or not qemu.shutil.which("gdb"))
