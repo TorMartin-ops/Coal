@@ -35,6 +35,9 @@
 #ifndef EOPNOTSUPP
 #define EOPNOTSUPP  95
 #endif
+#ifndef ENODATA
+#define ENODATA     61
+#endif
 
 #define AT_FDCWD        (-100)
 #define AT_EMPTY_PATH   0x1000

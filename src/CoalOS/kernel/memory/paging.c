@@ -33,18 +33,33 @@ void paging_flush_tlb(void) {
     write_cr3(read_cr3());
 }
 
-/* The table that `entry` points to, allocating a zeroed one if absent and `create` is set. */
+/* The table that `entry` points to, allocating a zeroed one if absent and `create` is set. The kernel is preemptible and
+ * the kernel page tables are changed without a lock (stacks, ioremap, kfence), so two tasks can both find the entry empty:
+ * the table is published with a compare-and-swap and the loser uses the winner's, instead of replacing it (and with it
+ * every mapping the winner had already put there). */
 static pte_t *next_table(pte_t *entry, uintptr_t vaddr, bool create) {
-    if (!(*entry & PAGE_PRESENT)) {
+    pte_t e = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+
+    if (!(e & PAGE_PRESENT)) {
         if (!create)
             return NULL;
         uintptr_t table = frame_alloc_zeroed();
         if (!table)
             return NULL;
+        pte_t want = table | PAGE_PRESENT | PAGE_RW | (vaddr < USER_SPACE_MAX ? PAGE_USER : 0);
+        pte_t none = 0;
+
         /* Published only once the table is zeroed. */
-        *entry = table | PAGE_PRESENT | PAGE_RW | (vaddr < USER_SPACE_MAX ? PAGE_USER : 0);
+        if (__atomic_compare_exchange_n(entry, &none, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            e = want;
+        } else {
+            put_frame(table);                   /* somebody else was first */
+            e = none;
+            if (!(e & PAGE_PRESENT))
+                return NULL;
+        }
     }
-    return (*entry & PAGE_HUGE) ? NULL : table_at(*entry);
+    return (e & PAGE_HUGE) ? NULL : table_at(e);
 }
 
 pte_t *paging_pte(void *pd, uintptr_t vaddr, bool create) {

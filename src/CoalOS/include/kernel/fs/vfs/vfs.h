@@ -237,6 +237,7 @@ struct inode_ops {
 #define SB_NOCACHE    2u                /* forget unreferenced dentries at once (procfs) */
 #define SB_PINNED     4u                /* dentries are the directory: tmpfs */
 #define SB_RDONLY     8u
+#define SB_XATTR      32u               /* extended attributes are kept (in the inode, by xattr.c) */
 #define SB_LEGACY     16u               /* path-based driver: attributes come from the driver on every stat */
 
 struct super_block {
@@ -265,6 +266,7 @@ struct inode {
     struct file_lock *locks;            /* flock and record locks (flock.c), guarded by flock_lock */
     void         *sock;                 /* bound AF_UNIX socket of an S_IFSOCK inode */
     void         *fifo;                 /* pipe state of an S_IFIFO inode while it is open */
+    struct xattr *xattrs;               /* extended attributes (xattr.c), guarded by the inode lock */
 };
 
 #define D_PIN    1u                     /* the tree holds a reference (tmpfs) */
@@ -399,6 +401,15 @@ extern struct path vfs_root;            /* the root directory every process sees
 extern mutex_t vfs_rename_lock;
 int  vfs_walk(const struct path *start, const char *name, unsigned flags, struct nameidata *nd);
 int  vfs_lookup_child(struct path *dir, const char *name, size_t len, struct dentry **out);
+/* Extended attributes. Names are complete ("user.x"); sizes follow getxattr(2): size 0 asks for the length, ERANGE if too small. */
+#define XATTR_CREATE  1
+#define XATTR_REPLACE 2
+long vfs_getxattr(struct inode *i, const char *name, void *buf, size_t size);
+long vfs_setxattr(struct inode *i, const char *name, const void *val, size_t len, int flags);
+long vfs_listxattr(struct inode *i, char *buf, size_t size);
+long vfs_removexattr(struct inode *i, const char *name);
+void xattr_free(struct inode *i);
+
 int  inode_permission(const struct inode *i, int mask);
 int  inode_permission_real(const struct inode *i, int mask);       /* with the real ids, for access(2) */
 bool fs_is_root(void);                                             /* the caller is privileged */

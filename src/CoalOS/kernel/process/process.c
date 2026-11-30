@@ -3,6 +3,9 @@
  * exec and the user stack live in exec.c, signals in signal.c.
  */
 #include <kernel/process/process.h>
+#include <kernel/cpu/msr.h>
+#define LOG_MODULE "process"
+#include <kernel/core/log.h>
 #include <kernel/process/fpu.h>
 #include <kernel/process/exec.h>
 #include <kernel/process/signal.h>
@@ -83,6 +86,11 @@ static bool kstack_alloc(pcb_t *p) {
             return false;
         }
     }
+    for (int i = 0; i < KSTACK_PAGES; i++) {            /* the mapping just made must be there */
+        pte_t *pte = paging_pte(kpd, va + PAGE_SIZE * (i + 1), false);
+
+        KERNEL_ASSERT(pte && (*pte & PAGE_PRESENT), "new kernel stack page not mapped");
+    }
     p->kernel_stack_vaddr_top = (void *)(va + KSTACK_SLOT);
     return true;
 }
@@ -94,6 +102,8 @@ static void kstack_free_pages(pcb_t *p) {
     if (!p->kernel_stack_vaddr_top) return;
     paging_unmap_range(kpd, va + PAGE_SIZE, KSTACK_PAGES * PAGE_SIZE);   /* drops the frames */
     flags = local_irq_save();
+    for (unsigned i = 0; i < kstack_nfree; i++)
+        KERNEL_ASSERT(kstack_free[i] != va, "kernel stack freed twice");
     if (kstack_nfree < KSTACK_FREE_MAX) kstack_free[kstack_nfree++] = va;
     local_irq_restore(flags);
     p->kernel_stack_vaddr_top = NULL;
@@ -396,6 +406,17 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
     child->robust_list = 0;
     if (fl & CLONE_CHILD_CLEARTID) child->clear_child_tid = a->child_tid;
     fpu_fork(child, parent);
+#ifdef COAL_DEBUG_KERNEL
+    {                                                   /* diagnostics for a lost kernel stack mapping */
+        uintptr_t a = (uintptr_t)user_regs_of(child);
+        pte_t *k = paging_pte((void *)g_kernel_page_directory_phys, a, false);
+        pte_t *c = paging_pte((void *)(uintptr_t)read_cr3(), a, false);
+
+        if (!k || !(*k & PAGE_PRESENT) || !c || !(*c & PAGE_PRESENT))
+            LOG_ERROR("kstack %lx lost: kernel pte %lx, current pte %lx, cr3 %lx kpd %lx", (unsigned long)a, k ? (unsigned long)*k : 0ul,
+                      c ? (unsigned long)*c : 0ul, (unsigned long)read_cr3(), (unsigned long)g_kernel_page_directory_phys);
+    }
+#endif
     *user_regs_of(child) = *regs;
     user_regs_of(child)->rax = 0;
     if (a->stack) user_regs_of(child)->rsp = a->stack;

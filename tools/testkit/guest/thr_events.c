@@ -339,6 +339,34 @@ static void test_proc_fd(void) {
     close(o); close(f1); close(f2); close(fd); close(w); close(pp[0]); close(pp[1]);
 }
 
+/* Extended attributes on tmpfs: set, get, list, remove, flags, size probing. */
+#include <sys/xattr.h>
+static void test_xattr(void) {
+    char name[64], buf[64], list[256];
+    snprintf(name, sizeof name, "/tmp/xattr.%d", (int)getpid());
+    int fd = open(name, O_CREAT | O_RDWR, 0600);
+
+    CHECK(fd >= 0);
+    CHECK(setxattr(name, "user.a", "one", 3, 0) == 0);
+    CHECK(fsetxattr(fd, "user.b", "second", 6, XATTR_CREATE) == 0);
+    CHECK(setxattr(name, "user.a", "x", 1, XATTR_CREATE) == -1 && errno == EEXIST);
+    CHECK(setxattr(name, "user.c", "x", 1, XATTR_REPLACE) == -1 && errno == ENODATA);
+    CHECK(setxattr(name, "user.a", "uno", 3, XATTR_REPLACE) == 0);
+    CHECK(getxattr(name, "user.a", NULL, 0) == 3);
+    CHECK(getxattr(name, "user.a", buf, 2) == -1 && errno == ERANGE);
+    CHECK(fgetxattr(fd, "user.a", buf, sizeof buf) == 3 && !memcmp(buf, "uno", 3));
+    CHECK(getxattr(name, "user.none", buf, sizeof buf) == -1 && errno == ENODATA);
+    CHECK(listxattr(name, NULL, 0) == (ssize_t)(7 + 7));
+    CHECK(listxattr(name, list, sizeof list) == 14 && !memcmp(list, "user.a\0user.b\0", 14));
+    CHECK(setxattr(name, "bogus", "x", 1, 0) == -1 && errno == EOPNOTSUPP);
+    CHECK(removexattr(name, "user.a") == 0 && removexattr(name, "user.a") == -1 && errno == ENODATA);
+    CHECK(listxattr(name, list, sizeof list) == 7);
+    CHECK(lsetxattr(name, "security.k", "v", 1, 0) == 0);
+    close(fd);
+    unlink(name);
+    CHECK(getxattr("/", "user.a", buf, sizeof buf) == -1 && (errno == ENODATA || errno == EOPNOTSUPP));
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -552,6 +580,7 @@ int main(void) {
     RUN(test_epoll_edge_all_kinds);
     RUN(test_epoll_edge_per_object);
     RUN(test_proc_fd);
+    RUN(test_xattr);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);
