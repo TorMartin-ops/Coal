@@ -7,6 +7,7 @@ pty that is bridged to a unix socket, in place of QEMU's COM2.
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -249,8 +250,11 @@ class EndToEnd(unittest.TestCase):
     def test_run_kills_the_whole_process_group_on_timeout(self):
         err, text = self.c.tool("coal_run", command="sleep 3137 & sleep 3138 | sleep 3139", timeout_ms=500)
         self.assertIn("timed out", text)
-        left = subprocess.run(["pgrep", "-f", "^sleep 313[789]$"], stdout=subprocess.PIPE).stdout
-        self.assertEqual(left, b"")
+        # The contract: when the timed-out reply arrives, no process of the job's group is left. Checked at once, with no
+        # retry. A killed process nobody has reaped yet (state Z, empty command line) is not running and does not count.
+        ps = subprocess.run(["ps", "-eo", "pid=,stat=,args="], stdout=subprocess.PIPE, text=True).stdout
+        left = [l for l in ps.splitlines() if re.search(r"sleep 313[789]$", l) and not l.split(None, 2)[1].startswith("Z")]
+        self.assertEqual(left, [])
 
     def test_background_job_does_not_hold_the_call(self):
         import time
