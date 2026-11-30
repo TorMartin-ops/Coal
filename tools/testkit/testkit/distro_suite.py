@@ -174,7 +174,8 @@ def _same_as_host(script):
         a, b = got.strip().splitlines(), want.strip().splitlines()
         for i, (x, y) in enumerate(zip(a, b)):
             if x != y:
-                return "output differs from the host at line %d: guest %r, host %r" % (i + 1, x, y)
+                return "output differs from the host at line %d: guest %r, host %r; the guest went on:\n    %s" % (
+                    i + 1, x, y, "\n    ".join(a[i + 1:i + 25]))
         return "output length differs from the host: guest %d lines, host %d lines" % (len(a), len(b))
     return check
 

@@ -15,6 +15,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/process/process.h>
 #include <kernel/process/rlimit.h>
+#include <kernel/process/stalldump.h>
 #include <kernel/lib/string.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/cpu/linux_abi.h>
@@ -25,7 +26,7 @@
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL };
 
 struct node {
     enum kind kind;
@@ -111,6 +112,9 @@ static size_t render(const struct node *n, char *out) {
         }
     case K_CPUINFO:
         return (size_t)pf(out, SNAPSHOT_MAX, "processor\t: 0\nvendor_id\t: Coal\nmodel name\t: Coal virtual CPU\n");
+    case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
+        stall_dump("proc", NULL);
+        return 0;
     case K_PIDMAX:
         return (size_t)pf(out, SNAPSHOT_MAX, "32768\n");
     case K_MAPS: {                                  /* the calling process's own address space (see open_node) */
@@ -186,6 +190,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
 
     if (nc > 0) {
         if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "cpuinfo", 7)) kind = K_CPUINFO;
+        else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "stalldump", 9)) kind = K_STALL;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;

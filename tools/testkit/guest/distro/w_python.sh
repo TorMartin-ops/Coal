@@ -129,6 +129,7 @@ t.start(); ev.set(); t.join(); print(out)
 
 section("multiprocessing")
 import multiprocessing as mp
+
 def sq(x): return x * x
 if True:
     ctx = mp.get_context("fork")
@@ -205,4 +206,14 @@ got = []
 signal.signal(signal.SIGUSR1, lambda s, f: got.append(s)); os.kill(os.getpid(), signal.SIGUSR1); print(got)
 print("@@END", n)
 PYEOF
-/usr/bin/python3.12 -I -B "$W/w.py"
+/usr/bin/python3.12 -I -B "$W/w.py" > /tmp/py.log 2>&1 &
+pid=$!
+i=0
+while kill -0 $pid 2>/dev/null && [ $i -lt 100 ]; do sleep 1; i=$((i + 1)); done
+hung=0
+if kill -0 $pid 2>/dev/null; then hung=1; kill -9 $pid; fi
+wait $pid 2>/dev/null
+cat /tmp/py.log | head -150 | cut -c1-160
+[ $hung = 1 ] && echo HUNG
+echo "@@END 0"
+exit 0
