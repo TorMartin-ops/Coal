@@ -67,10 +67,12 @@ static int file_sync(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char
             vma_struct_t *c = rb_entry(n, vma_struct_t, rb_node);
             if (c->vm_end > a) { v = c; break; }
         }
+        while (v && v->vm_start < end && (!shared_file(v) || (only && v->name != only))) {    /* skip the others in this pass, not one tree walk each */
+            struct rb_node *nx = rb_node_next(&v->rb_node);
+            v = nx ? rb_entry(nx, vma_struct_t, rb_node) : NULL;
+        }
         if (!v || v->vm_start >= end) {
             more = false;
-        } else if (!shared_file(v) || (only && v->name != only)) {
-            a = v->vm_end;
         } else {
             if (a < v->vm_start)
                 a = v->vm_start;

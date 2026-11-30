@@ -9,6 +9,8 @@
  * then takes the lock). A waker marks the waiter woken and wakes its task under the lock; the waiter only returns
  * after it has seen the mark or has removed itself, so its stack node never outlives the waker's use of it.
  */
+#define LOG_MODULE "futex"
+#include <kernel/core/log.h>
 #include <kernel/process/futex.h>
 #include <kernel/process/signal.h>
 #include <kernel/drivers/timer/clock.h>
@@ -61,6 +63,14 @@ static struct bucket *bucket_of(const struct futex_key *k) {
 
     if (!g_hash_ready) hash_init();
     return &g_hash[h >> 58];
+}
+
+void futex_dump(void) {
+    if (!g_hash_ready) return;
+    for (int i = 0; i < BUCKETS; i++)
+        for (struct futex_q *q = g_hash[i].head; q; q = q->next)
+            LOG_WARN("  futex waiter tid %u key mm %p addr %#lx%s", q->task && q->task->process ? (unsigned)q->task->process->pid : 0, q->key.mm,
+                (unsigned long)q->key.addr, q->key.mm ? "" : " (shared, physical)");
 }
 
 static bool key_eq(const struct futex_key *a, const struct futex_key *b) { return a->mm == b->mm && a->addr == b->addr; }

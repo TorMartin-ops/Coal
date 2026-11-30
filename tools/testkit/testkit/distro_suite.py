@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -103,12 +104,27 @@ def _listed(group):
         return [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
 
-def image(base_disk, groups=("bash", "coreutils", "git", "gcc")):
+def _stamp_pycs(root, epoch):
+    """The image gives every file the build epoch as its mtime, and Python only trusts a timestamp-based .pyc whose recorded
+    source mtime equals the source's; without this every import would be compiled again in the guest."""
+    for d, _, names in os.walk(root):
+        for n in names:
+            if not n.endswith(".pyc"):
+                continue
+            path = os.path.join(d, n)
+            with open(path, "r+b") as f:
+                head = f.read(16)
+                if len(head) == 16 and head[4:8] == b"\0\0\0\0":      # flags 0: validated by source mtime and size
+                    f.seek(8)
+                    f.write(struct.pack("<I", epoch & 0xFFFFFFFF))
+
+
+def image(base_disk, groups=("bash", "coreutils", "git", "gcc", "python")):
     """The base disk's files plus the staged tree on a bigger ext2 image, cached per base disk, tree and size."""
     from . import ext2img
     names = sorted({n for g in groups for n in PROGRAMS[g]})
     tree, tkey = _tree(names, {g: h for grp in groups for g, h in EXTRA.get(grp, {}).items()}, [p for grp in groups for p in _listed(grp)])
-    key = hashlib.sha256(("%s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
+    key = hashlib.sha256(("pyc1 %s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
     img = os.path.join(CACHE, "image-ext2-%dm.img" % IMAGE_MB)
     os.makedirs(CACHE, exist_ok=True)
     with open(img + ".lock", "w") as lock:
@@ -118,6 +134,7 @@ def image(base_disk, groups=("bash", "coreutils", "git", "gcc")):
         with tempfile.TemporaryDirectory(dir=CACHE) as t:
             extra = os.path.join(t, "extra")
             shutil.copytree(tree, extra, symlinks=True, ignore=shutil.ignore_patterns("done", "manifest.json"))
+            _stamp_pycs(extra, ext2img.mkext2().EPOCH)
             ext2img.rebuild(base_disk, img, extra, size_mib=IMAGE_MB)
         with open(img + ".key", "w") as f:
             f.write(key)
@@ -157,7 +174,8 @@ def _same_as_host(script):
         a, b = got.strip().splitlines(), want.strip().splitlines()
         for i, (x, y) in enumerate(zip(a, b)):
             if x != y:
-                return "output differs from the host at line %d: guest %r, host %r" % (i + 1, x, y)
+                return "output differs from the host at line %d: guest %r, host %r; the guest went on:\n    %s" % (
+                    i + 1, x, y, "\n    ".join(a[i + 1:i + 25]))
         return "output length differs from the host: guest %d lines, host %d lines" % (len(a), len(b))
     return check
 
@@ -165,7 +183,7 @@ def _same_as_host(script):
 def tests():
     from .difftest_suites import Files
     out = []
-    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300)):
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120), ("git", "w_git.sh", 180), ("gcc", "w_gcc.sh", 300), ("python", "w_python.sh", 300)):
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
                                                         files=files, image=image),

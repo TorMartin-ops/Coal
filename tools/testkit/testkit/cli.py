@@ -39,7 +39,8 @@ def parse(argv):
     ap.add_argument("--out", default=None, help="results directory (default build/testkit-results)")
     ap.add_argument("--json", metavar="FILE")
     ap.add_argument("--junit", metavar="FILE")
-    ap.add_argument("--no-repro", action="store_true", help="do not record and replay failures")
+    ap.add_argument("--no-repro", action="store_true", help="do not record and replay failures (the logs of a failure are still saved)")
+    ap.add_argument("--no-record", action="store_true", help="save the logs and inputs of a failure but skip the record/replay run")
     ap.add_argument("--replay", metavar="BUNDLE", help="replay a repro bundle (add --gdb to attach gdb)")
     ap.add_argument("--gdb", action="store_true")
     return ap.parse_args(argv)
@@ -158,10 +159,10 @@ def main(argv=None):
 
     def one(t):
         r = runner.run_test(t, ctx)
-        if runner.is_bad(r) and ctx.repro:
+        if runner.is_bad(r):
             ctx.lease().release()
             try:
-                r.bundle = repro.make_bundle(t, ctx, r, os.path.join(out_dir, "repro"), started)
+                r.bundle = repro.make_bundle(t, ctx, r, os.path.join(out_dir, "repro"), started, record=ctx.repro and not args.no_record)
             except Exception as e:                      # a broken bundle must not hide the failure itself
                 r.detail += "  (repro bundle failed: %s)" % e
         with lock:

@@ -18,6 +18,7 @@
 #include <sys/signalfd.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -367,6 +368,52 @@ static void test_xattr(void) {
     CHECK(getxattr("/", "user.a", buf, sizeof buf) == -1 && (errno == ENODATA || errno == EOPNOTSUPP));
 }
 
+/* A shared writable file mapping makes every read and write of any file consult the address spaces that hold one. With
+ * several address spaces of a few hundred mappings each, reads must stay cheap (they were quadratic in the mappings, which
+ * made everything crawl once a process had made a multiprocessing-style semaphore). */
+static void test_shared_map_read_cost(void) {
+    char name[64], other[64], buf[4096];
+    snprintf(name, sizeof name, "/tmp/shm.%d", (int)getpid());
+    snprintf(other, sizeof other, "/tmp/rd.%d", (int)getpid());
+    int fd = open(name, O_CREAT | O_RDWR, 0600), rd = open(other, O_CREAT | O_RDWR, 0600);
+
+    CHECK(fd >= 0 && rd >= 0 && ftruncate(fd, 4096) == 0);
+    memset(buf, 7, sizeof buf);
+    CHECK(pwrite(rd, buf, sizeof buf, 0) == (ssize_t)sizeof buf);
+    char *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(shared != MAP_FAILED);
+    CHECK(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, rd, 0) != MAP_FAILED);      /* the file that is read is mapped too, like a library */
+    for (int i = 0; i < 400; i++)                                    /* many neighbouring mappings with different protections */
+        CHECK(mmap(NULL, 4096, (i & 1) ? PROT_READ : PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED);
+    pid_t kids[3];
+    int gate[2];
+    CHECK(pipe(gate) == 0);
+    for (int k = 0; k < 3; k++) {
+        kids[k] = fork();
+        if (kids[k] == 0) {
+            char c;
+            close(gate[1]);
+            (void)read(gate[0], &c, 1);                              /* holds its copy of the mappings until released */
+            _exit(0);
+        }
+    }
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 3000; i++)
+        if (pread(rd, buf, sizeof buf, 0) != (ssize_t)sizeof buf) { CHECK(0); break; }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    CHECK(ms < 8000);
+    if (ms >= 8000) printf("  3000 reads took %ld ms\n", ms);
+    close(gate[1]);
+    for (int k = 0; k < 3; k++) waitpid(kids[k], NULL, 0);
+    munmap(shared, 4096);
+    close(fd);
+    close(rd);
+    unlink(name);
+    unlink(other);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -581,6 +628,7 @@ int main(void) {
     RUN(test_epoll_edge_per_object);
     RUN(test_proc_fd);
     RUN(test_xattr);
+    RUN(test_shared_map_read_cost);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);
