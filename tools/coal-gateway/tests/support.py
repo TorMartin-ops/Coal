@@ -101,8 +101,8 @@ class QemuAgent:
             ["qemu-system-x86_64", "-display", "none", "-m", "128", "-snapshot", "-nic", "none", "-no-reboot",
              "-pidfile", os.path.join(self.tmp, "qemu.pid"),
              "-serial", "file:" + os.path.join(self.tmp, "com1.log")] + self.boot_args(),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-            env=dict(os.environ, TMPDIR=self.tmp))
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(os.path.join(self.tmp, "qemu.err"), "wb"),
+            start_new_session=True, env=dict(os.environ, TMPDIR=self.tmp))
 
     def boot_args(self):
         return ["-kernel", os.path.join(self.build, "kernel.bin"), "-append", "root=vda",
@@ -118,8 +118,28 @@ class QemuAgent:
         while not os.path.exists(self.socket) and time.monotonic() < end:
             time.sleep(0.05)
         if not c.wait_ready(deadline, lambda: self.proc.poll() is None):
-            raise AssertionError("agentd did not answer; kernel log:\n" + self.log())
+            raise AssertionError("agentd did not answer; kernel log:\n" + self.log() + self.qemu_state())
         return c
+
+    def qemu_state(self):
+        """What QEMU itself says: exit status, its stderr, and where its threads are (a silent hang is otherwise a mystery)."""
+        out = "\nQEMU: pid %d, exit status %s" % (self.proc.pid, self.proc.poll())
+        try:
+            with open(os.path.join(self.tmp, "qemu.err"), errors="replace") as f:
+                out += "\nQEMU stderr: " + f.read()[-1000:]
+        except OSError:
+            pass
+        if self.proc.poll() is None:
+            for tid in sorted(os.listdir("/proc/%d/task" % self.proc.pid))[:8]:
+                try:
+                    base = "/proc/%d/task/%s/" % (self.proc.pid, tid)
+                    with open(base + "stat") as f:
+                        st = f.read().rsplit(")", 1)[1].split()[0]
+                    with open(base + "wchan") as f:
+                        out += "\n  thread %s state %s wchan %s" % (tid, st, f.read() or "-")
+                except OSError:
+                    pass
+        return out
 
     def log(self):
         try:

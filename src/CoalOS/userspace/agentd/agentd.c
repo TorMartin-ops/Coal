@@ -1225,7 +1225,63 @@ static void finish_exec(struct job *j) {
     mzero(j, sizeof *j);                       /* an exec call leaves nothing behind */
 }
 
+static char dent_buf[4096];
+static long slurp(const char *path, char *buf, size_t cap);
+
+/* True while a process of group `pgid` is running. A zombie nobody has reaped yet (a member whose parent died: the host's init
+ * may not reap at all) is dead and does not count. Reads /proc/<pid>/stat: "pid (comm) S ppid pgrp ..." */
+static int group_running(long pgid) {
+    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return SYS2(SYS_KILL, -pgid, 0) != -3;           /* no procfs: the group exists as long as kill finds it */
+    int alive = 0;
+    for (;;) {
+        long n = SYS3(SYS_GETDENTS64, fd, dent_buf, sizeof dent_buf);
+        if (n <= 0) break;
+        for (long off = 0; off < n && !alive;) {
+            struct dirent64 *d = (struct dirent64 *)(dent_buf + off);
+            off += d->d_reclen;
+            const char *name = d->d_name;
+            size_t nl = slen(name), k = 0;
+            if (!nl || nl > 10) continue;
+            while (k < nl && name[k] >= '0' && name[k] <= '9') k++;
+            if (k != nl) continue;
+            char path[32] = "/proc/", buf[200];
+            mcopy(path + 6, name, nl);
+            mcopy(path + 6 + nl, "/stat", 6);
+            long len = slurp(path, buf, sizeof buf - 1);
+            if (len <= 0) continue;                               /* gone */
+            buf[len] = 0;
+            char *p = buf + len;
+            while (p > buf && *p != ')') p--;                    /* the command name may contain ')' */
+            if (*p != ')' || p[1] != ' ') continue;
+            char state = p[2];
+            char *q = p + 4;
+            long ppid = 0, pg = 0;
+            if (parse_int(&q, &ppid) < 0) continue;
+            while (*q == ' ') q++;
+            if (parse_int(&q, &pg) < 0) continue;
+            if (pg == pgid && state != 'Z' && state != 'X') alive = 1;
+        }
+        if (alive) break;
+    }
+    SYS1(SYS_CLOSE, fd);
+    return alive;
+}
+
+/* A job killed for a timeout or a cancel is reported only when its whole process group has stopped running: SIGKILL to a group
+ * is delivered one process at a time, so the leader can be reaped while members still run. Bounded (2 s): a member stuck in
+ * the kernel must not hold the reply for long. */
+static void wait_group_gone(struct job *j) {
+    if (j->kill_reason != KILL_TIMEOUT && j->kill_reason != KILL_CANCEL) return;
+    for (int i = 0; i < 1000; i++) {
+        if (!group_running(j->pid)) return;
+        if (i % 50 == 49) SYS2(SYS_KILL, -j->pid, SIGKILL);       /* a member forked after the first signal */
+        msleep(2);
+    }
+}
+
 static void job_exited(struct job *j, int status) {
+    wait_group_gone(j);
     j->status = status;
     j->end_ms = now_ms();
     j->state = J_DONE;
