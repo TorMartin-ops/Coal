@@ -392,10 +392,11 @@ static void test_xattr(void) {
     CHECK(remx(P("x"), "user.one") == 0);
     CHECK(remx(P("x"), "user.two") == 0);
     CHECK(remx(P("x"), "security.sel") == 0);
+    sync();
     CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree);                /* the last removal gave the block back */
     CHECK(setx(P("x"), "user.again", "1", 1, 0) == 0 && unlink(P("x")) == 0);
     sync();
-    CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree);                /* unlink frees the block too */
+    CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree + 1);            /* unlink frees the file's data block and the attribute block */
 }
 
 int main(int argc, char **argv) {
