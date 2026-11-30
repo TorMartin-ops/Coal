@@ -309,25 +309,45 @@ static void test_clone_bases(void) {
 // H3: the user's GS base is never read through a swapgs window
 //============================================================================
 
-static void test_gsbase_race(void) {
+/* Sets and reads back both user bases, `iters` times. A task switch landing between the kernel's read of the CPU's bases
+ * and its write back used to store the old value over the new one, so this runs in several processes at once: every
+ * process is preempted for the others. Returns 0 when every read-back matched. */
+static int gsbase_loop(unsigned long iters, unsigned long salt) {
     static unsigned long buf[4096];
-    unsigned long got;
 
-    /* thousands of timer ticks land between these calls; a tick inside a swapgs window ran the kernel on this base */
-    for (unsigned long i = 0; i < 150000; i++) {
-        unsigned long want = (unsigned long)&buf[i & 1023];
+    for (unsigned long i = 0; i < iters; i++) {
+        unsigned long want_gs = (unsigned long)&buf[(i + salt) & 1023];
+        unsigned long want_fs = (unsigned long)&buf[2048 + ((i * 7 + salt) & 1023)];
+        unsigned long got_gs = 0, got_fs = 0;
+        long r1 = __sc(SYS_ARCH_PRCTL, i & 1 ? 0x1001 : 0x1002, i & 1 ? want_gs : want_fs, 0, 0, 0);
+        long r2 = __sc(SYS_ARCH_PRCTL, i & 1 ? 0x1002 : 0x1001, i & 1 ? want_fs : want_gs, 0, 0, 0);
+        long r3 = __sc(SYS_ARCH_PRCTL, 0x1004, (long)&got_gs, 0, 0, 0);
+        long r4 = __sc(SYS_ARCH_PRCTL, 0x1003, (long)&got_fs, 0, 0, 0);
 
-        long r1 = __sc(SYS_ARCH_PRCTL, 0x1001, want, 0, 0, 0);
-        long r2 = r1 ? 0 : __sc(SYS_ARCH_PRCTL, 0x1004, (long)&got, 0, 0, 0);
-
-        if (r1 || r2 || got != want) {
-            printf("sec_test: gsbase_race: iteration %lu set=%ld get=%ld want=%#lx got=%#lx\n", i, r1, r2, want, got);
-            CHECK(0);
-            return;
+        if (r1 || r2 || r3 || r4 || got_gs != want_gs || got_fs != want_fs) {
+            printf("sec_test: gsbase_race: iteration %lu rc=%ld/%ld/%ld/%ld gs want=%#lx got=%#lx fs want=%#lx got=%#lx\n",
+                   i, r1, r2, r3, r4, want_gs, got_gs, want_fs, got_fs);
+            return 1;
         }
     }
-    CHECK(1);
     __sc(SYS_ARCH_PRCTL, 0x1001, 0, 0, 0, 0);
+    __sc(SYS_ARCH_PRCTL, 0x1002, 0, 0, 0, 0);
+    return 0;
+}
+
+static void test_gsbase_race(void) {
+    pid_t kid[2];
+    int st, bad = 0;
+
+    /* thousands of timer ticks land between these calls; a tick inside a swapgs window ran the kernel on this base */
+    for (int k = 0; k < 2; k++) {
+        kid[k] = fork();
+        if (kid[k] == 0) _exit(gsbase_loop(60000, 100 * (k + 1)));
+    }
+    bad |= gsbase_loop(60000, 0);
+    for (int k = 0; k < 2; k++)
+        if (kid[k] < 0 || waitpid(kid[k], &st, 0) != kid[k] || !WIFEXITED(st) || WEXITSTATUS(st)) bad = 1;
+    CHECK(!bad);
 }
 
 //============================================================================
