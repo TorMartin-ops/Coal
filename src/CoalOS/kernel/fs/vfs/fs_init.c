@@ -11,6 +11,7 @@
 #include <kernel/lib/string.h>
 #include <kernel/fs/vfs/fs_init.h>
 #include <kernel/fs/vfs/vfs.h>
+#include <kernel/memory/mapcache.h>
 #include <kernel/fs/fat/fat.h>
 #include <kernel/fs/ext2.h>
 #include <kernel/fs/devfs.h>
@@ -59,6 +60,7 @@ static void flusher(void) {
     for (;;) {
         sleep_ms(g_flush_ms);
         vfs_sync();
+        mc_close_idle();
     }
 }
 

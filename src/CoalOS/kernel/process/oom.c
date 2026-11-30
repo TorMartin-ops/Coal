@@ -13,6 +13,7 @@
 #include <kernel/process/signal.h>
 #include <kernel/memory/mm.h>
 #include <kernel/fs/vfs/page_cache.h>
+#include <kernel/memory/mapcache.h>
 #include <kernel/core/log.h>
 #include <kernel/drivers/wait.h>
 #include <kernel/drivers/timer/pit.h>
@@ -74,7 +75,7 @@ bool oom_make_room(void) {
     size_t most = 0;
     bool dying = false;
 
-    if (pc_shrink(OOM_CACHE_PAGES)) return true;       /* cached file pages go before any process does */
+    if (pc_shrink(OOM_CACHE_PAGES) || mc_shrink(OOM_CACHE_PAGES)) return true;   /* cached file pages go before any process does */
 
     if (!me || going_away(me->tg)) return false;       /* nothing to wait for if we are doomed */
     uintptr_t irq = tasklist_lock();                    /* choose, mark and wait as one step: no lost wake-up, no second pick */

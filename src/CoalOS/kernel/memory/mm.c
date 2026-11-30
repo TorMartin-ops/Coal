@@ -6,6 +6,8 @@
 #include <kernel/memory/mm.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/frame.h>
+#include <kernel/memory/mapcache.h>
+#include <kernel/memory/paging_fault.h>
 #include <kernel/process/oom.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
@@ -58,7 +60,21 @@ static vma_struct_t *overlap(mm_struct_t *mm, uintptr_t start, uintptr_t end) {
     return rbtree_find_overlap(mm->vma_tree.root, start, end);
 }
 
-static vma_struct_t *insert_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, uint32_t vm_flags) {
+/* Frees a VMA that is no longer in the tree: a file mapping stops counting as a user of its page cache. */
+static void vma_free(vma_struct_t *v) {
+    if (v->inode)
+        mc_map_put(v->inode);
+    kfree(v);
+}
+
+/* A copy of a VMA (split) maps the same file once more. */
+static void vma_copied(vma_struct_t *v) {
+    if (v->inode)
+        mc_map_get(v->inode);
+}
+
+static vma_struct_t *insert_locked_file(mm_struct_t *mm, uintptr_t start, uintptr_t end, uint32_t vm_flags,
+                                        const struct vm_filemap *fm) {
     if (overlap(mm, start, end))
         return NULL;
     vma_struct_t *v = vma_alloc();
@@ -68,8 +84,17 @@ static vma_struct_t *insert_locked(mm_struct_t *mm, uintptr_t start, uintptr_t e
     v->vm_end = end;
     v->vm_flags = vm_flags;
     v->page_prot = prot_of(vm_flags);
+    if (fm) {
+        v->inode = fm->inode;
+        v->pgoff = fm->pgoff;
+        v->name = fm->name;
+    }
     vma_link(mm, v);
     return v;
+}
+
+static vma_struct_t *insert_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, uint32_t vm_flags) {
+    return insert_locked_file(mm, start, end, vm_flags, NULL);
 }
 
 /* --- Lifetime ---------------------------------------------------------------- */
@@ -89,11 +114,10 @@ mm_struct_t *create_mm(void *pgd_phys) {
 
 static void free_vma_cb(vma_struct_t *v, void *unused) {
     (void)unused;
-    kfree(v);
+    vma_free(v);
 }
 
 void destroy_mm(mm_struct_t *mm) {
-    mm_file_unregister(mm);
     if (!mm)
         return;
     rbtree_postorder_traverse(mm->vma_tree.root, free_vma_cb, NULL);
@@ -125,7 +149,7 @@ size_t mm_total_vm(mm_struct_t *mm) {
 static bool populate_shared(mm_struct_t *mm) {
     for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n; n = rb_node_next(n)) {
         vma_struct_t *v = rb_entry(n, vma_struct_t, rb_node);
-        if (!(v->vm_flags & VM_SHARED))
+        if (!(v->vm_flags & VM_SHARED) || (v->vm_flags & VM_FILEMAP))      /* file pages are in the page cache */
             continue;
         for (uintptr_t a = v->vm_start; a < v->vm_end; a += PAGE_SIZE) {
             pte_t *pte = paging_pte(mm->pgd_phys, a, true);
@@ -173,6 +197,8 @@ mm_struct_t *dup_mm(mm_struct_t *parent) {
         if (cv) {
             cv->name = pv->name;
             cv->pgoff = pv->pgoff;
+            cv->inode = pv->inode;
+            vma_copied(cv);
         }
         if (!cv) {
             spinlock_release_irqrestore(&parent->lock, flags);
@@ -276,9 +302,10 @@ static int remove_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, vma_st
     while ((v = overlap(mm, start, end)) != NULL) {
         if (v->vm_start >= start && v->vm_end <= end) {
             vma_unlink(mm, v);
-            kfree(v);
+            vma_free(v);
         } else if (v->vm_start < start && v->vm_end > end) {
             **spare = *v;
+            vma_copied(*spare);
             (*spare)->vm_start = end;
             (*spare)->pgoff += end - v->vm_start;
             v->vm_end = start;
@@ -312,7 +339,7 @@ int remove_vma_range(mm_struct_t *mm, uintptr_t start, size_t length) {
     return rc;
 }
 
-intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags) {
+intptr_t mm_map_file_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags, const struct vm_filemap *fm) {
     uintptr_t end = start + PAGE_ALIGN_UP(length);
     if (!mm || length == 0 || (start & PAGING_OFFSET_MASK) || end < start || !user_range_ok(start, end))
         return -EINVAL;
@@ -323,7 +350,7 @@ intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t 
 
     uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
     int rc = remove_locked(mm, start, end, &spare);
-    if (!rc && !insert_locked(mm, start, end, vm_flags))
+    if (!rc && !insert_locked_file(mm, start, end, vm_flags, fm))
         rc = -ENOMEM;
     spinlock_release_irqrestore(&mm->lock, flags);
 
@@ -331,9 +358,14 @@ intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t 
     return rc ? rc : (intptr_t)start;
 }
 
+intptr_t mm_map_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags) {
+    return mm_map_file_fixed(mm, start, length, vm_flags, NULL);
+}
+
 /* Splits v at addr (inside it): v keeps the lower part, `upper` becomes the higher one. */
 static void vma_split(mm_struct_t *mm, vma_struct_t *v, uintptr_t addr, vma_struct_t *upper) {
     *upper = *v;
+    vma_copied(upper);
     upper->vm_start = addr;
     upper->pgoff += addr - v->vm_start;
     v->vm_end = addr;
@@ -382,7 +414,15 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
             if (!pte || !(*pte & PAGE_PRESENT))
                 continue;
             uint64_t keep = *pte & (PAGING_ADDR_MASK | PAGE_ACCESSED | PAGE_DIRTY | PAGE_COW);
-            *pte = keep | ((*pte & PAGE_COW) ? prot & ~PAGE_RW : prot);
+            bool cow = (*pte & PAGE_COW) != 0;
+            vma_struct_t *pv = rbtree_find_vma(mm->vma_tree.root, a);
+
+            /* A private page that still is the page cache's frame (read-only, no copy yet) must copy on write, never write through. */
+            if (!cow && pv && pv->inode && !(pv->vm_flags & VM_SHARED) && !(*pte & PAGE_RW) && (prot & PAGE_RW)) {
+                keep |= PAGE_COW;
+                cow = true;
+            }
+            *pte = keep | (cow ? prot & ~PAGE_RW : prot);
             paging_invalidate_page((void *)a);
         }
     }
@@ -433,7 +473,7 @@ out:
     return result;
 }
 
-intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags) {
+intptr_t mm_mmap_file(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags, const struct vm_filemap *fm) {
     if (len == 0)
         return -EINVAL;
     len = PAGE_ALIGN_UP(len);
@@ -461,10 +501,35 @@ intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_f
             addr = cursor;
     }
 
-    vma_struct_t *v = addr ? insert_locked(mm, addr, addr + len,
-                                           vm_flags | VM_USER | VM_ANONYMOUS) : NULL;
+    vma_struct_t *v = addr ? insert_locked_file(mm, addr, addr + len,
+                                                vm_flags | VM_USER | (fm ? 0 : VM_ANONYMOUS), fm) : NULL;
     spinlock_release_irqrestore(&mm->lock, flags);
     return v ? (intptr_t)addr : -ENOMEM;
+}
+
+intptr_t mm_mmap_anon(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags) {
+    return mm_mmap_file(mm, hint, len, vm_flags, NULL);
+}
+
+int mm_shared_file_inodes(mm_struct_t *mm, uintptr_t start, uintptr_t end, struct inode **out, int max) {
+    int n = 0;
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+
+    for (struct rb_node *nd = rb_tree_first(&mm->vma_tree); nd && n < max; nd = rb_node_next(nd)) {
+        vma_struct_t *v = rb_entry(nd, vma_struct_t, rb_node);
+        bool seen = false;
+
+        if (v->vm_end <= start || v->vm_start >= end || !v->inode || !(v->vm_flags & VM_SHARED) || !(v->vm_flags & VM_WRITE))
+            continue;
+        for (int i = 0; i < n; i++)
+            seen |= out[i] == v->inode;
+        if (!seen) {
+            mc_map_get(v->inode);                   /* keeps it alive for the caller, who calls mc_map_put */
+            out[n++] = v->inode;
+        }
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return n;
 }
 
 /* --- Faults ------------------------------------------------------------------- */
@@ -502,7 +567,8 @@ static void fault_around(pte_t *pte, uint64_t prot, uintptr_t page, uintptr_t en
 /* Make the page at `page` present (and writable if asked) with PTE flags prot.
  * `around` is the end of the VMA when neighbours may be mapped too, else 0.
  * Touches page tables only, never the VMA tree, so it runs without mm->lock. */
-static int resolve(mm_struct_t *mm, uint64_t prot, uintptr_t page, bool write, uintptr_t around) {
+static int resolve(mm_struct_t *mm, const vma_struct_t *v, uintptr_t page, bool write, uintptr_t around) {
+    uint64_t prot = v->page_prot;
     pte_t *pte = paging_pte(mm->pgd_phys, page, true);
     if (!pte)
         return VM_FAULT_OOM;
@@ -518,8 +584,15 @@ static int resolve(mm_struct_t *mm, uint64_t prot, uintptr_t page, bool write, u
     }
     if (!write || (*pte & PAGE_RW))
         return VM_FAULT_OK;                             /* nothing to do (stale TLB) */
-    if (!(*pte & PAGE_COW))
+    if (!(*pte & PAGE_COW)) {
+        if (v->inode && (v->vm_flags & VM_SHARED) && (v->vm_flags & VM_WRITE)) {      /* first write to a shared file page */
+            *pte |= PAGE_RW;
+            mc_mark_dirty(v->inode, (v->pgoff + (page - v->vm_start)) >> 12);
+            paging_invalidate_page((void *)page);
+            return VM_FAULT_OK;
+        }
         return VM_FAULT_SEGV;
+    }
 
     uintptr_t shared = *pte & PAGING_ADDR_MASK;
     uint64_t flags = (*pte & PAGING_FLAG_MASK & ~PAGE_COW) | PAGE_RW;
@@ -547,6 +620,62 @@ static bool vma_allows(const vma_struct_t *v, bool write, bool fetch) {
  * and a thread sharing the mm may fault the same page, so an unlocked demand-zero or COW fix could replace a page that
  * the other thread has already written to, or map memory that a concurrent munmap has just removed.
  * If memory is short the OOM killer frees some (outside the lock) and the fault is tried again from the lookup. */
+#define FAULT_RETRY 1                   /* internal: the mapping changed while its page was being read; look again */
+
+/* A page of a file mapping that is not present: take it from the page cache. Entered with mm->lock held (flags is what
+ * it saved) and returns with it released. The page may have to be read from disk, which sleeps, so the lock is dropped
+ * for that; the mapping is looked up again afterwards and the fault starts over if it changed meanwhile. */
+static int resolve_filemap(mm_struct_t *mm, vma_struct_t *v, uintptr_t page, bool write, uintptr_t flags) {
+    struct inode *ino = v->inode;
+    uintptr_t start = v->vm_start, end = v->vm_end;
+    uint64_t pgoff = v->pgoff, idx = (v->pgoff + (page - v->vm_start)) >> 12;
+    uint32_t vflags = v->vm_flags;
+    uintptr_t phys;
+    int rc;
+
+    mc_map_get(ino);                                    /* the mapping may go while the lock is off: keep the cache open */
+    spinlock_release_irqrestore(&mm->lock, flags);
+    rc = mc_get_page(ino, idx, &phys);
+    flags = spinlock_acquire_irqsave(&mm->lock);
+    mc_map_put(ino);
+    if (rc) {
+        spinlock_release_irqrestore(&mm->lock, flags);
+        return rc == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_BUS;
+    }
+    v = rbtree_find_vma(mm->vma_tree.root, page);
+    pte_t *pte = v && v->inode == ino && v->vm_start == start && v->vm_end == end && v->pgoff == pgoff && v->vm_flags == vflags
+                     ? paging_pte(mm->pgd_phys, page, true) : NULL;
+    if (!pte || (*pte & PAGE_PRESENT)) {                /* gone, changed, or another thread was first */
+        spinlock_release_irqrestore(&mm->lock, flags);
+        put_frame(phys);
+        return FAULT_RETRY;
+    }
+    uint64_t prot = v->page_prot;
+    if (!(vflags & VM_SHARED)) {                        /* private: read-only (copy on write) until written */
+        if (write) {
+            uintptr_t copy = frame_alloc_user();
+
+            if (!copy) {
+                spinlock_release_irqrestore(&mm->lock, flags);
+                put_frame(phys);
+                return VM_FAULT_OOM;
+            }
+            frame_copy(copy, phys);
+            *pte = copy | prot;
+            put_frame(phys);
+        } else {
+            *pte = phys | ((vflags & VM_WRITE) ? ((prot & ~(uint64_t)PAGE_RW) | PAGE_COW) : prot);
+        }
+    } else if (write && (vflags & VM_WRITE)) {          /* shared: written, so dirty */
+        *pte = phys | prot;
+        mc_mark_dirty(ino, idx);
+    } else {
+        *pte = phys | (prot & ~(uint64_t)PAGE_RW);
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return VM_FAULT_OK;
+}
+
 static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, bool neighbours) {
     int r;
 
@@ -559,8 +688,26 @@ static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, b
             spinlock_release_irqrestore(&mm->lock, flags);
             return VM_FAULT_SEGV;
         }
-        r = resolve(mm, v->page_prot, PAGE_ALIGN_DOWN(addr), write,
-                    neighbours && !(v->vm_flags & VM_GROWS_DOWN) ? v->vm_end : 0);
+        if (v->vm_flags & VM_FILEMAP) {
+            pte_t *pte = v->inode ? paging_pte(mm->pgd_phys, PAGE_ALIGN_DOWN(addr), true) : NULL;
+
+            if (!pte) {
+                spinlock_release_irqrestore(&mm->lock, flags);
+                return v->inode ? VM_FAULT_OOM : VM_FAULT_SEGV;
+            }
+            if (!(*pte & PAGE_PRESENT)) {
+                r = resolve_filemap(mm, v, PAGE_ALIGN_DOWN(addr), write, flags);        /* releases the lock */
+                if (r == FAULT_RETRY && i < 64)
+                    continue;
+                if (r == FAULT_RETRY)
+                    r = VM_FAULT_OOM;
+                if (r != VM_FAULT_OOM || i >= OOM_RETRIES || !oom_make_room())
+                    return r;
+                continue;
+            }
+        }
+        r = resolve(mm, v, PAGE_ALIGN_DOWN(addr), write,
+                    neighbours && !(v->vm_flags & (VM_GROWS_DOWN | VM_FILEMAP)) ? v->vm_end : 0);
         spinlock_release_irqrestore(&mm->lock, flags);
         if (r != VM_FAULT_OOM || i >= OOM_RETRIES || !oom_make_room())
             return r;
@@ -721,7 +868,7 @@ intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, 
         vma_struct_t *w = rbtree_find_vma(mm->vma_tree.root, a);
         if (!w)
             rc = -EFAULT;
-        else if (w->vm_flags & VM_SHARED)
+        else if (w->vm_flags & (VM_SHARED | VM_FILEMAP))
             rc = -EINVAL;
         else
             a = w->vm_end;

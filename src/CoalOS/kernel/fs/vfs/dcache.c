@@ -7,6 +7,7 @@
  * only leaves can therefore be unused, and freeing one may free a chain of parents.
  */
 #include "vfs_internal.h"
+#include <kernel/memory/mapcache.h>
 #include <kernel/drivers/timer/clock.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
@@ -49,6 +50,7 @@ void iput(struct inode *i) {
     if (!i || __atomic_sub_fetch(&i->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     if (i->ops && i->ops->evict) i->ops->evict(i);
     xattr_free(i);
+    mc_free(i);
     kfree(i);
 }
 

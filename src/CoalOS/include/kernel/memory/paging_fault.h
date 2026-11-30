@@ -21,6 +21,7 @@
 #define VM_FAULT_OK    0
 #define VM_FAULT_SEGV (-1)  /* invalid address or permission: the process deserves SIGSEGV */
 #define VM_FAULT_OOM  (-2)  /* out of memory while resolving the fault */
+#define VM_FAULT_BUS  (-3)  /* a file page beyond the end of the file (or unreadable): SIGBUS */
 
 struct isr_frame;
 

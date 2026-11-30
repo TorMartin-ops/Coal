@@ -8,6 +8,7 @@
 #define LOG_MODULE "vfs"
 #include <kernel/core/log.h>
 #include "vfs_internal.h"
+#include <kernel/memory/mapcache.h>
 #include <kernel/cpu/linux_abi.h>
 #include <kernel/drivers/timer/rtc.h>
 #include <kernel/memory/kmalloc.h>
@@ -152,6 +153,8 @@ int vfs_umount(const char *target) {
     int rc;
 
     mutex_lock(&mount_mutex);
+    mc_flush_all();
+    mc_close_idle();                                    /* files kept open for the page cache would make the mount busy */
     rc = vfs_walk(NULL, target, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &nd);
     if (rc < 0) goto out;
     m = nd.path.mnt;
@@ -186,6 +189,7 @@ out:
 }
 
 void vfs_sync(void) {
+    mc_flush_all();
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct mount *m = &mounts[i];
 
@@ -246,6 +250,7 @@ static int do_open(struct path *p, int flags, bool created, file_t **out) {
         rc = i->ops->open ? i->ops->open(d, flags, v) : -ENXIO;
         if (rc == 0 && (flags & O_TRUNC) && S_ISREG(v->type) && !created)
             rc = v->fs_driver->truncate ? v->fs_driver->truncate(v, 0) : -EINVAL;
+        if (rc == 0 && (flags & O_TRUNC) && S_ISREG(v->type) && !created) mc_truncate(i, 0);
         if (rc < 0 && v->fs_driver->close && v->data) v->fs_driver->close(v);
     }
     if (rc < 0) { kfree(f); kfree(v); return rc; }
@@ -367,6 +372,16 @@ int vfs_open(const char *path, int flags, mode_t mode, file_t **out) {
     return vfs_open_at(NULL, path, flags, mode, out);
 }
 
+int vfs_open_path(const struct path *p, int flags, file_t **out) {
+    struct path c = *p;
+    int rc;
+
+    path_get(&c);
+    rc = do_open(&c, flags, false, out);
+    if (rc < 0) path_put(&c);
+    return rc;
+}
+
 int vfs_close(file_t *f) {
     vnode_t *v = f->vnode;
     int rc = 0;
@@ -394,7 +409,7 @@ ssize_t vfs_pread(file_t *f, void *buf, size_t len, off_t pos) {
     if (S_ISDIR(v->type)) return -EISDIR;
     if (!v->fs_driver->read) return -EINVAL;
     if (len > IO_MAX) len = IO_MAX;
-    mm_file_before_read(f);
+    mc_before_io(f);
     return v->fs_driver->read(v, pos, buf, len);
 }
 
@@ -419,8 +434,9 @@ ssize_t vfs_pwrite(file_t *f, const void *buf, size_t len, off_t pos) {
             len = (size_t)(v->inode->sb->maxbytes - (uint64_t)pos);
         }
     }
+    mc_before_io(f);
     ssize_t r = v->fs_driver->write(v, pos, buf, len);
-    mm_file_after_write(f, (uint64_t)pos, r);
+    mc_after_write(f, (uint64_t)pos, r);
     return r;
 }
 
@@ -578,7 +594,11 @@ int vfs_ftruncate(file_t *f, off_t len) {
     if (!S_ISREG(v->type) || (f->flags & O_ACCMODE) == O_RDONLY) return -EINVAL;
     if ((uint64_t)len > lim) { signal_send_thread(get_current_process(), SIGXFSZ); return -EFBIG; }
     if (v->inode && (uint64_t)len > v->inode->sb->maxbytes) return -EFBIG;
-    return v->fs_driver->truncate ? v->fs_driver->truncate(v, len) : -EINVAL;
+    if (!v->fs_driver->truncate) return -EINVAL;
+    mc_before_io(f);
+    int rc = v->fs_driver->truncate(v, len);
+    if (rc == 0) mc_truncate(v->inode, (uint64_t)len);
+    return rc;
 }
 
 int vfs_fallocate(file_t *f, int mode, off_t off, off_t len) {

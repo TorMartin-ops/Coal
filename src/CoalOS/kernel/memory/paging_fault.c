@@ -35,6 +35,9 @@ void page_fault_handler(isr_frame_t *regs) {
     int r = (p && p->mm) ? mm_fault(p->mm, addr, regs->err_code) : VM_FAULT_SEGV;
     if (r == VM_FAULT_OOM) {
         signal_force(SIGKILL);                  /* mm_fault() already ran the OOM killer and logged the victim */
+    } else if (r == VM_FAULT_BUS) {
+        KLOG_WARN(LOG_MODULE, "PID %u: bus error at %#lx (rip %#lx)", (unsigned)p->pid, (unsigned long)addr, (unsigned long)regs->rip);
+        signal_force(SIGBUS);
     } else if (r != VM_FAULT_OK) {
         KLOG_WARN(LOG_MODULE, "PID %u: segmentation fault at %#lx (rip %#lx)", (unsigned)p->pid,
                   (unsigned long)addr, (unsigned long)regs->rip);

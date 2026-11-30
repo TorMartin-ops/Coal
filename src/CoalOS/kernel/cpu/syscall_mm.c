@@ -7,6 +7,8 @@
 #include <kernel/memory/mm.h>
 #include <kernel/memory/paging.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/mapcache.h>
+#include <kernel/fs/vfs/vfs.h>
 
 #define MAP_GROWSDOWN   0x0100
 #define MAP_NORESERVE   0x4000
@@ -44,16 +46,19 @@ static void name_mapping(mm_struct_t *mm, uintptr_t at, size_t len, int fd, long
     sys_file_put(sf);
 }
 
-/* Anonymous memory, or for a private file mapping a copy of the file range taken now. */
+/* Anonymous memory; a regular file is mapped from its page cache (pages come in on first touch and are shared by every
+ * mapping of the file); anything else that has a read operation is copied in at once. */
 long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, long off) {
     bool file = !(flags & MAP_ANONYMOUS);
     uint32_t rights = vm_rights(prot);
-    uint32_t vm = VM_ANONYMOUS | VM_USER | (file ? (VM_READ | VM_WRITE) : rights);
+    uint32_t vm = VM_USER | (file ? 0 : (VM_ANONYMOUS | rights));
+    struct inode *ino = NULL;
+    const char *name = NULL;
 
     if (!len) return -EINVAL;
     if (file && (off < 0 || (off & (PAGE_SIZE - 1)))) return -EINVAL;
     len = PAGE_ALIGN_UP(len);
-    if (flags & MAP_SHARED) vm |= VM_SHARED | (file ? VM_SHFILE : 0);
+    if (flags & MAP_SHARED) vm |= VM_SHARED;
     if (file) {                                                     /* the descriptor must be open for reading */
         sys_file_t *rf = sys_file_get(fd);
 
@@ -62,7 +67,8 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
         sys_file_put(rf);
         if (racc == O_WRONLY) return -EACCES;
     }
-    if (file && (flags & MAP_SHARED) && (prot & PROT_WRITE)) {      /* writing needs a descriptor that may write */
+    bool write_shared = file && (flags & MAP_SHARED) && (prot & PROT_WRITE);
+    if (write_shared) {                                             /* writing needs a descriptor that may write */
         sys_file_t *sf = sys_file_get(fd);
         int acc = sf ? (int)(sf->vfs_file->flags & O_ACCMODE) : -1;
 
@@ -74,8 +80,39 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
 
     if (!rlimit_vm_allowed(get_current_process(), len)) return -ENOMEM;
     mm_struct_t *mm = get_current_process()->mm;
+
+    if (file) {                                                     /* a regular file with an inode: the page cache */
+        sys_file_t *sf = sys_file_get(fd);
+
+        if (!sf) return -EBADF;
+        file_t *vf = sf->vfs_file;
+        if (S_ISREG(vf->vnode->type) && vf->vnode->inode && vf->path.dentry) {
+            char *path = kmalloc(PATH_MAX_SYS);
+            int rc = mc_attach(vf->vnode->inode, &vf->path, write_shared);
+
+            ino = vf->vnode->inode;
+            if (rc == 0 && path && d_path(&vf->path, path, PATH_MAX_SYS) > 0) name = mm_intern_name(path);
+            kfree(path);
+            if (rc < 0) { sys_file_put(sf); return rc; }
+        }
+        sys_file_put(sf);
+    }
     long at;
-    if (flags & MAP_FIXED) {                        /* replaces what was mapped there */
+    if (ino) {
+        struct vm_filemap fm = { ino, (uint64_t)off, name };
+
+        vm |= VM_FILEMAP | rights;
+        if (flags & MAP_FIXED) {                                    /* replaces what was mapped there */
+            if (!user_range(addr, len)) { mc_map_put(ino); return -EINVAL; }
+            at = mm_map_file_fixed(mm, addr, len, vm, &fm);
+        } else {
+            at = mm_mmap_file(mm, addr, len, vm, &fm);
+        }
+        if (at < 0) mc_map_put(ino);                                /* the VMA did not take over the count */
+        return at;
+    }
+    vm |= file ? (VM_ANONYMOUS | VM_READ | VM_WRITE) : 0;
+    if (flags & MAP_FIXED) {
         if (!user_range(addr, len)) return -EINVAL;
         at = mm_map_fixed(mm, addr, len, vm);
     } else {
@@ -85,18 +122,25 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
 
     long n = sc_pread64((uint32_t)fd, (uintptr_t)at, len, off);
     if (n >= 0) name_mapping(mm, (uintptr_t)at, len, fd, off);
-    if (n >= 0 && (vm & VM_SHFILE)) {
-        mm_clean_range(mm, (uintptr_t)at, (uintptr_t)at + len);
-        mm_file_register(mm);
-    }      /* the fill is not a write by the program */
     long rc = n < 0 ? n : (rights == (VM_READ | VM_WRITE) ? 0 : mm_protect(mm, (uintptr_t)at, len, rights));
     if (rc < 0) { remove_vma_range(mm, (uintptr_t)at, len); return rc == -ESPIPE ? -ENODEV : rc; }
     return at;
 }
 
+/* The dirty pages of the writable shared file mappings in the range go to the files. */
+static void flush_shared_range(uintptr_t addr, uintptr_t end) {
+    struct inode *ino[4];
+    int n = mm_shared_file_inodes(get_current_process()->mm, addr, end, ino, 4);
+
+    for (int i = 0; i < n; i++) {
+        mc_flush(ino[i]);
+        mc_map_put(ino[i]);
+    }
+}
+
 long sc_munmap(uintptr_t addr, size_t len) {
     if (!user_range(addr, PAGE_ALIGN_UP(len))) return -EINVAL;
-    mm_file_sync(get_current_process()->mm, addr, addr + PAGE_ALIGN_UP(len));         /* shared file mappings keep what was written */
+    flush_shared_range(addr, addr + PAGE_ALIGN_UP(len));                                /* shared file mappings keep what was written */
     return remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
 }
 
@@ -135,7 +179,8 @@ long sc_msync(uintptr_t addr, size_t len, int flags) {
     if (addr + len < addr || addr + len > USER_SPACE_MAX) return -ENOMEM;
     for (uintptr_t a = addr; a < addr + len; a += PAGE_SIZE)
         if (!mm_vma_flags(get_current_process()->mm, a)) return -ENOMEM;
-    return mm_file_sync(get_current_process()->mm, addr, addr + PAGE_ALIGN_UP(len));
+    flush_shared_range(addr, addr + PAGE_ALIGN_UP(len));
+    return 0;
 }
 
 /* mincore(2): one byte per page, bit 0 set when the page is in memory. Unmapped pages are ENOMEM. */

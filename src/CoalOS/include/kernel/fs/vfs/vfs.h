@@ -267,6 +267,7 @@ struct inode {
     void         *sock;                 /* bound AF_UNIX socket of an S_IFSOCK inode */
     void         *fifo;                 /* pipe state of an S_IFIFO inode while it is open */
     struct xattr *xattrs;               /* extended attributes (xattr.c), guarded by the inode lock */
+    struct pcache *pc;                  /* page cache of a mapped regular file (pagecache.c) */
 };
 
 #define D_PIN    1u                     /* the tree holds a reference (tmpfs) */
@@ -423,6 +424,8 @@ int     vfs_open_at(const struct path *start, const char *name, int flags, mode_
 /** Kernel-internal open of an absolute path. */
 int     vfs_open(const char *path, int flags, mode_t mode, file_t **out);
 int     vfs_close(file_t *f);
+/** Opens the file at `p` (which keeps its own references) with the given flags and the usual permission checks. */
+int     vfs_open_path(const struct path *p, int flags, file_t **out);
 ssize_t vfs_read(file_t *f, void *buf, size_t len);
 ssize_t vfs_write(file_t *f, const void *buf, size_t len);
 ssize_t vfs_pread(file_t *f, void *buf, size_t len, off_t pos);

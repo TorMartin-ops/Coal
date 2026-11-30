@@ -92,7 +92,6 @@ bool mm_get_unless_zero(mm_struct_t *mm) {
 
 void mm_put(mm_struct_t *mm) {
     if (__atomic_fetch_sub(&mm->users, 1, __ATOMIC_ACQ_REL) == 1) {
-        if (mm_has_shared_file(mm)) mm_file_sync(mm, USER_SPACE_MIN, USER_SPACE_MAX);       /* what the process wrote to a shared file */
         exec_free_mm(mm);
     }
 }

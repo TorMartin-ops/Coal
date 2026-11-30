@@ -28,7 +28,7 @@
 #define VM_USER         0x00000080
 #define VM_HEAP         0x00000100
 #define VM_STACK        0x00000200
-#define VM_SHFILE       0x00000400  /* MAP_SHARED mapping of a file: dirty pages are written back (mm_file.c) */
+#define VM_FILEMAP      0x00000400  /* pages come from the page cache of `inode` (pagecache.h) */
 
 #define MM_STACK_MAX    (8ul * 1024 * 1024)     /* a VM_GROWS_DOWN VMA may grow to this size */
 #define MM_BRK_MAX      (256ul * 1024 * 1024)
@@ -44,6 +44,7 @@ typedef struct vma_struct {
     struct mm_struct *vm_mm;
     const char *name;           /* the mapped file's path or [vdso], interned (never freed); NULL for anonymous memory */
     uint64_t pgoff;             /* byte offset in the file of vm_start */
+    struct inode *inode;        /* VM_FILEMAP: the mapped file; the VMA counts as a user of its page cache */
 } vma_struct_t;
 
 typedef struct mm_struct {
@@ -56,8 +57,6 @@ typedef struct mm_struct {
     uintptr_t start_data, end_data;
     uintptr_t start_brk, end_brk;   /* program break (see mm_brk()) */
     uintptr_t start_stack;
-    struct mm_struct *shf_next;  /* list of address spaces with shared file mappings (mm_file.c) */
-    bool shf_listed;
     uintptr_t mmap_base;        /* where the search for free address space starts (randomised by exec) */
 } mm_struct_t;
 
@@ -101,18 +100,18 @@ void mm_name_range(mm_struct_t *mm, uintptr_t start, uintptr_t end, const char *
 /** 1 if the page at addr is mapped and present, 0 if mapped but not yet touched, -1 if no VMA covers it. */
 int mm_page_state(mm_struct_t *mm, uintptr_t addr);
 
-/** Shared file mappings (mm_file.c): write the dirty pages of [start, end) back to the files; forget the dirty marks of a
- *  freshly filled range; does the mm have any such mapping. */
-int mm_file_sync(mm_struct_t *mm, uintptr_t start, uintptr_t end);
-void mm_file_register(mm_struct_t *mm);
-void mm_file_unregister(mm_struct_t *mm);
-/** Called by the VFS: before a file is read, the shared mappings of it get written back; after a write, the clean pages of
- *  the mappings take the new contents. This keeps read/write and mmap coherent at system call granularity. */
-struct file;
-void mm_file_before_read(struct file *f);
-void mm_file_after_write(struct file *f, uint64_t pos, int64_t n);
-void mm_clean_range(mm_struct_t *mm, uintptr_t start, uintptr_t end);
-bool mm_has_shared_file(mm_struct_t *mm);
+/** What a file mapping maps: the inode (its page cache must have been attached with pc_attach, which counted this
+ *  mapping), the byte offset of the start and the interned name. */
+struct inode;
+struct vm_filemap { struct inode *inode; uint64_t pgoff; const char *name; };
+
+/** Like mm_map_fixed / mm_mmap_anon, for a VM_FILEMAP mapping: the VMA is created with its file in one step. On success
+ *  the VMA owns the mapping count of pc_attach; on failure the caller releases it. */
+intptr_t mm_map_file_fixed(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t vm_flags, const struct vm_filemap *fm);
+intptr_t mm_mmap_file(mm_struct_t *mm, uintptr_t hint, size_t len, uint32_t vm_flags, const struct vm_filemap *fm);
+
+/** The inodes of the writable shared file mappings in [start, end), at most `max` of them (msync, munmap). */
+int mm_shared_file_inodes(mm_struct_t *mm, uintptr_t start, uintptr_t end, struct inode **out, int max);
 
 /** The Linux /proc/<pid>/maps text of mm, at most cap bytes. @return the length. */
 size_t mm_render_maps(mm_struct_t *mm, char *out, size_t cap);
