@@ -199,6 +199,7 @@ void vfs_sync(void) {
 
 void vfs_shutdown(void) {
     vfs_sync();
+    mc_close_idle();                                /* unlinked files the cache kept open are freed before the volume is marked clean */
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct mount *m = &mounts[i];
 
@@ -908,6 +909,7 @@ static bool is_ancestor(const struct dentry *anc, const struct dentry *d) {
 int vfs_rename_at(const struct path *ostart, const char *oname, const struct path *nstart, const char *nname, unsigned flags) {
     struct nameidata on, nn;
     struct dentry *od, *nd_ = NULL, *neg = NULL;
+    struct inode *held = NULL;                      /* a replaced target the page cache has open */
     struct inode *odi, *ndi, *oi;
     bool exchange = flags & RENAME_EXCHANGE, same_dir;
     int rc;
@@ -965,6 +967,7 @@ int vfs_rename_at(const struct path *ostart, const char *oname, const struct pat
         neg = d_alloc(nn.path.dentry, nn.last, strlen(nn.last));
         if (!neg) { rc = -ENOMEM; goto put_new; }
     }
+    if (nd_ && !exchange && nd_->inode->pc) held = iget(nd_->inode);
     rc = odi->ops->rename(odi, od, ndi, nd_ ? nd_ : neg, flags);
     if (rc < 0) goto put_new;
     if (exchange) {
@@ -985,6 +988,10 @@ unlock:
 out:
     path_put(&on.path);
     path_put(&nn.path);
+    if (held) {
+        if (rc == 0) mc_close_inode(held);           /* the replaced file is unlinked now: the cache must not keep it alive */
+        iput(held);
+    }
     return rc;
 }
 
