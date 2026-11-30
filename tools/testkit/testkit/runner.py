@@ -22,6 +22,7 @@ DEVICES = {
     "e2fsprogs": lambda: all(shutil.which(t) or shutil.which(t, path="/usr/sbin:/sbin:/usr/local/sbin")
                              for t in ("mke2fs", "e2fsck", "debugfs", "dumpe2fs")),
     "mtools": lambda: shutil.which("mcopy") is not None,
+    "qemu-img": lambda: shutil.which("qemu-img") is not None,
     "vhost-device-vsock": lambda: bool(os.environ.get("COAL_VHOST_DEVICE_VSOCK") or shutil.which("vhost-device-vsock")),
 }
 HOST_VOLATILE = re.compile(r"\bin \d+\.\d+s\b|/tmp/\S+")

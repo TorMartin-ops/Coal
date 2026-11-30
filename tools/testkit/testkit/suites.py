@@ -150,6 +150,11 @@ def net_loss_tests():
                  expect=r"\(dropped [3-9]\d* frames\)")]
 
 
+def fork_tests():
+    return [host("fork", "vm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 240, tags=("host-io", "fork"),
+                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M))]
+
+
 def conformance_tests():
     from . import conformance
     net = host("conformance", "net_vs_host", ["tools/harness/conformance/run.py", "--target", "both", "--category", "net",
@@ -217,6 +222,9 @@ def all_suites():
          Suite("smoke", "coal-mcp end to end: build, boot, commands, files, jobs, snapshots, network (host-driven)",
                ("host-io", "network", "smoke"), ("tools/coal-mcp", "tools/coal-gateway", SRC + "/userspace/agentd"),
                smoke_tests()),
+         Suite("fork", "whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort (host-driven)",
+               ("host-io", "fork"), ("tools/coal-gateway", "tools/harness/fork_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
+               fork_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",
                ("conformance",), ("tools/harness", SRC + "/userspace/coalbox", SRC + "/userspace/sh", "tools/testkit/baselines"),
                conformance_tests()),
