@@ -94,12 +94,21 @@ same as `replay.sh`. Host-driven tests get the logs but no recording (QEMU is dr
 uses `sleep=on` because QEMU's record/replay hangs with `sleep=off`; the virtual time of the recording differs from the
 failing run only in how idle time is spent, which is what a replay of a recording needs.
 
-Limit: with QEMU 8.2 a guest that waits for a block-device interrupt (virtio-blk or ATA, every ext2 root) can hang a
-recording under `blkreplay`: the vCPU and the main loop both wait, no CPU time is used, and without `blkreplay` the replay
-of a longer run diverges. A watchdog ends such a recording when QEMU has used no CPU time and written no serial output for
-120 s (scaled by host load); the slot is released, the manifest says `record_failed: record failed: ...`, the replay is
-skipped, and `record/qemu.stacks` holds the host stacks of QEMU. The bundle still has the kernel, the disk image, the
-command line and the output of the failing run. The same watchdog applies to every guest run.
+Root disk of a recording: QEMU 8.2's `blkreplay` hangs a recording at the first guest disk read (QEMU uses no CPU time, the
+vCPU and the main loop both wait; it happens with virtio-blk and ATA, with or without `sleep=off`, `aio=threads` and
+`ioeventfd=off`), and without `blkreplay` a replay of a longer run diverges. So record and replay boot with the root disk
+in guest RAM: the image is passed with `-initrd`, the kernel reads it from the PVH module list and serves it as device
+`ram` (`root=ram`, `kernel/drivers/storage/ramdisk.c`), and QEMU has no block device at all. Guest memory is larger by the
+image size. The failing run itself still uses virtio-blk; the recording reproduces the guest's behaviour, not the host
+I/O timing. A recording of `hello` and one of `ext2_test` replay with identical serial output.
+
+A watchdog ends any QEMU that has used no CPU time and written no serial output for 120 s (scaled by host load): the verdict
+is WATCHDOG, the slot is released, `record/qemu.stacks` holds the host stacks, and for a recording the manifest says
+`record_failed` and the replay is skipped.
+
+Idle time and block I/O: with `sleep=off` an idle CPU that waits for the disk would let virtual time jump to the next far
+timer. In test mode (`coal.test=`) the kernel keeps a 200 us clock event armed while a virtio-blk request is in flight, so
+an idle step is short. `guest/ext2_test` costs 166 M instructions instead of 425 M, and the boot clock no longer jumps.
 
 ## Outputs
 
