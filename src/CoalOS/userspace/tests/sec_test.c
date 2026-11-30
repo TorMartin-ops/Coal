@@ -317,8 +317,14 @@ static void test_gsbase_race(void) {
     for (unsigned long i = 0; i < 150000; i++) {
         unsigned long want = (unsigned long)&buf[i & 1023];
 
-        if (__sc(SYS_ARCH_PRCTL, 0x1001, want, 0, 0, 0) != 0) { CHECK(0); return; }
-        if (__sc(SYS_ARCH_PRCTL, 0x1004, (long)&got, 0, 0, 0) != 0 || got != want) { CHECK(0); return; }
+        long r1 = __sc(SYS_ARCH_PRCTL, 0x1001, want, 0, 0, 0);
+        long r2 = r1 ? 0 : __sc(SYS_ARCH_PRCTL, 0x1004, (long)&got, 0, 0, 0);
+
+        if (r1 || r2 || got != want) {
+            printf("sec_test: gsbase_race: iteration %lu set=%ld get=%ld want=%#lx got=%#lx\n", i, r1, r2, want, got);
+            CHECK(0);
+            return;
+        }
     }
     CHECK(1);
     __sc(SYS_ARCH_PRCTL, 0x1001, 0, 0, 0, 0);
