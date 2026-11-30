@@ -206,6 +206,6 @@ def tests():
         files = Files(lambda s=script: {"/d/" + s: _script(s)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/" + script, "/tmp/w"], memory_mb={"node": 512, "cargo": 1024}.get(name, 256), budget_s=int(os.environ.get("COAL_DISTRO_BUDGET_S", "600")),
                                                         files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
-                        deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name == "meas" else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
+                        deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name in ("meas", "cargo") else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=(lambda text: "RESULT " + " | ".join(l for l in text.splitlines() if "MEAS" in l)) if name == "meas" else _same_as_host(script), count=re.compile(r"@@END (\d+)")))
     return out
