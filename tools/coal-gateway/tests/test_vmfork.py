@@ -57,6 +57,12 @@ class Sweep(unittest.TestCase):
         d = self.make("coal-fork2-orphan", "999999999 1\n")
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", d])    # the work directory is in its command line
         self.write(os.path.join(d, "qemu.pid"), "%d\n" % p.pid)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            with open("/proc/%d/cmdline" % p.pid, "rb") as f:
+                if d.encode() in f.read():
+                    break
+            time.sleep(0.01)                                      # until the new process has exec'd
         self.assertEqual(vmfork.sweep_stale(self.root), 1)
         self.assertEqual(p.wait(timeout=5), -9)
 
