@@ -1,0 +1,159 @@
+"""Real distribution binaries in a guest, compared with the same commands on the host.
+
+The host (Ubuntu) supplies bash, coreutils, tar, gzip, sed, awk, grep, find, git, gcc and friends. The tree builder copies each
+chosen program with its ldd closure (symbolic links are followed, FAT has none) into a staging tree under
+~/.cache/coal-testkit/distro, writes manifest.json with the SHA-256 of every file (so a change of host packages is visible and
+the image key changes), and builds a FAT16 image from the base disk plus that tree. Each workload is a shell script under
+tools/testkit/guest/distro; the guest runs it with the guest's bash, the test runs it again on the host and the two outputs must be
+identical. Scripts print nothing that varies (no dates, pids or absolute paths of the working directory).
+"""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+from .model import Test
+from .qemu import GuestSpec
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GUEST = os.path.join(os.path.dirname(HERE), "guest", "distro")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "coal-testkit", "distro")
+IMAGE_MB = int(os.environ.get("COAL_TESTKIT_DISTRO_IMAGE_MB", "200"))
+RECIPE = 1
+
+BASH = ["bash", "sh", "dash"]
+COREUTILS = ["ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "chmod", "echo", "printf", "true", "false", "test", "[",
+             "head", "tail", "wc", "sort", "uniq", "cut", "tr", "tee", "env", "basename", "dirname", "readlink", "realpath", "seq",
+             "sleep", "expr", "date", "id", "uname", "stat", "du", "df", "od", "md5sum", "sha256sum", "cksum", "split", "paste", "join",
+             "comm", "fold", "nl", "rev", "tac", "yes", "xargs", "find", "grep", "egrep", "fgrep", "sed", "awk", "tar", "gzip", "gunzip",
+             "zcat", "diff", "cmp", "which", "pwd", "kill", "ps", "mktemp", "install", "dd", "sync", "wc", "nproc", "whoami", "hostname"]
+PROGRAMS = {"bash": BASH, "coreutils": COREUTILS}
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _closure(binary):
+    """The shared objects a program needs and its interpreter, as absolute paths (ldd of the host)."""
+    out = subprocess.run(["ldd", binary], capture_output=True, text=True).stdout
+    libs = set()
+    for line in out.splitlines():
+        m = re.search(r"(/\S+)", line.split("=>")[-1] if "=>" in line else line)
+        if m and os.path.exists(m.group(1)):
+            libs.add(m.group(1))
+    return libs
+
+
+def _tree(names):
+    """Stage the programs and their libraries; returns the directory and the manifest."""
+    wanted = {}
+    for n in names:
+        p = shutil.which(n, path="/usr/bin:/bin:/usr/sbin:/sbin")
+        if p:
+            wanted[n] = os.path.realpath(p)
+    files = {}                                  # guest path -> host path (symlinks resolved)
+    for n, real in wanted.items():
+        files["/bin/" + n] = real
+        for lib in _closure(real):
+            files[lib if lib.startswith(("/lib/", "/lib64/")) else "/lib/x86_64-linux-gnu/" + os.path.basename(lib)] = os.path.realpath(lib)
+    manifest = {g: _sha256(h) for g, h in sorted(files.items())}
+    key = hashlib.sha256(json.dumps([RECIPE, manifest], sort_keys=True).encode()).hexdigest()[:16]
+    tree = os.path.join(CACHE, "tree-" + key)
+    if not os.path.exists(os.path.join(tree, "done")):
+        shutil.rmtree(tree, ignore_errors=True)
+        for g, h in files.items():
+            dest = tree + g
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            subprocess.run(["strip", "-o", dest, h], stderr=subprocess.DEVNULL) if g.startswith("/bin/") else shutil.copyfile(h, dest)
+            if not os.path.exists(dest):
+                shutil.copyfile(h, dest)
+            os.chmod(dest, 0o755)
+        with open(os.path.join(tree, "manifest.json"), "w") as f:
+            json.dump(manifest, f, indent=1, sort_keys=True)
+        open(os.path.join(tree, "done"), "w").close()
+    return tree, key
+
+
+def _mtools(*args):
+    return subprocess.run(list(args), check=True, stdout=subprocess.DEVNULL)
+
+
+def image(base_disk, groups=("bash", "coreutils")):
+    """The base disk's files plus the staged tree on a FAT16 image, cached per base disk, tree and size."""
+    names = sorted({n for g in groups for n in PROGRAMS[g]})
+    tree, tkey = _tree(names)
+    key = hashlib.sha256(("%s %s %d" % (_sha256(base_disk), tkey, IMAGE_MB)).encode()).hexdigest()[:16]
+    img = os.path.join(CACHE, "image-%dm.img" % IMAGE_MB)
+    os.makedirs(CACHE, exist_ok=True)
+    with open(img + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.exists(img + ".key") and open(img + ".key").read() == key and os.path.exists(img):
+            return img
+        with tempfile.TemporaryDirectory(dir=CACHE) as t:
+            _mtools("mcopy", "-s", "-n", "-i", base_disk, "::/", t)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(img)
+            _mtools("mkfs.fat", "-C", "-F", "16", "-s", "8", "-R", "4", "-r", "512", img, str(IMAGE_MB * 1024))
+            top = sorted(os.listdir(t))
+            _mtools("mcopy", "-s", "-n", "-i", img, *[os.path.join(t, n) for n in top], "::/")
+        for d in sorted(os.listdir(tree)):
+            if d not in ("done", "manifest.json"):
+                _mtools("mcopy", "-s", "-n", "-i", img, os.path.join(tree, d), "::/")
+        with open(img + ".key", "w") as f:
+            f.write(key)
+    return img
+
+
+def _script(name):
+    with open(os.path.join(GUEST, name), "rb") as f:
+        return f.read()
+
+
+def _host_output(script):
+    """The script run by the host's bash in a fresh directory, with the same environment the guest gives it."""
+    with tempfile.TemporaryDirectory() as w:
+        src = os.path.join(w, "script.sh")
+        with open(src, "wb") as f:
+            f.write(_script(script))
+        os.mkdir(os.path.join(w, "w"))
+        p = subprocess.run(["/bin/bash", src, os.path.join(w, "w")], cwd=w, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "HOME": w},
+                           capture_output=True, text=True, timeout=300)
+        return p.stdout
+
+
+def _same_as_host(script):
+    def check(text):
+        got = text[text.find("@@BEGIN\n") + 8:text.rfind("@@END")] if "@@BEGIN\n" in text and "@@END" in text else None
+        if got is None:
+            return "the guest script printed no @@BEGIN/@@END block"
+        want = _host_output(script)
+        if got.strip() == want.strip():
+            return None
+        a, b = got.strip().splitlines(), want.strip().splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                return "output differs from the host at line %d: guest %r, host %r" % (i + 1, x, y)
+        return "output length differs from the host: guest %d lines, host %d lines" % (len(a), len(b))
+    return check
+
+
+def tests():
+    from .difftest_suites import Files
+    out = []
+    for name, script, cost in (("bash", "w_bash.sh", 60), ("coreutils", "w_coreutils.sh", 120)):
+        files = Files(lambda s=script: {"/d/" + s: _script(s)})
+        out.append(Test("distro", name, guest=GuestSpec(argv=["/bin/bash", "/d/" + script, "/tmp/w"], memory_mb=256, budget_s=600,
+                                                        files=files, image=image),
+                        deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "mtools", "mkfs.fat", "strip", "bash"),
+                        expect=r"@@END", check=_same_as_host(script), count=re.compile(r"@@END (\d+)")))
+    return out

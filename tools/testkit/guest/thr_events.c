@@ -243,6 +243,57 @@ static void test_epoll_edge_all_kinds(void) {
     for (int k = 0; k < K_KINDS; k++) edge_kind(k);
 }
 
+/* AF_UNIX sockets and signalfds have a readiness counter each: traffic on another one is not an edge here. */
+static void test_epoll_edge_per_object(void) {
+    int ep = epoll_create1(0), a[2], b[2], spurious = 0, misses = 0;
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLET }, out[4];
+    char buf[8];
+
+    CHECK(ep >= 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
+    ev.data.fd = a[0];
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, a[0], &ev) == 0);
+    CHECK(write(a[1], "x", 1) == 1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    for (int i = 0; i < 200; i++) {
+        CHECK(write(b[1], "n", 1) == 1);
+        CHECK(read(b[0], buf, 1) == 1);
+        if (epoll_wait(ep, out, 4, 0) != 0) spurious++;
+    }
+    CHECK(read(a[0], buf, 1) == 1 && write(a[1], "y", 1) == 1);
+    if (epoll_wait(ep, out, 4, 0) != 1) misses++;
+    CHECK(spurious == 0 && misses == 0);
+    close(ep);
+
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigaddset(&m, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &m, NULL);
+    sigset_t m1, m2;
+    sigemptyset(&m1); sigaddset(&m1, SIGUSR1);
+    sigemptyset(&m2); sigaddset(&m2, SIGUSR2);
+    int s1 = signalfd(-1, &m1, SFD_NONBLOCK), s2 = signalfd(-1, &m2, SFD_NONBLOCK);
+    struct signalfd_siginfo si;
+    ep = epoll_create1(0);
+    ev.data.fd = s1;
+    CHECK(s1 >= 0 && s2 >= 0 && ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, s1, &ev) == 0);
+    raise(SIGUSR1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    spurious = 0;
+    for (int i = 0; i < 50; i++) {
+        raise(SIGUSR2);
+        CHECK(read(s2, &si, sizeof si) == (ssize_t)sizeof si);
+        if (epoll_wait(ep, out, 4, 0) != 0) spurious++;
+    }
+    CHECK(spurious == 0);
+    CHECK(read(s1, &si, sizeof si) == (ssize_t)sizeof si);
+    raise(SIGUSR1);
+    CHECK(epoll_wait(ep, out, 4, 0) == 1);
+    CHECK(read(s1, &si, sizeof si) == (ssize_t)sizeof si);
+    close(ep); close(s1); close(s2);
+    close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+}
+
 static void test_epoll_block(void) {
     int ep = epoll_create1(0), ev_fd = eventfd(0, 0), tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct epoll_event ev = { .events = EPOLLIN }, out[4];
@@ -454,6 +505,7 @@ int main(void) {
     RUN(test_epoll);
     RUN(test_epoll_edge_unrelated_wakes);
     RUN(test_epoll_edge_all_kinds);
+    RUN(test_epoll_edge_per_object);
     RUN(test_epoll_block);
     RUN(test_signalfd);
     RUN(test_ppoll_select);

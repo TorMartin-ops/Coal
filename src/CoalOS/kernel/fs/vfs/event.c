@@ -279,7 +279,7 @@ int sys_timerfd_gettime(int fd, uint64_t *value, uint64_t *interval) {
 
 /* ---- signalfd ------------------------------------------------------------------- */
 
-struct signalfd { uint64_t mask; bool nonblock; };
+struct signalfd { uint64_t mask; bool nonblock; uint64_t seen, seq; };   /* seen: the mask's pending signals at the last poll_seq */
 
 static drv_waitq_t g_sigfd_wait;
 static int g_sigfds;                                /* signalfds that exist */
@@ -311,6 +311,7 @@ static ssize_t signalfd_read(vnode_t *v, off_t pos, void *buf, size_t len) {
         while (done + sizeof(struct signalfd_siginfo) <= len && (ready = sigfd_ready(s))) {
             int sig = __builtin_ctzll(ready) + 1;
             if (!signal_claim(p, sig)) continue;
+            __atomic_and_fetch(&s->seen, ~SIGBIT(sig), __ATOMIC_ACQ_REL);      /* consumed: its next arrival is a new edge */
             struct signalfd_siginfo si = { .signo = (uint32_t)sig };
             memcpy((char *)buf + done, &si, sizeof(si));
             done += sizeof(si);
@@ -324,8 +325,14 @@ static ssize_t signalfd_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static uint32_t signalfd_poll(vnode_t *v) { return sigfd_ready(v->data) ? POLLIN : 0; }
-/* One queue serves every signalfd, so the counter is shared by them: another signalfd's signal can show as a new edge. */
-static uint64_t signalfd_seq(vnode_t *v) { (void)v; return __atomic_load_n(&g_sigfd_wait.gen, __ATOMIC_RELAXED); }
+/* Per signalfd: an edge is a signal in the mask that was not pending when the counter was last read. */
+static uint64_t signalfd_seq(vnode_t *v) {
+    struct signalfd *s = v->data;
+    uint64_t now = sigfd_ready(s), before = __atomic_exchange_n(&s->seen, now, __ATOMIC_ACQ_REL);
+
+    if (now & ~before) __atomic_fetch_add(&s->seq, 1, __ATOMIC_RELAXED);
+    return __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+}
 static int signalfd_close(vnode_t *v) { __atomic_fetch_sub(&g_sigfds, 1, __ATOMIC_ACQ_REL); kfree(v->data); return 0; }
 static void signalfd_nonblock(vnode_t *v, bool on) { ((struct signalfd *)v->data)->nonblock = on; }
 
@@ -348,6 +355,7 @@ int sys_signalfd(int fd, uint64_t mask, int oflags) {
     }
     if (!(s = kmalloc(sizeof(*s)))) return -ENOMEM;
     s->mask = mask;
+    s->seen = s->seq = 0;
     s->nonblock = oflags & O_NONBLOCK;
     int r = install(&signalfd_driver, s, O_RDWR | (oflags & O_NONBLOCK));
     if (r >= 0) __atomic_fetch_add(&g_sigfds, 1, __ATOMIC_ACQ_REL);
