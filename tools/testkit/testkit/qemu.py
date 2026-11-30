@@ -302,6 +302,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             if MARKER.search(text) and alive and grace_end is None:
                 grace_end = time.monotonic() + 3.0      # powered off by the guest, or stopped here (microvm)
             if PANIC.search(text):
+                time.sleep(1.0)                         # the stack trace follows the panic line
                 verdict, detail = "PANIC", "kernel panic"
                 break
             if not alive or (grace_end and time.monotonic() > grace_end):
