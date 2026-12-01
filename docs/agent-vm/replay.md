@@ -75,25 +75,36 @@ another kernel, or recorded with other guest options, is refused.
 - No network, no persistent disk: the root is in RAM and gone afterwards.
 - Not connected to `coal_fork` yet; see the design note below.
 
-## Branches and sessions (design, not built)
+## Branches of a recorded session (`coal_fork`)
 
-A branch (`coal_fork`) is a copy of a running VM; its start state is a snapshot (RAM, devices, disk layer). A recorded
-branch would be that snapshot plus the steps recorded after it:
+`coal_fork(bundle, after_step)` makes a snapshot of a finished session's guest as it was after a step; `coal_session_start
+snapshot=<sha256>` starts a child from it, and every child is its own recording. A child's bundle holds `parent`
+(`{bundle, after_step}`), `snapshot_sha256` and only its own steps; it replays alone (QEMU `-incoming` the same snapshot,
+`rr=replay`, no host). The snapshot lives in `<bundle root>/snapshots/<sha256>.bin`, shared by siblings (about 5 MB: the
+stream holds only the pages the guest touched); replay checks its hash and refuses a missing or changed one. Snapshots no kept
+bundle names are removed after a day.
 
-1. Record-replay in QEMU starts from a snapshot taken with `-icount ... rr=record,rrsnapshot=NAME`, with the
-   snapshot in a qcow2 image on the VM's own disk; but the snapshot has to be taken by the same QEMU, not loaded from a
-   migration file, and fork children are started with `-incoming`. So the first version does not record a fork child
-   itself: the bundle holds the parent's snapshot reference (a content hash of the migration stream and disk layers) and
-   a replay re-creates the child by the same load, then records from there.
-2. The open question is whether `-incoming` plus `rr=record` is accepted by QEMU 8.2.2 (record must start from a defined
-   state; with a migration load the icount at load is not part of the log). The experiment is a record of a single step
-   after a load and a replay from the same load; if QEMU refuses, the fallback is a chain of single-step bundles whose
-   start state is the previous step's snapshot (every step re-records from a snapshot, each bundle verifies the one
-   before by its end-state hash).
-3. Manifest: `parent: {snapshot_sha256, disk_layers}`, `steps: [...]` as above. `coal_branch_commit` of a recorded child
-   would keep the bundle as the history of the new VM; abort discards it.
+What was tried, in order (QEMU 8.2.2):
 
-Not decided: whether a bundle needs the parent snapshot to be kept alive (a pinned snapshot store with a size limit).
+1. A snapshot of the existing (non-icount) vmfork VM does not load into an rr VM: the record/replay VM has the RAM root and
+   the icount/rr devices, so the device and RAM layout of the stream differs.
+2. Migrating out of an rr VM is not possible: `migrate` from a recording VM kills QEMU (assertion `replay_save_clock:
+   replay_mutex_locked`), and from a replaying VM stopped with `replay-break icount=N` too (`replay_read_clock`, same
+   assertion). So "parent paused at a step boundary" cannot be snapshotted.
+3. What works: a VM with `-icount shift=6,sleep=on` and no log ("base"), a snapshot from it, and a child `-incoming` that
+   snapshot with `rr=record` (the guest starts by itself when the load ends; the host connects the link first, `wait=on`).
+   The replay with the same `-incoming` and `rr=replay` reproduces the child's console byte for byte.
+
+So the fork path is: re-execute the parent's steps (up to `after_step`) in a base VM, take the snapshot, quit. That is a
+second execution, not the recorded one, so it is checked: the guest's audit lines of the re-execution (every field except the
+request ids and the guest clock) must equal the parent's audit stream up to that step, otherwise `coal_fork` refuses. Uploads
+are re-run from the content kept in the manifest (`content_b64` of an `fs.write` step; older bundles without it cannot be
+forked). Jobs are re-run too, but a job that ends at a different moment gives a different audit order and is refused: fork
+after the jobs have ended. What a child inherits is the re-execution's state, not the parent's bit for bit; the audit
+equality is the evidence that it is the same state for everything the guest reported.
+
+`replay/branches` forks a parent after step 2, records two children with different steps, replays each alone five times and
+compares console and audit stream; the children do not see each other's writes or the parent's later step.
 
 ## Three problems of recorded sessions (fixed)
 
@@ -115,7 +126,10 @@ Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first 
    output. Now the link chardev is created with `wait=on` while recording (QEMU does not start the guest before the host has
    connected) and the host waits for agentd's hello before its first request (input sent earlier is lost: the kernel resets the
    UART). Ten recordings in a row replayed; before, about one in five did not. The mechanism inside QEMU (which event the
-   log holds where the replay expects a write) was not traced: the evidence is the change in failure rate, and every
+   log holds where the replay expects a write) was not traced: the evidence is the change in failure rate (a red-first test could not be made: with the old order, connecting after a
+   delay, 2 of 14 full-length recordings and 1 of 28 short ones did not replay, with `wait=on` none of at least 16; the
+   `Session(late_connect=seconds)` hook reproduces the old order, but it fails only some of the time, so it is a measurement, not
+   a regression test), and every
    recording is still verified by an immediate replay (`end()` fails and keeps the bundle if it does not replay).
 
 `replay/session_jobs` covers jobs and is part of the CI profile. Bundle size: `~/coal-bundles` keeps at most 50 bundles and

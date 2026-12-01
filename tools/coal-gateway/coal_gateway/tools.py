@@ -5,6 +5,7 @@ also has structured content. Failures are ToolError. Nothing here knows about JS
 """
 import base64
 import json
+import os
 import re
 import threading
 import time
@@ -276,15 +277,40 @@ def _session(call):
       "(coal_session_run), ending in a replayable bundle (coal_session_end). Unlike coal_record_run the steps go one by one "
       "over the real agent link, so a later step can depend on an earlier one (files, state) and on what the agent saw. "
       "The guest boots from the pristine image, has no network, and is separate from this VM. One session at a time.",
-      {"seed": {"type": "integer", "description": "Guest random seed (default 1)."}}, [],
+      {"seed": {"type": "integer", "description": "Guest random seed (default 1)."},
+       "snapshot": {"type": "string", "description": "Start a child of a fork instead: the snapshot hash coal_fork returned."}}, [],
       title="Start a recorded session", task="always")
 def coal_session_start(call, a):
     if getattr(call.machine, "rec_session", None) is not None:
         raise ToolError("a recorded session is already open; end it with coal_session_end")
-    s = recorder.Session(call.machine.build_dir, seed=_int(a, "seed", 1, 0, 1 << 30))
+    snap = None
+    if a.get("snapshot"):
+        snap = getattr(call.machine, "rec_snapshots", {}).get(str(a["snapshot"]))
+        if snap is None:
+            raise ToolError("unknown snapshot %s: call coal_fork first" % a["snapshot"])
+    s = recorder.Session(call.machine.build_dir, seed=_int(a, "seed", 1, 0, 1 << 30), snapshot=snap)
     s.start()
     call.machine.rec_session = s
     return "recorded session open (bundle will be %s)" % s.dir, {"bundle": s.dir}
+
+
+@tool("coal_fork", "Fork a finished recorded session: make a snapshot of its guest as it was after a given step, to start child "
+      "sessions from (coal_session_start with the returned snapshot). Each child is recorded on its own: its bundle names the "
+      "parent bundle and the snapshot's sha256 and holds only its own steps, and it replays alone. QEMU cannot snapshot a "
+      "recording VM, so the parent's steps are executed once more (without a log) to get the snapshot; the guest's audit "
+      "lines of that run must equal the parent's or nothing is forked.",
+      {"bundle": {"type": "string", "description": "Bundle directory of a finished session (coal_session_end)."},
+       "after_step": {"type": "integer", "description": "Fork after this step number (default: the last step)."}}, ["bundle"],
+      title="Fork a recorded session", task="always")
+def coal_fork(call, a):
+    if getattr(call.machine, "rec_session", None) is not None:
+        raise ToolError("a recorded session is open; end it first")
+    bundle = _str(a, "bundle")
+    snap = recorder.fork_session(call.machine.build_dir, bundle, after_step=_opt_int(a, "after_step", 0, 100000))
+    call.machine.rec_snapshots = getattr(call.machine, "rec_snapshots", {})
+    call.machine.rec_snapshots[snap["sha256"]] = snap
+    return ("forked %s after step %d: snapshot %s\nstart a child with coal_session_start snapshot=%s"
+            % (os.path.basename(bundle.rstrip("/")), snap["after_step"], snap["sha256"], snap["sha256"]), {"snapshot": snap["sha256"], "after_step": snap["after_step"]})
 
 
 @tool("coal_session_run", "Run one shell command as the next step of the open recorded session. Returns the exit code, "
