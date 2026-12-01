@@ -6,6 +6,7 @@
 #include <kernel/cpu/percpu.h>
 #include <kernel/cpu/gdt.h>
 #include <kernel/cpu/msr.h>
+#include <kernel/sync/bkl.h>
 #include <kernel/cpu/syscall.h>
 #include <kernel/core/log.h>
 
@@ -34,6 +35,7 @@ void cpu_init_boot(void) {
     gdt_init(cpu);                                  /* loads null into gs: set its base afterwards */
     wrmsr(MSR_GS_BASE, (uint64_t)cpu);
     wrmsr(MSR_KERNEL_GS_BASE, 0);
+    bkl_init_boot();                                /* the boot CPU runs the kernel with the big lock */
 
     cpuid_count(0, 0, &max_leaf, &b, &c, &d);
     b = 0;

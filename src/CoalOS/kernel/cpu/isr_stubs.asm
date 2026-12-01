@@ -126,6 +126,7 @@ interrupt_return:
     cli
     test    byte [rsp + F_CS], 3
     jz      .to_kernel
+    BKL_RELEASE                 ; every return to user mode leaves the kernel lock
     swapgs
 .to_kernel:
     POP_GPRS

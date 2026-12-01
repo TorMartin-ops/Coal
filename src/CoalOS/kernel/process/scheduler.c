@@ -35,6 +35,7 @@
 #include <kernel/memory/frame.h>
 #include <kernel/memory/paging.h>
 #include <kernel/debug/lockdep.h>
+#include <kernel/sync/bkl.h>
 
 #define IDLE_STACK_SIZE 4096
 #define NICE_0_WEIGHT   1024
@@ -341,6 +342,7 @@ static void start_running(tcb_t *next, uint64_t now) {
 }
 
 void schedule(void) {
+    BKL_ASSERT("schedule");                              /* every switch happens with the big kernel lock, which stays held across it */
     lockdep_schedule();
     uintptr_t flags = rq_lock_irqsave(&rq);          /* released by finish_switch, in whichever task runs next */
     tcb_t *prev = g_current, *next;
@@ -397,7 +399,11 @@ static void idle_loop(void) {
             asm volatile("sti");
             schedule();
         } else {
+            bkl_unlock();                       /* nothing to do: an interrupt takes the lock again when it needs it */
             asm volatile("sti; hlt");
+            asm volatile("cli");
+            bkl_lock();
+            asm volatile("sti");
         }
     }
 }

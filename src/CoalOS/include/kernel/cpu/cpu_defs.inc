@@ -27,6 +27,20 @@ FRAME_SIZE  equ 176
 ; struct percpu offsets
 PC_KERNEL_RSP equ 8
 PC_USER_RSP   equ 16
+PC_BKL_HELD   equ 36
+
+; Drops the big kernel lock if this CPU holds it (IRQs off, no C call: registers stay). held == 2 means a ticket was taken.
+extern g_bkl_serving
+%macro BKL_RELEASE 0
+    cmp     byte [gs:PC_BKL_HELD], 0
+    je      %%none
+    cmp     byte [gs:PC_BKL_HELD], 2
+    jne     %%flag
+    inc     dword [g_bkl_serving]
+%%flag:
+    mov     byte [gs:PC_BKL_HELD], 0
+%%none:
+%endmacro
 
 EFLAGS_TF   equ 0x100
 EFLAGS_RF   equ 0x10000

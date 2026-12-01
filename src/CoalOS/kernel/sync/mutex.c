@@ -1,10 +1,12 @@
 #include <kernel/sync/mutex.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/sync/bkl.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/process/scheduler.h>
 
 void mutex_lock(mutex_t *m) {
     might_sleep();
+    BKL_ASSERT("mutex_lock");
     uintptr_t flags = local_irq_save();
     tcb_t *self = scheduler_is_ready() ? get_current_task() : NULL;
     while (m->locked) {

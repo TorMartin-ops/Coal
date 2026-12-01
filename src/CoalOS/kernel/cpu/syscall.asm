@@ -12,6 +12,7 @@ extern syscall_dispatch         ; void syscall_dispatch(isr_frame_t *)
 extern schedule
 extern g_need_reschedule
 extern interrupt_return
+extern bkl_lock
 
 SYSCALL_INT_NO equ 0x100
 
@@ -30,6 +31,7 @@ syscall_entry:
     push    qword 0             ; err_code
     push    qword SYSCALL_INT_NO
     PUSH_GPRS
+    call    bkl_lock            ; from user mode the CPU never holds it; IF is still off (FMASK)
     sti                         ; FMASK cleared IF: a blocked call must not starve the timer
 
     mov     rdi, rsp
@@ -41,6 +43,7 @@ syscall_entry:
     call    schedule
 .check_return:
     cli
+    BKL_RELEASE                 ; nothing below runs C code
     ; sysret only for a plain return to ring 3: user segments, a canonical rip below the user limit
     ; (sysret with a bad rip faults in ring 0) and no single-stepping.
     mov     rcx, [rsp + F_RIP]

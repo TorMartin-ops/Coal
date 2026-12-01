@@ -17,6 +17,7 @@
 #include <kernel/lib/assert.h>
 #include <kernel/drivers/storage/block_device.h>
 #include <kernel/debug/lockdep.h>
+#include <kernel/sync/bkl.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #endif
@@ -151,7 +152,9 @@ uint32_t irq_count(unsigned vector) {
 // Called by the stubs for every vector except page faults and syscalls.
 void isr_common_handler(isr_frame_t *frame) {
     interrupt_handler_info_t *entry = &interrupt_c_handlers[frame->int_no];
+    bool took = false;                  /* entered from user mode or from idle's hlt: this handler owns the big kernel lock */
 
+    if (!bkl_held()) { bkl_lock(); took = true; }       /* interrupts are off in every gate */
     irq_counts[frame->int_no]++;
     if (entry->handler) {
         bool hw = frame->int_no >= IRQ0_VECTOR;     // exceptions (a page fault reading a file) run in task context and may sleep
@@ -172,6 +175,10 @@ void isr_common_handler(isr_frame_t *frame) {
     if (frame->cs & 3) {
         if (g_need_reschedule) schedule();          // an interrupt made a better task runnable
         signal_return_to_user(frame, SIGNAL_NO_RESTART);
+    }
+    if (took) {
+        asm volatile("cli" ::: "memory");
+        bkl_unlock();
     }
 }
 

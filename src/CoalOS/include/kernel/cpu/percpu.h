@@ -23,12 +23,14 @@ struct percpu {
     uint64_t user_rsp;              /* scratch: the user stack pointer during the SYSCALL entry */
     struct tcb *current;            /* the task on this CPU */
     uint32_t id;
+    uint8_t bkl_held;               /* 0, 1: this CPU holds the big kernel lock (no ticket taken: one CPU), 2: with a ticket (see bkl.h) */
     uint64_t user_fs, user_gs;      /* the user FS base and GS base the CPU holds (GS: in KERNEL_GS_BASE) */
     uint64_t gdt[8];
     struct tss tss;
     uint8_t ist_stacks[3][IST_STACK_SIZE] __attribute__((aligned(16)));
 };
 
+_Static_assert(offsetof(struct percpu, bkl_held) == 36, "update PC_BKL_HELD in cpu_defs.inc");
 _Static_assert(offsetof(struct percpu, kernel_rsp) == 8 && offsetof(struct percpu, user_rsp) == 16 &&
                offsetof(struct percpu, current) == 24, "update PC_* in cpu_defs.inc and cpu_current()");
 
