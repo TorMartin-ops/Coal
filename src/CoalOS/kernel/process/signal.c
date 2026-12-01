@@ -21,9 +21,23 @@ uint64_t signal_ready(const pcb_t *p) {
            ~p->sig_blocked;
 }
 
+/* A pending signal that has no effect (ignored, or ignored by default) must not interrupt a system call: SIGCHLD stays pending when
+ * a thread blocks it (musl does around fork) and the group's other threads would see it as ready. */
 bool signal_pending(void) {
     pcb_t *p = get_current_process();
-    return p && p->tg && signal_ready(p);
+    uint64_t ready;
+
+    if (!p || !p->tg) return false;
+    ready = signal_ready(p);
+    for (int sig = 1; ready && sig <= NSIG; sig++) {
+        int disp;
+
+        if (!(ready & SIGBIT(sig))) continue;
+        disp = signal_disposition(p, sig);
+        if (disp != SIGDISP_IGNORE && !(disp == SIGDISP_DEFAULT && (SIGBIT(sig) & IGNORED_BY_DEFAULT))) return true;
+        ready &= ~SIGBIT(sig);
+    }
+    return false;
 }
 
 bool signal_claim(pcb_t *p, int sig) {

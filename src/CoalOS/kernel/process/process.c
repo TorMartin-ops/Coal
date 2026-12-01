@@ -475,8 +475,8 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
         err = -EAGAIN;
         goto fail;
     }
+    int32_t tid = (int32_t)child->pid;              /* read now: once the child is added it can run on another CPU, exit and be freed */
     {
-        int32_t tid = (int32_t)child->pid;
         if (fl & CLONE_PARENT_SETTID) copy_to_user((void *)a->parent_tid, &tid, sizeof(tid));
         if (fl & CLONE_CHILD_SETTID) mm_poke(child->mm, a->child_tid, &tid, sizeof(tid));
     }
@@ -486,7 +486,7 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
         while (parent->vfork_pending) drv_wait_uninterruptible(&parent->vfork_wait);
         local_irq_restore(f);
     }
-    return child->pid;
+    return tid;
 
 fail:
     parent->vfork_pending = false;

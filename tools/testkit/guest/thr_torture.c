@@ -2,6 +2,7 @@
  * a mutex and condition variable (futex wake-ups across CPUs), pipes between threads (wake-up IPIs), fork+wait and thread creation
  * (kernel stacks, reaping). Every thread checks what it reads, so a stale TLB entry or a lost wake-up shows as a failed check or a hang. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -96,7 +97,12 @@ static void *child_worker(void *arg) {
 
         if (p == 0) _exit(i & 0x3f);
         int st = 0;
-        BAD(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == (i & 0x3f));
+        pid_t w = waitpid(p, &st, 0);
+        int err = errno;
+
+        if (!(w == p && WIFEXITED(st) && WEXITSTATUS(st) == (i & 0x3f)))
+            printf("fork_wait: i %d child %d waitpid %d errno %d status %#x (expected exit %d)\n", i, (int)p, (int)w, err, st, i & 0x3f);
+        BAD(w == p && WIFEXITED(st) && WEXITSTATUS(st) == (i & 0x3f));
     }
     return 0;
 }
@@ -127,13 +133,17 @@ static void phase(const char *name, void *(*fn)(void *), int n) {
     CHECK(g_bad == 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     int n = ncpu() * 2;
 
     if (n > 16) n = 16;
     if (n < 2) n = 2;
     g_threads = n;
     printf("thr_torture: %d CPUs, %d threads\n", ncpu(), n);
+    if (argc > 1 && !strcmp(argv[1], "fork")) {         /* the fork/wait phase alone, repeated: fails within seconds when it fails */
+        for (int r = 0; r < 20; r++) phase("fork_wait", child_worker, n);
+        REPORT("thr_torture");
+    }
     phase("mmap_munmap", map_worker, n);
     phase("mutex_condvar", lock_worker, n);
     CHECK(g_counter == (long)n * ROUNDS * 4);

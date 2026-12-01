@@ -623,8 +623,10 @@ static int resolve(mm_struct_t *mm, const vma_struct_t *v, uintptr_t page, bool 
             fault_around(pte, prot, page, around);
         return VM_FAULT_OK;
     }
-    if (!write || (*pte & PAGE_RW))
-        return VM_FAULT_OK;                             /* nothing to do (stale TLB) */
+    if (!write || (*pte & PAGE_RW)) {
+        if (write) asm volatile("invlpg (%0)" : : "r"(page) : "memory");      /* this CPU's entry is stale: another CPU made the page writable */
+        return VM_FAULT_OK;
+    }
     if (!(*pte & PAGE_COW)) {
         if (v->inode && (v->vm_flags & VM_SHARED) && (v->vm_flags & VM_WRITE)) {      /* first write to a shared file page */
             *pte |= PAGE_RW;
