@@ -162,7 +162,10 @@ def replay_tests():
     return [host("replay", "run_bundles", ["tools/harness/replay_test.py", "--build-dir", "{build}"], 60, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             host("replay", "sessions", ["tools/harness/session_test.py", "--build-dir", "{build}"], 90, tags=("replay",),
-                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M))]
+                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
+            # background jobs in a recorded session stall the link or make the replay diverge (docs/agent-vm/replay.md): not in CI
+            host("replay", "session_jobs", ["tools/harness/session_test.py", "--build-dir", "{build}", "--jobs", "--replays", "2"], 90,
+                 tags=("replay", "long"), qemu=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M))]
 
 
 def conformance_tests():

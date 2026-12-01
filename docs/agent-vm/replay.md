@@ -106,3 +106,8 @@ at a timer checkpoint is suspected. `Session.signal` therefore returns only afte
 
 A tried fix that did not work: with `coal.rr=1` set the UART's FIFO trigger to 1 byte (to avoid the character-timeout interrupt); the guest
 then died after the first step (QEMU exited), so it was dropped. Next: trace in agentd and the UART IRQ handler what the stall waits for.
+
+Second symptom of the same area: a session that spawned and signalled jobs recorded fine but its replay stopped with "Missing character
+write event in the replay log" right after an exec reply, i.e. the replayed guest wrote to COM2 where the recording has no write event.
+So background jobs (`coal_session_spawn/signal/wait`) are not reliable in recorded sessions yet; exec steps, uploads and files
+are. `replay/session_jobs` (tag long, outside the CI profile) keeps the repro: `coaltest replay/session_jobs`.
