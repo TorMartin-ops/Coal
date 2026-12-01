@@ -370,6 +370,18 @@ class Session:
             self._abort()
             raise ToolError("agentd did not answer on the recorded link")
 
+    def _quit(self, wait_s=60):
+        """Asks QEMU to quit and waits for it to finish. The rr log is written by the quitting process; killing it before it has
+        finished leaves the log cut short (a replay then stops with "Missing character write event")."""
+        try:
+            Qmp(os.path.join(self.dir, "qmp.sock")).cmd("quit")
+        except Exception:                                    # noqa: BLE001 - QEMU closes the socket as it quits
+            pass
+        try:
+            self.proc.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            pass
+
     def _abort(self):
         if self.client:
             self.client.close()
@@ -463,11 +475,7 @@ class Session:
         if self.proc is None:
             raise ToolError("the session is not started")
         time.sleep(0.5)
-        try:
-            Qmp(os.path.join(self.dir, "qmp.sock")).cmd("quit")
-            self.proc.wait(timeout=60)
-        except Exception:                                    # noqa: BLE001 - the recording is still usable if QEMU went away
-            pass
+        self._quit()
         self._abort()
         self.proc = None
         m = self.manifest

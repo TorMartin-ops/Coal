@@ -97,6 +97,7 @@ def unit_tests():
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
+        host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "agentd_fuzz", [mcp + "test_agentd_fuzz.py"], 5, needs=("gcc",)),
         host("unit", "mcp_server", [mcp + "test_server.py"], 6, needs=("gcc",)),
         host("unit", "conformance_corpus", ["tools/harness/conformance/run.py", "--target", "host"], 5,
