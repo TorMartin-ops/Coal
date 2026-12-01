@@ -24,6 +24,8 @@ def _median(values):
 
 
 def row(res):
+    if getattr(res, "saved", None) is not None:          # a verdict recorded by an earlier, cut-short run
+        return res.saved
     runs = [r for r in res.runs if r.verdict != SKIP]
     cases = next((r.cases for r in res.runs if r.cases is not None), None)
     return {

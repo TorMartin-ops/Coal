@@ -196,6 +196,29 @@ class Registry(unittest.TestCase):
         xml.dom.minidom.parseString(report.to_junit([r]))
 
 
+class Resume(unittest.TestCase):
+    """--resume: verdicts of a cut-short run are kept per test and reused only for the same source, build and settings."""
+
+    def run_kit(self, out, *extra):
+        env = dict(os.environ, COAL_TESTKIT_SLOT_DIR=os.path.join(out, "slots"))
+        return subprocess.run([sys.executable, "-m", "testkit", "--no-record", "--out", out] + list(extra), cwd=os.path.dirname(HERE),
+                              capture_output=True, text=True, env=env)
+
+    def test_resume_skips_recorded_tests_and_refuses_a_changed_setting(self):
+        out = tempfile.mkdtemp(prefix="resume-test-")
+        first = self.run_kit(out, "unit/gateway_frames")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(os.path.exists(os.path.join(out, "done", "unit__gateway_frames.json")))
+        again = self.run_kit(out, "--resume", "unit/gateway_frames")
+        self.assertIn("resuming: 1 of 1", again.stderr)
+        self.assertIn("PASS           unit/gateway_frames", again.stdout)
+        other = self.run_kit(out, "--resume", "--repeat", "2", "unit/gateway_frames")
+        self.assertEqual(other.returncode, 2)
+        self.assertIn("cannot resume", other.stderr)
+        plain = self.run_kit(out, "unit/gateway_frames")                 # without --resume the old verdicts are discarded
+        self.assertNotIn("resuming", plain.stderr)
+
+
 class KeepBundle(unittest.TestCase):
     def test_bundle_is_copied_pruned_and_the_diff_kept(self):
         from testkit import repro

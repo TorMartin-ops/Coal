@@ -2,7 +2,9 @@
 import argparse
 import concurrent.futures
 import fnmatch
+import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -45,6 +47,8 @@ def parse(argv):
     ap.add_argument("--junit", metavar="FILE")
     ap.add_argument("--no-repro", action="store_true", help="do not record and replay failures (the logs of a failure are still saved)")
     ap.add_argument("--no-record", action="store_true", help="save the logs and inputs of a failure but skip the record/replay run")
+    ap.add_argument("--resume", action="store_true", help="continue a run that was cut short (server restart, timeout): with the same --out, "
+                    "the same git head, working tree and build, the tests that already have a verdict in OUT/done are not run again")
     ap.add_argument("--replay", metavar="BUNDLE", help="replay a repro bundle (add --gdb to attach gdb)")
     ap.add_argument("--gdb", action="store_true")
     return ap.parse_args(argv)
@@ -110,6 +114,32 @@ def sweep_stale_tmp(max_age_s=12 * 3600):
                     shutil.rmtree(d, ignore_errors=True)
             except OSError:
                 pass
+
+
+class Saved:
+    """A test result recorded by an earlier, cut-short run (--resume): only what the report needs."""
+
+    def __init__(self, test, row):
+        self.test, self.saved = test, row
+        self.verdict, self.detail, self.bundle, self.diff = row["verdict"], row["detail"], row["bundle"], row["diff"]
+        self.runs = []
+
+
+def run_state(repo, args, ctx_settings, b):
+    """What a recorded verdict depends on: the source (head and uncommitted changes), the build and the run settings."""
+    def git(*a):
+        try:
+            return subprocess.run(["git", "-C", repo] + list(a), capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    import hashlib
+    work = hashlib.sha256((git("diff", "HEAD") + git("status", "--porcelain")).encode()).hexdigest()[:16]
+    return {"head": git("rev-parse", "HEAD").strip(), "working_tree": work, "kernel_sha256": b.kernel_sha, "disk_sha256": b.disk_sha,
+            "fat_sha256": getattr(b, "fat_sha", ""), "settings": ctx_settings}
+
+
+def done_path(out_dir, test_id):
+    return os.path.join(out_dir, "done", test_id.replace("/", "__") + ".json")
 
 
 def main(argv=None):
@@ -181,6 +211,33 @@ def main(argv=None):
         b = buildmod.Build(build_dir, "", "", "", "", "", "")
     ctx = runner.Context(repo, b, out_dir, [args.seed + i for i in range(args.seeds)], args.repeat, args.accel,
                          repro=not args.no_repro and args.accel == "tcg")
+    state = run_state(repo, args, {"repeat": ctx.repeat, "seeds": ctx.seeds, "accel": ctx.accel, "smp": args.smp, "ci": bool(args.ci),
+                                   "no_record": bool(args.no_record)}, b)
+    state_file = os.path.join(out_dir, "resume.json")
+    saved = {}
+    if args.resume and os.path.exists(state_file):
+        with open(state_file) as f:
+            old = json.load(f)
+        if old != state:
+            diff = [k for k in state if old.get(k) != state[k]]
+            print("cannot resume %s: %s changed since the recorded run (%s); run without --resume" % (
+                out_dir, ", ".join(diff), "; ".join("%s: %s -> %s" % (k, str(old.get(k))[:40], str(state[k])[:40]) for k in diff)),
+                file=sys.stderr)
+            return 2
+        for t in tests:
+            p = done_path(out_dir, t.id)
+            if os.path.exists(p):
+                with open(p) as f:
+                    saved[t.id] = Saved(t, json.load(f))
+    else:
+        shutil.rmtree(os.path.join(out_dir, "done"), ignore_errors=True)
+    os.makedirs(os.path.join(out_dir, "done"), exist_ok=True)
+    with open(state_file, "w") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    if saved:
+        print("resuming: %d of %d tests already have a verdict from the earlier run (%s)" % (len(saved), len(tests), os.path.join(out_dir, "done")),
+              file=sys.stderr)
+    todo = [t for t in tests if t.id not in saved]
     jobs = args.jobs or slots.slot_count()
     print("%d tests, repeat %d, seeds %s, jobs %d, slots %d, host load scale %.1f, qemu icount %s" % (
         len(tests), ctx.repeat, ctx.seeds, jobs, slots.slot_count(), load.scale(), qemu.BASE_ICOUNT % ctx.shift),
@@ -201,11 +258,16 @@ def main(argv=None):
                 r.detail += "  (repro bundle failed: %s)" % e
         with lock:
             print("%-14s %-34s %s" % (r.verdict, t.id, r.detail), file=sys.stderr, flush=True)
+        p = done_path(out_dir, t.id)                    # the verdict is kept as soon as it exists: a cut-short run can be resumed
+        with open(p + ".tmp", "w") as f:
+            json.dump(report.row(r), f, sort_keys=True)
+        os.replace(p + ".tmp", p)
         return r
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = list(pool.map(one, tests))
+            fresh = dict(zip([t.id for t in todo], pool.map(one, todo)))
+            results = [saved[t.id] if t.id in saved else fresh[t.id] for t in tests]
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return 130
