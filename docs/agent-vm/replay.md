@@ -26,6 +26,16 @@ replays each twice and requires the serial output to be byte-identical and the g
 clock's ns per instruction) to be equal. It passes ten times in a row. Two recordings of the same command are not
 identical (host timing reaches the guest while recording); one recording always replays to the same bytes.
 
+## Instruction count
+
+`coal_record_run` and `coal_replay` report the guest's instruction count: in icount mode the guest clock is the
+instruction counter (`guest_ns >> shift`), and init reads it when the command ends. It is exact and the same on every
+replay; the replay asserts it equal. QEMU's own counter at power-off (`query-replay`, kept in the manifest as
+`qemu_icount_at_poweroff`) is informational only: after the guest's power-off request the vCPU runs on for up to one
+translation block (about 15000 instructions) before the main loop pauses it, so that reading differs by one block between
+replays of the same log (for example 9402697 and 9417512). Every recording is verified by an immediate replay when it
+is made.
+
 ## Limits (v1)
 
 - The command cannot talk to the host while it runs: QEMU 8.2.2 does not record the agent link in a usable way. With the
