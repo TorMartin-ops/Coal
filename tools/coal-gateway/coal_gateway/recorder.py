@@ -13,6 +13,7 @@ import glob
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -94,10 +95,10 @@ def _size(d):
 def _prune(root, keep=KEEP, max_bytes=None):
     """Keeps the newest `keep` bundles and, whatever their number, at most max_bytes of them (the newest one always stays)."""
     max_bytes = MAX_BYTES if max_bytes is None else max_bytes
-    dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d))
+    dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d) and os.path.basename(d) != "snapshots")
     for d in dirs[:-keep] if len(dirs) > keep else []:
         shutil.rmtree(d, ignore_errors=True)
-    dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d))
+    dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d) and os.path.basename(d) != "snapshots")
     sizes = {d: _size(d) for d in dirs}
     total = sum(sizes.values())
     for d in dirs[:-1]:
@@ -105,6 +106,21 @@ def _prune(root, keep=KEEP, max_bytes=None):
             break
         shutil.rmtree(d, ignore_errors=True)
         total -= sizes[d]
+    _prune_snapshots(root)
+
+
+def _prune_snapshots(root, max_age_s=86400):
+    """Fork snapshots (root/snapshots/<sha256>.bin) that no kept bundle names and that are older than a day."""
+    used = set()
+    for mf in glob.glob(os.path.join(root, "*", "manifest.json")):
+        try:
+            with open(mf) as f:
+                used.add(json.load(f).get("snapshot_sha256"))
+        except (OSError, ValueError):
+            pass
+    for f in glob.glob(os.path.join(root, "snapshots", "*.bin")):
+        if os.path.basename(f)[:-4] not in used and time.time() - os.path.getmtime(f) > max_age_s:
+            os.unlink(f)
 
 
 def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=120, dest=None):
@@ -231,14 +247,17 @@ def replay(build_dir, d):
 SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
 
 
-def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args, link_wait=True):
+def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args, link_wait=True, incoming=None):
+    """mode: record, replay, or base (icount without a log: the VM a fork snapshot is taken from; QEMU 8.2 cannot migrate out
+    of a recording or a replaying VM). incoming: a snapshot file to start from (the VM then waits for QMP cont)."""
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
-            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "record" and link_wait else "off"),
+            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode in ("record", "base") and link_wait else "off"),
             "-nic", "none", "-accel", "tcg,thread=single",
-            "-icount", "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
-            "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")]
+            "-icount", ("shift=%d,sleep=on" % shift) if mode == "base" else "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
+            "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")] + (
+            ["-incoming", "exec:cat " + shlex.quote(incoming)] if incoming else [])
 
 
 def _sha(b):
@@ -319,13 +338,40 @@ def _check_build(m, kernel, disk):
         raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
 
 
+def _cont(sock, proc, timeout=60):
+    """Waits for a guest that is loading a snapshot (-incoming) to be running; continues it if it came up paused. True when it runs."""
+    from .vmfork import Qmp
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and proc.poll() is None:
+        q = None
+        try:
+            q = Qmp(sock, timeout=10.0)
+            st = q.cmd("query-status")
+            if st.get("running"):                              # -incoming without -S starts the guest by itself once the load is done
+                return True
+            if st.get("status") in ("paused", "prelaunch"):
+                q.cmd("cont")
+                return True
+        except Exception:                                   # noqa: BLE001 - not up yet / still loading
+            pass
+        finally:
+            if q is not None:
+                q.s.close()
+        time.sleep(0.2)
+    return False
+
+
+def snapshot_file(root, sha):
+    return os.path.join(root, "snapshots", sha + ".bin")
+
+
 class Session:
     """One guest recorded while an agent talks to it: every step goes over the real agent link (serial COM2, flow-controlled
     by agentd's credit events), the QEMU log holds the link input, and agentd's audit lines on the console make the steps
     verifiable in a replay, which has no host to talk to: each finished step leaves its id, the sha256 of its command, its
     exit code, byte counts and sha256 of stdout and stderr, and the guest clock (the instruction count, shifted)."""
 
-    def __init__(self, build_dir, dest=None, memory_mb=256, seed=1, late_connect=None):
+    def __init__(self, build_dir, dest=None, memory_mb=256, seed=1, late_connect=None, mode="record", snapshot=None):
         self.qemu = _qemu()
         self.kernel, self.disk = _images(build_dir)
         self.build_dir = build_dir
@@ -337,6 +383,14 @@ class Session:
                          "kernel_sha256": sha256_file(self.kernel), "disk_sha256": sha256_file(self.disk),
                          "shift": self.qemu.DEFAULT_SHIFT, "session_args": SESSION_ARGS, "rr_tick_ms": 1, "link": "ttyS1",
                          "steps": [], "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        self.mode = mode                          # "record", or "base" (see fork_session)
+        self.snapshot = snapshot                  # a fork snapshot to start from: {"file", "sha256", "hello", "parent", "after_step"}
+        if snapshot:
+            self.manifest["snapshot_sha256"] = snapshot["sha256"]
+            self.manifest["snapshot_hello"] = snapshot["hello"]
+            self.manifest["parent"] = {"bundle": snapshot["parent"], "after_step": snapshot["after_step"]}
+            self.manifest["memory_mb"] = snapshot["memory_mb"]
+            self.manifest["seed"] = snapshot["seed"]
         self.proc = self.slot = self.client = None
         self.late_connect = late_connect          # test hook: the old behaviour, connect this many seconds after QEMU started (no wait=on)
         self.root = root
@@ -350,8 +404,9 @@ class Session:
         except ImportError:
             self.slot = None
         m = self.manifest
-        args = _session_qemu_args(self.qemu, self.dir, "record", self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"],
-                                  SESSION_ARGS, link_wait=self.late_connect is None)
+        args = _session_qemu_args(self.qemu, self.dir, self.mode, self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"],
+                                  SESSION_ARGS, link_wait=self.late_connect is None,
+                                  incoming=self.snapshot["file"] if self.snapshot else None)
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
                                      stderr=subprocess.STDOUT, start_new_session=True)
         sock = os.path.join(self.dir, "link.sock")
@@ -378,9 +433,12 @@ class Session:
                     self._abort()
                     raise ToolError("cannot connect to the recorded guest's link")
                 time.sleep(0.05)
+        if self.snapshot:                       # agentd is already running in the snapshot: no hello; the guest starts at cont
+            self.client.hello = dict(self.snapshot["hello"])
+            self._cont()
         # agentd announces itself (hello) when it starts; input sent before that is lost (the kernel resets the UART)
         end = time.monotonic() + (timeout if self.late_connect is None else 3.0)
-        while not self.client.hello and time.monotonic() < end:
+        while not self.snapshot and not self.client.hello and time.monotonic() < end:
             if self.proc.poll() is not None:
                 break
             time.sleep(0.05)
@@ -392,6 +450,32 @@ class Session:
         except ToolError:
             self._abort()
             raise ToolError("agentd did not answer on the recorded link")
+
+    def _cont(self, timeout=60):
+        if not _cont(os.path.join(self.dir, "qmp.sock"), self.proc, timeout):
+            self._abort()
+            raise ToolError("the snapshot did not load: see %s/qemu.out" % self.dir)
+
+    def take_snapshot(self, path, timeout=300):
+        """Base mode: migrates the (idle) guest to a file and stops QEMU. Returns the file's sha256."""
+        from .vmfork import Qmp
+        q = Qmp(os.path.join(self.dir, "qmp.sock"), timeout=30.0)
+        try:
+            q.cmd("migrate", uri="exec:cat > " + shlex.quote(path))
+            end = time.monotonic() + timeout
+            while True:
+                st = q.cmd("query-migrate").get("status")
+                if st == "completed":
+                    break
+                if st == "failed" or time.monotonic() > end or self.proc.poll() is not None:
+                    raise ToolError("the snapshot migration %s: see %s/qemu.out" % (st, self.dir))
+                time.sleep(0.3)
+        finally:
+            q.s.close()
+        self._quit()
+        self._abort()
+        self.proc = None
+        return sha256_file(path)
 
     def _quit(self, wait_s=60):
         """Asks QEMU to quit and waits for it to finish. The rr log is written by the quitting process; killing it before it has
@@ -485,7 +569,7 @@ class Session:
                 raise ToolError("fs.write stored %s of %d bytes" % (r.get("written"), len(piece)))
             expect += [req, {"kind": "fs.write.done", "ok": "1"}]
         self._step("fs.write", "write %s (%d bytes)" % (path, len(data)), expect, path=path, bytes=len(data),
-                   content_sha256=_sha(data))
+                   content_sha256=_sha(data), mode=mode, append=append, content_b64=base64.b64encode(data).decode())
         return {"step": len(self.manifest["steps"]), "bytes": len(data)}
 
     def spawn(self, command):
@@ -560,7 +644,14 @@ def replay_session(build_dir, d):
         rep = os.path.join(work, "r")
         os.makedirs(rep)
         shutil.copy(os.path.join(d, "rr.bin"), os.path.join(rep, "rr.bin"))
-        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"], m["session_args"])
+        snap = None
+        if m.get("snapshot_sha256"):                          # a child of a fork: starts from the snapshot, which is shared by its siblings
+            snap = snapshot_file(os.path.dirname(os.path.abspath(d)), m["snapshot_sha256"])
+            if not os.path.exists(snap):
+                raise ToolError("cannot replay: the snapshot %s of this branch is not in %s" % (m["snapshot_sha256"][:12], os.path.dirname(snap)))
+            if sha256_file(snap) != m["snapshot_sha256"]:
+                raise ToolError("cannot replay: the snapshot file %s is not the one the bundle was recorded from" % snap)
+        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"], m["session_args"], incoming=snap)
         slot = None
         try:
             from testkit import slots
@@ -571,6 +662,10 @@ def replay_session(build_dir, d):
             p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(rep, "qemu.out"), "w"),
                                  stderr=subprocess.STDOUT, start_new_session=True)
             try:
+                if snap and not _cont(os.path.join(rep, "qmp.sock"), p):
+                    p.kill()
+                    p.wait()
+                    return {"identical": False, "differences": ["the snapshot did not load in the replay: see qemu.out"], "steps": [], "dir": d}
                 p.wait(timeout=900)
             except subprocess.TimeoutExpired:
                 p.kill()
@@ -593,3 +688,78 @@ def replay_session(build_dir, d):
                            "end_insn": st.get("end_insn")} for st in m["steps"]]}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# --- branches: fork a recorded session -----------------------------------------------------------------------------------
+
+def _plain(entries):
+    """An audit stream without request ids and guest clocks: what a re-execution of the same steps must also leave."""
+    return [{k: v for k, v in e.items() if k not in ("id", "ns")} for e in entries if e["kind"] != "hello"]
+
+
+def fork_session(build_dir, parent_dir, after_step=None, timeout=600):
+    """Makes a snapshot of the guest as it was after step `after_step` (default: the last) of a recorded session, to start any
+    number of child sessions from (Session(..., snapshot=...)); each child is its own recording whose bundle names the parent,
+    the snapshot's hash and holds only its own steps.
+
+    QEMU 8.2 cannot migrate out of a VM that records or replays (it asserts in replay_save_clock / replay_read_clock), so the
+    snapshot comes from a VM that runs the parent's steps again under icount without a log ("base"). That is a second
+    execution, not the recorded one: the guest's audit lines of the re-execution (everything but the guest clock) must equal
+    the parent's up to that step, otherwise the fork is refused. Steps that need the host's data are re-run from the bundle
+    (uploads are kept in the manifest). Jobs are re-run too, but a job that ends at a different moment gives a different audit
+    order and is refused: fork after the jobs have ended."""
+    m = load(parent_dir)
+    if m.get("kind") != "session" or "console_sha256" not in m:
+        raise ToolError("%s is not a finished session bundle" % parent_dir)
+    steps = m["steps"] if after_step is None else m["steps"][:after_step]
+    if after_step is not None and not 0 <= after_step <= len(m["steps"]):
+        raise ToolError("the session has %d steps, cannot fork after step %s" % (len(m["steps"]), after_step))
+    kernel, disk = _images(build_dir)
+    _check_build(m, kernel, disk)
+    root = os.path.dirname(os.path.abspath(parent_dir))
+    os.makedirs(os.path.join(root, "snapshots"), exist_ok=True)
+    work = tempfile.mkdtemp(prefix="coal-fork-")
+    base = None
+    try:
+        import base64
+        base = Session(build_dir, dest=work, mode="base", memory_mb=m["memory_mb"], seed=m["seed"])
+        base.start()
+        for st in steps:
+            if st["op"] == "exec":
+                base.run(st["command"])
+            elif st["op"] == "fs.write":
+                if "content_b64" not in st:
+                    raise ToolError("step %d wrote a file but the bundle did not keep its content: cannot fork this bundle" % st["i"])
+                base.write_file(st["path"], base64.b64decode(st["content_b64"]), mode=st.get("mode", 0o644), append=st.get("append", False))
+            elif st["op"] == "spawn":
+                base.spawn(st["command"])
+            elif st["op"] == "job.signal":
+                base.signal(st["job_id"], st["sig"])
+        time.sleep(0.5)
+        got = _plain(audit_lines(os.path.join(base.dir, "console.log")))
+        want = _plain(audit_lines_of(m))[:len(got)]
+        bad = next((n for n, (g, w) in enumerate(zip(got, want), 1) if g != w), None)
+        if bad is None and len(got) != len(want):
+            bad = min(len(got), len(want)) + 1
+        if bad is not None:
+            raise ToolError("the re-execution of the parent's steps does not match its audit (line %d: %s vs %s): not forking"
+                            % (bad, got[bad - 1] if bad <= len(got) else None, want[bad - 1] if bad <= len(want) else None))
+        hello = dict(base.client.hello)
+        tmp = os.path.join(root, "snapshots", "tmp-%s.bin" % os.path.basename(work))
+        sha = base.take_snapshot(tmp)
+        final = snapshot_file(root, sha)
+        if os.path.exists(final):
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, final)
+        return {"file": final, "sha256": sha, "hello": hello, "parent": os.path.basename(os.path.abspath(parent_dir)),
+                "after_step": len(steps), "memory_mb": m["memory_mb"], "seed": m["seed"]}
+    finally:
+        if base is not None and base.proc is not None:
+            base._abort()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def audit_lines_of(m):
+    """The audit stream of a session manifest as audit_lines() dicts (the manifest keeps it without ids, which is enough here)."""
+    return [dict(e) for e in m["audit"]]
