@@ -375,6 +375,15 @@ class Session:
                     self._abort()
                     raise ToolError("cannot connect to the recorded guest's link")
                 time.sleep(0.05)
+        # agentd announces itself (hello) when it starts; input sent before that is lost (the kernel resets the UART)
+        end = time.monotonic() + timeout
+        while not self.client.hello and time.monotonic() < end:
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        if not self.client.hello:
+            self._abort()
+            raise ToolError("agentd did not announce itself on the recorded link")
         try:
             self.client.request("ping", timeout=timeout)
         except ToolError:
