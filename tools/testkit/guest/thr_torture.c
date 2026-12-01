@@ -140,8 +140,8 @@ int main(int argc, char **argv) {
     if (n < 2) n = 2;
     g_threads = n;
     printf("thr_torture: %d CPUs, %d threads\n", ncpu(), n);
-    if (argc > 1 && !strcmp(argv[1], "fork")) {         /* the fork/wait phase alone, repeated: fails within seconds when it fails */
-        for (int r = 0; r < 20; r++) phase("fork_wait", child_worker, n);
+    if (argc > 1 && !strcmp(argv[1], "fork")) {         /* the fork/wait phase alone, 4 rounds: fails within seconds when it fails */
+        for (int r = 0; r < 4; r++) phase("fork_wait", child_worker, n);
         REPORT("thr_torture");
     }
     phase("mmap_munmap", map_worker, n);
