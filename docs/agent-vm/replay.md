@@ -95,7 +95,7 @@ branch would be that snapshot plus the steps recorded after it:
 
 Not decided: whether a bundle needs the parent snapshot to be kept alive (a pinned snapshot store with a size limit).
 
-## Two bugs that looked like the link stalling (fixed)
+## Three problems of recorded sessions (fixed)
 
 Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first stalled the link or made the replay stop with
 "Missing character write event in the replay log". Both were host-side, not the kernel's serial path or QEMU:
@@ -108,4 +108,15 @@ Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first 
 2. `Session.end` killed QEMU when the QMP `quit` command raised (QEMU closes the socket as it quits) instead of waiting for it to
    finish, which cut the rr log short; the replay then ran out of recorded character writes. It now waits; `unit/gateway_session_quit`.
 
-`replay/session_jobs` covers jobs and is part of the CI profile.
+3. A recording sometimes did not replay: the replay stopped with "Missing character write event in the replay log" after a few
+   steps (2 of about 8 recordings, and once in a CI pair, where the two runs of `replay/sessions` had different verdicts, which
+   the kit reports as NONDETERMINISM). The host used to connect to the link socket about a second after QEMU started, i.e. at an
+   arbitrary point of the guest's boot, where the connection is an event QEMU's record log orders against the guest's serial
+   output. Now the link chardev is created with `wait=on` while recording (QEMU does not start the guest before the host has
+   connected) and the host waits for agentd's hello before its first request (input sent earlier is lost: the kernel resets the
+   UART). Ten recordings in a row replayed; before, about one in five did not. The mechanism inside QEMU (which event the
+   log holds where the replay expects a write) was not traced: the evidence is the change in failure rate, and every
+   recording is still verified by an immediate replay (`end()` fails and keeps the bundle if it does not replay).
+
+`replay/session_jobs` covers jobs and is part of the CI profile. Bundle size: `~/coal-bundles` keeps at most 50 bundles and
+`COAL_BUNDLE_MAX_MB` (default 1024) of them, newest first.
