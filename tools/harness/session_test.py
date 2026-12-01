@@ -14,11 +14,13 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
 sys.path.insert(0, os.path.join(HERE, "..", "testkit"))
 
+FAILED = os.path.join(tempfile.gettempdir(), "session-test-failed")
 failures = []
 
 
@@ -46,8 +48,9 @@ def main():
     ap.add_argument("--jobs", action="store_true", help="also spawn, signal and wait for background jobs (known to stall or diverge: replay.md)")
     a = ap.parse_args()
     from coal_gateway import recorder
-    for old in glob.glob(os.path.join(tempfile.gettempdir(), "session-test-*")):      # bundles of earlier failures: only the newest stays
-        shutil.rmtree(old, ignore_errors=True)
+    for old in glob.glob(os.path.join(tempfile.gettempdir(), "session-test-*")):      # leftovers of a crashed run
+        if old != FAILED and time.time() - os.path.getmtime(old) > 3600:
+            shutil.rmtree(old, ignore_errors=True)
     dest = tempfile.mkdtemp(prefix="session-test-")
     s = None
     try:
@@ -111,7 +114,9 @@ def main():
         for big in glob.glob(os.path.join(dest, "*", "rr.bin")):                            # a stuck recording is huge
             if os.path.getsize(big) > 64 << 20:
                 os.remove(big)
-        print("session_test: bundles kept in %s (rr.bin over 64 MiB removed)" % dest, flush=True)
+        shutil.rmtree(FAILED, ignore_errors=True)                                          # only the newest failure stays
+        os.rename(dest, FAILED)
+        print("session_test: bundles kept in %s (rr.bin over 64 MiB removed)" % FAILED, flush=True)
         raise
     else:
         shutil.rmtree(dest, ignore_errors=True)

@@ -235,7 +235,7 @@ def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
-            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=off" % os.path.join(d, "link.sock"),
+            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "record" else "off"),
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")]
@@ -360,10 +360,21 @@ class Session:
                 self._abort()
                 raise ToolError("QEMU exited at start; see %s/qemu.out" % self.dir)
             time.sleep(0.05)
-        time.sleep(1.0)                                       # the socket exists before QEMU accepts on it
+        # The link chardev is created with wait=on when recording: QEMU does not start the guest until the host has connected, so
+        # the connection is not an event that lands somewhere in the guest's run (a recording with the client connecting
+        # mid-boot replayed wrongly about one time in five).
         self.client = AgentClient(parse_address("unix:" + sock))
         self.client.transport.credit = 12
-        self.client.connect()
+        end = time.monotonic() + 30
+        while True:
+            try:
+                self.client.connect()
+                break
+            except OSError:
+                if time.monotonic() > end or self.proc.poll() is not None:
+                    self._abort()
+                    raise ToolError("cannot connect to the recorded guest's link")
+                time.sleep(0.05)
         try:
             self.client.request("ping", timeout=timeout)
         except ToolError:
