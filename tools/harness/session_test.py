@@ -85,7 +85,10 @@ def main():
                 check("a bundle of %s is refused" % what, "same build" in str(e), str(e))
             m2[key] = m[key]
             recorder._write(m["dir"], m2)
-    finally:
+    except BaseException:
+        print("session_test: bundles kept in %s" % dest, flush=True)
+        raise
+    else:
         shutil.rmtree(dest, ignore_errors=True)
     print("session_test: %s (%d failed)" % ("PASSED" if not failures else "FAILED", len(failures)))
     return 1 if failures else 0
