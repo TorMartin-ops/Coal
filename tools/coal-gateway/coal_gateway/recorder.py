@@ -231,11 +231,11 @@ def replay(build_dir, d):
 SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
 
 
-def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args):
+def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args, link_wait=True):
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
-            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "record" else "off"),
+            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "record" and link_wait else "off"),
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")]
@@ -325,7 +325,7 @@ class Session:
     verifiable in a replay, which has no host to talk to: each finished step leaves its id, the sha256 of its command, its
     exit code, byte counts and sha256 of stdout and stderr, and the guest clock (the instruction count, shifted)."""
 
-    def __init__(self, build_dir, dest=None, memory_mb=256, seed=1):
+    def __init__(self, build_dir, dest=None, memory_mb=256, seed=1, late_connect=None):
         self.qemu = _qemu()
         self.kernel, self.disk = _images(build_dir)
         self.build_dir = build_dir
@@ -338,6 +338,7 @@ class Session:
                          "shift": self.qemu.DEFAULT_SHIFT, "session_args": SESSION_ARGS, "rr_tick_ms": 1, "link": "ttyS1",
                          "steps": [], "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         self.proc = self.slot = self.client = None
+        self.late_connect = late_connect          # test hook: the old behaviour, connect this many seconds after QEMU started (no wait=on)
         self.root = root
 
     def start(self, timeout=120):
@@ -350,7 +351,7 @@ class Session:
             self.slot = None
         m = self.manifest
         args = _session_qemu_args(self.qemu, self.dir, "record", self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"],
-                                  SESSION_ARGS)
+                                  SESSION_ARGS, link_wait=self.late_connect is None)
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
                                      stderr=subprocess.STDOUT, start_new_session=True)
         sock = os.path.join(self.dir, "link.sock")
@@ -363,6 +364,8 @@ class Session:
         # The link chardev is created with wait=on when recording: QEMU does not start the guest until the host has connected, so
         # the connection is not an event that lands somewhere in the guest's run (a recording with the client connecting
         # mid-boot replayed wrongly about one time in five).
+        if self.late_connect is not None:
+            time.sleep(self.late_connect)
         self.client = AgentClient(parse_address("unix:" + sock))
         self.client.transport.credit = 12
         end = time.monotonic() + 30
@@ -376,12 +379,12 @@ class Session:
                     raise ToolError("cannot connect to the recorded guest's link")
                 time.sleep(0.05)
         # agentd announces itself (hello) when it starts; input sent before that is lost (the kernel resets the UART)
-        end = time.monotonic() + timeout
+        end = time.monotonic() + (timeout if self.late_connect is None else 3.0)
         while not self.client.hello and time.monotonic() < end:
             if self.proc.poll() is not None:
                 break
             time.sleep(0.05)
-        if not self.client.hello:
+        if not self.client.hello and self.late_connect is None:
             self._abort()
             raise ToolError("agentd did not announce itself on the recorded link")
         try:
