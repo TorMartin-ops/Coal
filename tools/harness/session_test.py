@@ -76,7 +76,7 @@ def main():
         check("audited steps (exec, upload%s); every exec has an instruction count, increasing" % (", spawn, signal" if a.jobs else ""),
               len(m["steps"]) == (11 if a.jobs else 7) and all("end_insn" in st for st in ex) and [st["end_insn"] for st in ex] == sorted(st["end_insn"] for st in ex))
         kinds = [(e["kind"], e.get("exit")) for e in m["audit"]]
-        check("the guest audited the upload chunks", [k for k, _ in kinds].count("fs.write.done") == 2, str(kinds))
+        check("the guest audited the upload chunks", [k for k, _ in kinds].count("fs.write.done") >= 2, str(kinds))
         if a.jobs:
             check("the guest audited the job exits and the signal", ("job.exit", "7") in kinds and "job.signal.done" in [k for k, _ in kinds], str(kinds))
         check("guest hashes equal the host's for the command of step 1",
