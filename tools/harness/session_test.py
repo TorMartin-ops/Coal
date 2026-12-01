@@ -8,6 +8,7 @@ must print the same console (sha256, which includes agentd's @@AGENTD audit line
 instruction counts. Needs a host admission slot (coaltest takes one; the recorder holds it per QEMU run).
 """
 import argparse
+import glob
 import hashlib
 import os
 import shutil
@@ -45,6 +46,8 @@ def main():
     ap.add_argument("--jobs", action="store_true", help="also spawn, signal and wait for background jobs (known to stall or diverge: replay.md)")
     a = ap.parse_args()
     from coal_gateway import recorder
+    for old in glob.glob(os.path.join(tempfile.gettempdir(), "session-test-*")):      # bundles of earlier failures: only the newest stays
+        shutil.rmtree(old, ignore_errors=True)
     dest = tempfile.mkdtemp(prefix="session-test-")
     s = None
     try:
@@ -105,7 +108,10 @@ def main():
             s._abort()                                       # never leave a QEMU behind
         except Exception:                                    # noqa: BLE001
             pass
-        print("session_test: bundles kept in %s" % dest, flush=True)
+        for big in glob.glob(os.path.join(dest, "*", "rr.bin")):                            # a stuck recording is huge
+            if os.path.getsize(big) > 64 << 20:
+                os.remove(big)
+        print("session_test: bundles kept in %s (rr.bin over 64 MiB removed)" % dest, flush=True)
         raise
     else:
         shutil.rmtree(dest, ignore_errors=True)

@@ -77,10 +77,34 @@ def _output(serial):
     return text.replace("\r\n", "\n").strip("\n")
 
 
-def _prune(root, keep=KEEP):
+MAX_BYTES = int(os.environ.get("COAL_BUNDLE_MAX_MB", "1024")) << 20      # a recording keeps its rr log: bundles are big
+
+
+def _size(d):
+    total = 0
+    for base, _, names in os.walk(d):
+        for n in names:
+            try:
+                total += os.path.getsize(os.path.join(base, n))
+            except OSError:
+                pass
+    return total
+
+
+def _prune(root, keep=KEEP, max_bytes=None):
+    """Keeps the newest `keep` bundles and, whatever their number, at most max_bytes of them (the newest one always stays)."""
+    max_bytes = MAX_BYTES if max_bytes is None else max_bytes
     dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d))
     for d in dirs[:-keep] if len(dirs) > keep else []:
         shutil.rmtree(d, ignore_errors=True)
+    dirs = sorted(d for d in glob.glob(os.path.join(root, "*")) if os.path.isdir(d))
+    sizes = {d: _size(d) for d in dirs}
+    total = sum(sizes.values())
+    for d in dirs[:-1]:
+        if total <= max_bytes:
+            break
+        shutil.rmtree(d, ignore_errors=True)
+        total -= sizes[d]
 
 
 def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=120, dest=None):
