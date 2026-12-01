@@ -240,29 +240,46 @@ def audit_lines(console_log):
     return out
 
 
-def _step_facts(step):
-    """What the guest's exec.done line must say about a step, from what the host knows of it."""
-    f = {"exit": str(step["exit_code"]), "cmd": step["cmd_sha256"], "out": str(step["out_bytes"]), "err": str(step["err_bytes"])}
-    if step.get("stdout_sha256"):
-        f["osha"] = step["stdout_sha256"]
-    if step.get("stderr_sha256"):
-        f["esha"] = step["stderr_sha256"]
-    return f
+def _norm(entries):
+    """The audit stream a session leaves, without the request ids (they only number the requests): [{kind, key: value ...}]."""
+    return [{k: v for k, v in e.items() if k != "id"} for e in entries if e["kind"] not in ("hello",)]
 
 
-def _compare_steps(steps, audit, shift):
-    """Checks the guest's own account of each step against the manifest. Returns (differences, per-step end_insn)."""
-    done = [a for a in audit if a["kind"] == "exec.done"]
+def _expected_ok(expect, actual):
+    """The host's expectations (kind + facts the guest must have seen) as an in-order subsequence of the guest's stream.
+    Returns the differences."""
+    diffs, pos = [], 0
+    for want in expect:
+        while pos < len(actual) and actual[pos]["kind"] != want["kind"]:
+            pos += 1
+        if pos >= len(actual):
+            diffs.append("the guest has no %s line for %s" % (want["kind"], want.get("what", "a step")))
+            break
+        got = actual[pos]
+        for k, v in want.items():
+            if k != "what" and got.get(k) != v:
+                diffs.append("%s (%s): %s is %s in the guest, %s on the host" % (want["kind"], want.get("what", ""), k, got.get(k), v))
+        pos += 1
+    return diffs
+
+
+def _compare_steps(steps, audit, shift, reference=None):
+    """Checks the guest's own account against the bundle. Recording (reference None): every step's expected entries must be in
+    the guest's stream. Replay: the whole stream must equal the recorded one (kinds, hashes, sizes, guest clock).
+    Returns (differences, instruction count at the end of every exec step)."""
+    stream = _norm(audit)
     diffs = []
-    if len(done) != len(steps):
-        diffs.append("the guest reported %d finished steps, the bundle has %d" % (len(done), len(steps)))
-    for st, a in zip(steps, done):
-        for k, v in _step_facts(st).items():
-            if a.get(k) != v:
-                diffs.append("step %d: %s is %s in the guest, %s in the bundle" % (st["i"], k, a.get(k), v))
-        if "end_ns" in st and a.get("ns") != str(st["end_ns"]):
-            diffs.append("step %d: ended at guest clock %s, recorded %s" % (st["i"], a.get("ns"), st["end_ns"]))
-    return diffs, [int(a["ns"]) >> shift for a in done if a.get("ns", "").isdigit()]
+    if reference is None:
+        expect = [e for st in steps for e in st["expect"]]
+        diffs = _expected_ok(expect, stream)
+    else:
+        if len(stream) != len(reference):
+            diffs.append("the guest left %d audit lines, the bundle has %d" % (len(stream), len(reference)))
+        for n, (g, w) in enumerate(zip(stream, reference), 1):
+            if g != w:
+                diffs.append("audit line %d (%s) differs: guest %s, bundle %s" % (n, w["kind"], g, w))
+                break
+    return diffs, [int(a["ns"]) >> shift for a in audit if a["kind"] == "exec.done" and a.get("ns", "").isdigit()]
 
 
 def _check_build(m, kernel, disk):
@@ -354,8 +371,67 @@ class Session:
             step["stdout_sha256"] = _sha(ob)
         if step["err_bytes"] == len(eb):
             step["stderr_sha256"] = _sha(eb)
+        d = {"kind": "exec.done", "what": "step %d" % step["i"], "exit": str(step["exit_code"]), "cmd": step["cmd_sha256"],
+             "out": str(step["out_bytes"]), "err": str(step["err_bytes"])}
+        if "stdout_sha256" in step:
+            d["osha"] = step["stdout_sha256"]
+        if "stderr_sha256" in step:
+            d["esha"] = step["stderr_sha256"]
+        step["expect"] = [{"kind": "exec", "what": "step %d" % step["i"], "cmd": step["cmd_sha256"]}, d]
         self.manifest["steps"].append(step)
         return {"step": step["i"], "exit_code": r["exit_code"], "stdout": out, "stderr": err}
+
+    def _step(self, op, what, expect, **extra):
+        step = {"i": len(self.manifest["steps"]) + 1, "op": op, "what": what, "expect": expect}
+        step.update(extra)
+        for e in expect:
+            e["what"] = "step %d" % step["i"]
+        self.manifest["steps"].append(step)
+        return step
+
+    def write_file(self, path, data, mode=0o644, append=False):
+        """Stores data in the guest by fs.write (chunked as the gateway does). Each chunk leaves a request line with the sha256 of
+        its data field and a .done line, so the replay verifies the upload."""
+        import base64
+        if self.client is None:
+            raise ToolError("the session is not started")
+        chunk = self.client.hello.get("fs_chunk", 4096) if hasattr(self.client, "hello") else 4096
+        expect = []
+        for i in range(0, max(len(data), 1), chunk):
+            piece = data[i:i + chunk]
+            b64 = base64.b64encode(piece).decode()
+            more = i + chunk < len(data)
+            req = {"kind": "fs.write", "path": _sha(path.encode()), "data": _sha(b64.encode()), "dlen": str(len(b64))}
+            if append:
+                req["append"] = "1"
+            if more:
+                req["more"] = "1"
+            r = self.client.request("fs.write", timeout=60, path=path, mode=mode, append=append, more=more, data=b64)
+            if r.get("written") != len(piece):
+                raise ToolError("fs.write stored %s of %d bytes" % (r.get("written"), len(piece)))
+            expect += [req, {"kind": "fs.write.done", "ok": "1"}]
+        self._step("fs.write", "write %s (%d bytes)" % (path, len(data)), expect, path=path, bytes=len(data),
+                   content_sha256=_sha(data))
+        return {"step": len(self.manifest["steps"]), "bytes": len(data)}
+
+    def spawn(self, command):
+        """Starts a background job. Its exit shows up as a job.exit audit line (exit code)."""
+        r = self.client.request("spawn", cmd=command)
+        n = self._step("spawn", "spawn %s" % command, [{"kind": "spawn", "cmd": _sha(command.encode())}, {"kind": "spawn.done", "ok": "1"}],
+                       command=command, job_id=r["job_id"])
+        return {"step": n["i"], "job_id": r["job_id"]}
+
+    def signal(self, job_id, sig=15):
+        self.client.request("job.signal", job_id=job_id, sig=sig)
+        n = self._step("job.signal", "signal %d to job %d" % (sig, job_id),
+                       [{"kind": "job.signal", "job": str(job_id), "sig": str(sig)}, {"kind": "job.signal.done", "ok": "1"}],
+                       job_id=job_id, sig=sig)
+        return {"step": n["i"]}
+
+    def wait_job(self, job_id, timeout_s=60):
+        """Waits for a background job to end (not a mutating step: the exit shows on its job.exit line)."""
+        r = self.client.request("job.wait", timeout=timeout_s + 10, job_id=job_id, wait_ms=timeout_s * 1000)
+        return r
 
     def end(self):
         """Closes the recording, then replays it once to prove it replays. Returns the manifest."""
@@ -376,8 +452,9 @@ class Session:
             m["console_sha256"] = _sha(f.read())
         audit = audit_lines(con)
         m["audit_lines"] = len(audit)
+        m["audit"] = _norm(audit)                             # the reference a replay must reproduce
         done = [a for a in audit if a["kind"] == "exec.done"]
-        for st, a in zip(m["steps"], done):                  # the guest's own account, kept with each step
+        for st, a in zip([x for x in m["steps"] if x["op"] == "exec"], done):   # the guest's account, kept with each step
             if a.get("ns", "").isdigit():
                 st["end_ns"] = int(a["ns"])
                 st["end_insn"] = int(a["ns"]) >> m["shift"]
@@ -436,7 +513,7 @@ def replay_session(build_dir, d):
         diffs = []
         if sha != m["console_sha256"]:
             diffs.append("console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
-        sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"])
+        sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"], m.get("audit"))
         diffs += sd
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0,
                 "steps": [{"i": st["i"], "command": st["command"], "exit_code": st["exit_code"], "stdout": st["stdout"],

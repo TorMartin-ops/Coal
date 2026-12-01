@@ -223,11 +223,6 @@ static void audit_x(const char *kind, const char *id, const char *a_name, unsign
     SYS3(SYS_WRITE, fd, line, slen(line));
 }
 
-static void audit(const char *kind, const char *id, const char *a_name, unsigned long long a,
-                  const char *b_name, unsigned long long b) {
-    audit_x(kind, id, a_name, a, b_name, b, NULL);
-}
-
 /* --- Transport -------------------------------------------------------------
  * The link is one bidirectional byte stream, read on fd 0 and written on fd 1.
  * link_open() is the only place that knows what carries it: here a serial port in
@@ -781,7 +776,9 @@ static void begin(const struct req *r) {
     puts_("{\"id\":"); puts_(r->id);
 }
 
-static void ok_begin(const struct req *r) { begin(r); puts_(",\"ok\":true"); }
+static int last_ok;                  /* the outcome of the response begun last (for audit lines) */
+
+static void ok_begin(const struct req *r) { last_ok = 1; begin(r); puts_(",\"ok\":true"); }
 
 static void event_begin(const char *name) {
     olen = 4; ofull = 0;
@@ -810,6 +807,7 @@ static const struct { int num; const char *name, *text; } errnos[] = {
  */
 static void fail(const struct req *r, const char *code, const char *msg, long err) {
     const char *name = code, *text = NULL;
+    last_ok = 0;
     begin(r);
     puts_(",\"ok\":false,\"error\":{\"code\":\"");
     if (err < 0)
@@ -1422,6 +1420,11 @@ static void job_exited(struct job *j, int status) {
         return;
     }
     emit_hit_events(j);
+    if (audit_on) {
+        char idb[24], x[1] = "";
+        fmt_u64(idb, (unsigned long long)j->id);
+        audit_x("job.exit", idb, "exit", (unsigned long long)exit_code(j), NULL, 0, x);
+    }
     event_begin("job.exit");
     put_job_state(j); put('}');
     send_out();
@@ -1967,15 +1970,57 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
     { "sys.ps", op_sys_ps }, { "sys.info", op_sys_info },
 };
 
+/* What a replay needs to check a request that changes guest state, without the host: the request line carries sha256 of the
+ * path, the command and the data field as received, sizes and flags; a ".done" line follows when the operation returned,
+ * with whether it succeeded. Reads leave only the plain line. An exec's result is on its exec.done line, a finished
+ * background job on its job.exit line. */
+static int mutating_op(const char *op) {
+    return seq(op, "exec") || seq(op, "spawn") || seq(op, "cancel") || seq(op, "job.signal") || seq(op, "job.release") ||
+           seq(op, "fs.write") || seq(op, "fs.mkdir") || seq(op, "fs.remove");
+}
+
+static void sha_field(char *x, size_t cap, const char *name, const void *p, size_t n) {
+    struct sha c; char hx[65];
+    mzero(&c, sizeof c); sha_update(&c, p, n); sha_hex(&c, hx);
+    cat(x, cap, " "); cat(x, cap, name); cat(x, cap, "="); cat(x, cap, hx);
+}
+
+static void num_field(char *x, size_t cap, const char *name, unsigned long long v) {
+    char num[24];
+    fmt_u64(num, v);
+    cat(x, cap, " "); cat(x, cap, name); cat(x, cap, "="); cat(x, cap, num);
+}
+
+static void audit_request(const struct req *r) {
+    char x[448] = "";
+    if (mutating_op(r->op)) {
+        if (r->path) sha_field(x, sizeof x, "path", r->path, slen(r->path));
+        if (r->cmd) sha_field(x, sizeof x, "cmd", r->cmd, slen(r->cmd));
+        if (r->data) { sha_field(x, sizeof x, "data", r->data, r->data_len); num_field(x, sizeof x, "dlen", r->data_len); }
+        if (r->job_id >= 0) num_field(x, sizeof x, "job", (unsigned long long)r->job_id);
+        if (r->sig >= 0) num_field(x, sizeof x, "sig", (unsigned long long)r->sig);
+        if (r->append) cat(x, sizeof x, " append=1");
+        if (r->more) cat(x, sizeof x, " more=1");
+    }
+    audit_x(r->op, r->id, NULL, 0, NULL, 0, x);
+}
+
+static void audit_done(const struct req *r) {
+    char kind[40] = "";
+    if (!audit_on || !mutating_op(r->op) || seq(r->op, "exec")) return;
+    cat(kind, sizeof kind, r->op); cat(kind, sizeof kind, ".done");
+    audit_x(kind, r->id, "ok", (unsigned long long)last_ok, NULL, 0, NULL);
+}
+
 static void dispatch(char *payload) {
     struct req r;
     if (parse_req(payload, &r) < 0) { fail(&r, "bad_request", parse_err, 0); return; }
     if (!r.op) { bad(&r, "missing op"); return; }
-    if (audit_on && !seq(r.op, "ping")) audit(r.op, r.id, NULL, 0, NULL, 0);
+    if (audit_on && !seq(r.op, "ping")) audit_request(&r);
     if (seq(r.op, "ping")) { ok_begin(&r); puts_(",\"pong\":true}"); send_out(); return; }
     if (seq(r.op, "hello")) { ok_begin(&r); put_hello(); put('}'); send_out(); return; }
     for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
-        if (seq(r.op, ops[i].op)) { ops[i].fn(&r); return; }
+        if (seq(r.op, ops[i].op)) { ops[i].fn(&r); audit_done(&r); return; }
     fail(&r, "unknown_op", "unknown op", 0);
 }
 

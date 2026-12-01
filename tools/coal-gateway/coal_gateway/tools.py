@@ -298,6 +298,42 @@ def coal_session_run(call, a):
     return text, r
 
 
+@tool("coal_session_write", "Write a file (text) in the open recorded session's guest. The upload is verified in a replay by the "
+      "guest's own sha256 of what it received.",
+      {"path": {"type": "string", "description": "Guest path."}, "content": {"type": "string", "description": "Text content."},
+       "mode": {"type": "integer", "description": "Octal mode as a number, e.g. 420 for 0644 (default 0644)."}}, ["path", "content"],
+      title="Write a file in the recorded session", task="always")
+def coal_session_write(call, a):
+    r = _session(call).write_file(_str(a, "path"), str(a.get("content", "")).encode(), mode=_int(a, "mode", 0o644, 0, 0o7777))
+    return "step %d: wrote %d bytes to %s" % (r["step"], r["bytes"], a["path"]), r
+
+
+@tool("coal_session_spawn", "Start a background job in the open recorded session; its exit code is audited by the guest. "
+      "Returns the job number.",
+      {"command": {"type": "string", "description": "Shell text, run by /bin/sh -c."}}, ["command"],
+      title="Start a job in the recorded session", task="always")
+def coal_session_spawn(call, a):
+    r = _session(call).spawn(_str(a, "command"))
+    return "step %d: job %d started" % (r["step"], r["job_id"]), r
+
+
+@tool("coal_session_signal", "Send a signal (default 15) to a background job of the open recorded session.",
+      {"job": {"type": "integer", "description": "Job number from coal_session_spawn."},
+       "sig": {"type": "integer", "description": "Signal number (default 15)."}}, ["job"],
+      title="Signal a job in the recorded session", task="always")
+def coal_session_signal(call, a):
+    r = _session(call).signal(_int(a, "job", 0, 1, 1 << 30), _int(a, "sig", 15, 1, 64))
+    return "step %d: signalled" % r["step"], r
+
+
+@tool("coal_session_wait", "Wait for a background job of the open recorded session to end and return its state.",
+      {"job": {"type": "integer", "description": "Job number."}, "timeout_s": {"type": "integer", "description": "Default 60."}}, ["job"],
+      title="Wait for a job in the recorded session", task="always")
+def coal_session_wait(call, a):
+    r = _session(call).wait_job(_int(a, "job", 0, 1, 1 << 30), _int(a, "timeout_s", 60, 1, 600))
+    return "job %s: %s" % (a["job"], json.dumps({k: v for k, v in r.items() if k in ("state", "exit_code", "signal")})), r
+
+
 @tool("coal_session_end", "Close the recorded session and keep the bundle. The recording is replayed once on the spot and "
       "compared with what the guest reported for every step; the call fails and keeps the bundle for inspection if it does "
       "not replay identically.",
