@@ -308,9 +308,12 @@ static void tg_unlink_all(tgroup_t *tg) {
 void process_reap_orphans(void) {
     for (;;) {
         uintptr_t flags = tasklist_lock();
-        pcb_t *p = g_dead;
+        pcb_t **pp = &g_dead, *p;
         tgroup_t *g = g_dead_groups;
-        if (p) g_dead = p->dead_next;
+
+        while (*pp && __atomic_load_n(&(*pp)->task.on_cpu, __ATOMIC_ACQUIRE)) pp = &(*pp)->dead_next;   /* its stack is still in use */
+        p = *pp;
+        if (p) *pp = p->dead_next;
         else if (g) { g_dead_groups = g->dead_next; tg_unlink_all(g); }
         tasklist_unlock(flags);
         if (p) pcb_free(p);

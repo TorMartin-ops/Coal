@@ -15,6 +15,7 @@
 struct tcb;
 
 #define IST_STACK_SIZE 4096
+#define MAX_CPUS 16
 
 struct percpu {
     struct percpu *self;            /* %gs:0 */

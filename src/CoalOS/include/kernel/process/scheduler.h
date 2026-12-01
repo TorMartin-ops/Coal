@@ -33,6 +33,7 @@ typedef struct tcb {
     task_state_t state;
     int8_t       nice;
     uint8_t      queue;         /* RQ_* */
+    volatile bool on_cpu;       /* running on a CPU, or switched away but not yet finished (scheduler_finish_switch): its stack is in use */
     bool         protect;       /* keeps the CPU until its virtual deadline passes */
     uint32_t     weight, inv_weight;    /* Linux prio_to_weight, and 2^32 / weight */
     uint32_t     slice_ns;      /* requested time slice: short for tasks that sleep a lot */
@@ -107,5 +108,11 @@ uint64_t *scheduler_make_context(void *frame_top, void (*entry)(void), uint64_t 
 /* switch.asm, isr_stubs.asm */
 void simple_switch(uint64_t **save_rsp, uint64_t *new_rsp);
 void ret_from_fork(void);
+
+/** First instruction of every new task (switch.asm): finishes the switch that started it, then jumps to the entry in rbx. */
+void task_start(void);
+
+/** Second half of a context switch; see scheduler.c. */
+void scheduler_finish_switch(void);
 
 #endif

@@ -59,13 +59,49 @@ struct switch_frame {            /* mirrors simple_switch in switch.asm */
 
 volatile bool g_need_reschedule;
 
-static struct {
+/* One run queue per CPU. `lock` protects the trees, the sums and the state of every task queued here; it is a raw lock (no
+ * lock checker: the task that takes it is not the one that drops it, see schedule()). Taken with interrupts off. */
+struct runq {
+    volatile uint32_t lock;
     struct rb_tree ready, pending;
     uint32_t nr;                 /* tasks in the two trees */
     uint32_t load;               /* sum of the weights of all runnable tasks, the running one included */
     int64_t  lag_sum;            /* sum of weight * (v - origin) over the same tasks */
     uint64_t origin;             /* reference point for the offsets; moved when they grow */
-} rq = { .origin = 1ull << 62 };   /* far from 0, so v - lag never wraps */
+    tgroup_t *charge_tg;         /* CPU time to charge to this group once the lock is dropped: charging can send a signal, which wakes tasks */
+    uint64_t charge_ns;
+    tcb_t   *prev;               /* the task that just switched away: still `on_cpu` until the next one calls finish_switch */
+};
+
+static struct runq g_rq[MAX_CPUS];
+#define rq (g_rq[this_cpu()->id])
+
+static void rq_lock(struct runq *q) {
+    while (__atomic_test_and_set(&q->lock, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&q->lock, __ATOMIC_RELAXED)) asm volatile("pause" ::: "memory");
+}
+
+static void rq_unlock(struct runq *q) {
+    tgroup_t *tg = q->charge_tg;
+    uint64_t ns = q->charge_ns;
+
+    q->charge_tg = NULL;
+    q->charge_ns = 0;
+    __atomic_clear(&q->lock, __ATOMIC_RELEASE);
+    if (tg) rlimit_charge(tg, ns);          /* may send a signal and so take run queue locks */
+}
+
+static uintptr_t rq_lock_irqsave(struct runq *q) {
+    uintptr_t flags = local_irq_save();
+
+    rq_lock(q);
+    return flags;
+}
+
+static void rq_unlock_irqrestore(struct runq *q, uintptr_t flags) {
+    rq_unlock(q);
+    local_irq_restore(flags);
+}
 
 #define g_current cpu_current()           /* the task on this CPU (percpu.h) */
 static bool g_started;
@@ -77,9 +113,23 @@ static pcb_t idle_pcb;
 uint64_t *scheduler_make_context(void *frame_top, void (*entry)(void), uint64_t rflags) {
     struct switch_frame *f = (struct switch_frame *)((char *)frame_top - 8) - 1;
     memset(f, 0, sizeof(*f));
-    f->rflags = rflags;
-    f->ret = (uint64_t)entry;
+    f->rflags = 0x2;                         /* interrupts stay off until task_start has dropped the run queue lock */
+    f->r12 = rflags;                         /* ... and then it loads these */
+    f->rbx = (uint64_t)entry;
+    f->ret = (uint64_t)task_start;           /* finishes the switch that started the task, then jumps to `entry` */
     return (uint64_t *)f;
+}
+
+/* The second half of a context switch, run by the task that was switched to (on its own stack, with the run queue lock of
+ * this CPU still held by the task that switched away): the previous task is off the CPU now, so it may be woken on another
+ * CPU or have its stack freed. */
+void scheduler_finish_switch(void) {
+    struct runq *q = &rq;
+    tcb_t *prev = q->prev;
+
+    q->prev = NULL;
+    if (prev) __atomic_store_n(&prev->on_cpu, false, __ATOMIC_RELEASE);
+    rq_unlock(q);
 }
 
 /* ---- virtual time ------------------------------------------------------------------- */
@@ -145,7 +195,7 @@ static bool update_curr(tcb_t *t, uint64_t now) {
     delta = now - t->exec_start;
     t->exec_start = now;
     t->process->cpu_ns += delta;
-    if (t->process->tg) rlimit_charge(t->process->tg, delta);     /* a thread that is exiting has left its group */
+    if (t->process->tg) { rq.charge_tg = t->process->tg; rq.charge_ns += delta; }   /* charged at unlock; a thread that is exiting has left its group */
     t->ran_ns = delta > 0xFFFFFFFFu - t->ran_ns ? 0xFFFFFFFFu : t->ran_ns + (uint32_t)delta;
     dv = to_virtual(delta, t);
     t->vruntime += dv;
@@ -274,7 +324,10 @@ static void switch_to(tcb_t *prev, tcb_t *next) {
     uint64_t cr3 = np->page_directory_phys ? (uint64_t)np->page_directory_phys : g_kernel_page_directory_phys;
     if (read_cr3() != cr3)               /* a task without an address space must not keep a dead one loaded */
         write_cr3(cr3);
+    if (prev) { prev->on_cpu = true; rq.prev = prev; }
+    next->on_cpu = true;
     simple_switch(prev ? &prev->context : &boot_context, next->context);
+    scheduler_finish_switch();              /* we are `prev` again, switched back in (by whichever CPU) */
 }
 
 /* Makes `next` the running task: protects its slice and, if someone waits, arms the slice timer. */
@@ -289,7 +342,7 @@ static void start_running(tcb_t *next, uint64_t now) {
 
 void schedule(void) {
     lockdep_schedule();
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags = rq_lock_irqsave(&rq);          /* released by finish_switch, in whichever task runs next */
     tcb_t *prev = g_current, *next;
     uint64_t now = clock_ns();
 
@@ -313,19 +366,21 @@ void schedule(void) {
     start_running(next, now);
     if (next != prev) {
         next->exec_start = now;
-        switch_to(prev, next);
+        switch_to(prev, next);                       /* returns with the lock released (finish_switch) */
+        local_irq_restore(flags);
+        return;
     }
-    local_irq_restore(flags);
+    rq_unlock_irqrestore(&rq, flags);
 }
 
 void yield(void) {
     tcb_t *t = g_current;
 
     if (g_started && t != IDLE && queued()) {   /* go behind the others: give up the rest of the slice */
-        uintptr_t flags = local_irq_save();
+        uintptr_t flags = rq_lock_irqsave(&rq);
         t->deadline += slice_virtual(t);
         t->protect = false;
-        local_irq_restore(flags);
+        rq_unlock_irqrestore(&rq, flags);
     }
     schedule();
 }
@@ -355,6 +410,7 @@ void scheduler_init(void) {
     idle_pcb.kernel_stack_vaddr_top = stack + IDLE_STACK_SIZE - 16;
     idle_pcb.task.context = scheduler_make_context(idle_pcb.kernel_stack_vaddr_top, idle_loop, 0x202);
     idle_pcb.task.state = TASK_READY;
+    for (int i = 0; i < MAX_CPUS; i++) g_rq[i].origin = 1ull << 62;   /* far from 0, so v - lag never wraps */
 }
 
 void scheduler_start(void) {
@@ -362,6 +418,7 @@ void scheduler_start(void) {
     uint64_t now = clock_ns();
 
     asm volatile("cli");                     /* the first task re-enables interrupts itself */
+    rq_lock(&rq);                            /* dropped by the first task's finish_switch */
     next = pick(NULL);
     if (!next) next = IDLE;
     else queue_del(next);
@@ -401,12 +458,15 @@ static void make_runnable(tcb_t *t) {
 static void sleep_expired(struct ktimer *timer) {
     tcb_t *t = container_of(timer, tcb_t, sleep_timer);
 
+    uintptr_t flags = rq_lock_irqsave(&rq);
+
     if (t->state == TASK_SLEEPING) make_runnable(t);
+    rq_unlock_irqrestore(&rq, flags);
 }
 
 int scheduler_add_task(pcb_t *proc) {
     tcb_t *t = &proc->task;
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags = rq_lock_irqsave(&rq);
 
     set_weight(t, t->nice);
     t->slice_ns = SLICE_NORMAL_NS;
@@ -415,27 +475,24 @@ int scheduler_add_task(pcb_t *proc) {
     t->state = TASK_READY;
     queue_add(t);
     check_preempt();
-    local_irq_restore(flags);
+    rq_unlock_irqrestore(&rq, flags);
     return 0;
 }
 
 void scheduler_unblock_task(tcb_t *task) {
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags = rq_lock_irqsave(&rq);
 
     if (task->state == TASK_BLOCKED) make_runnable(task);
-    local_irq_restore(flags);
+    rq_unlock_irqrestore(&rq, flags);
 }
 
 void scheduler_wake(tcb_t *task) {
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags;
 
-    if (task->state == TASK_SLEEPING) {
-        timer_del(&task->sleep_timer);
-        make_runnable(task);
-    } else if (task->state == TASK_BLOCKED) {
-        make_runnable(task);
-    }
-    local_irq_restore(flags);
+    if (task->state == TASK_SLEEPING) timer_del(&task->sleep_timer);     /* before the run queue lock: timer callbacks take it */
+    flags = rq_lock_irqsave(&rq);
+    if (task->state == TASK_SLEEPING || task->state == TASK_BLOCKED) make_runnable(task);
+    rq_unlock_irqrestore(&rq, flags);
 }
 
 void sleep_ms(uint32_t ms) {
@@ -461,6 +518,7 @@ void scheduler_timer_event(uint64_t now) {
     tcb_t *cur = g_current;
 
     if (!g_started) return;
+    rq_lock(&rq);                            /* interrupts are off in a clock event */
     if (cur != IDLE) {
         bool used_up = update_curr(cur, now);
 
@@ -469,11 +527,12 @@ void scheduler_timer_event(uint64_t now) {
         /* The event that fired may have been the slice end: arm the next CPU limit again. */
         if (cur->process->tg->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(cur->process->tg));
     }
+    rq_unlock(&rq);
     if (g_need_reschedule) schedule();
 }
 
 void scheduler_set_nice(tcb_t *t, int nice) {
-    uintptr_t flags = local_irq_save();
+    uintptr_t flags = rq_lock_irqsave(&rq);
     uint32_t old = t->weight;
     bool runnable = t->state == TASK_READY || t->state == TASK_RUNNING;
 
@@ -493,7 +552,7 @@ void scheduler_set_nice(tcb_t *t, int nice) {
         set_weight(t, nice);
         t->vlag = div64_s32_floor(t->vlag * (int64_t)old, t->weight);   /* the same real lag */
     }
-    local_irq_restore(flags);
+    rq_unlock_irqrestore(&rq, flags);
 }
 
 tcb_t *get_current_task(void) {
