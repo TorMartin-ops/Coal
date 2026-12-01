@@ -36,11 +36,61 @@ translation block (about 15000 instructions) before the main loop pauses it, so 
 replays of the same log (for example 9402697 and 9417512). Every recording is verified by an immediate replay when it
 is made.
 
-## Limits (v1)
+## Sessions (several steps over the agent link)
 
-- The command cannot talk to the host while it runs: QEMU 8.2.2 does not record the agent link in a usable way. With the
-  virtio console the input is not logged, so a replay hangs waiting for it; with the legacy serial port the input is
-  logged but trickles in (seconds per frame) in record mode. A recorded session therefore cannot be interactive yet, and a
-  step is one whole command.
+`coal_session_start`, `coal_session_run` (any number of times), `coal_session_end` record a guest while an agent talks to it
+step by step; `coal_session_replay` (or `coal_replay`) replays the bundle with no host at all.
+
+How the link is made recordable (QEMU 8.2.2):
+
+- The virtio console input is not written to the record log, so the session uses the second serial port (COM2), whose
+  input is. A recorded input byte is queued as an event and delivered at the next virtual timer, ignoring the 8250's
+  16-byte FIFO, so unpaced frames overflow it. Two guest-side options fix that and are part of the manifest:
+  `agentd.credit=1` makes agentd send a credit event as it drains its receive buffer, and the gateway transport sends at
+  most the credited bytes (12 at a time) before it waits for the next one. A recording therefore does not depend on host
+  timing. `coal.rr=1` makes the kernel timer fire every 1 ms of guest time, so queued input is delivered within a
+  millisecond instead of at a rare checkpoint. The tick changes guest timing relative to a normal run, so the bundle
+  records `session_args` and `rr_tick_ms`, and a replay with other options is refused.
+- The guest keeps the audit: with `agentd.credit=1`, agentd writes one `@@AGENTD` line to the console for every request
+  and, for an exec, an `exec.done` line with the step id, the exit code, the byte counts of stdout and stderr, the sha256
+  of the command, of stdout and of stderr, and `ns`, the guest clock at the end of the step. In icount mode the clock is
+  the instruction counter shifted (`ns >> shift` is the instruction count, kept per step as `end_insn`).
+
+What a session replay compares: the whole console, byte for byte (kernel log and audit lines), and for every step the
+audit line against the manifest (command hash, exit code, sizes, output hashes, clock). When the recording ends, the
+gateway first cross-checks the guest's hashes against what it saw on the link (so a bug in either side shows at once),
+then replays the bundle once; a bundle that does not replay is kept with an `error` in its manifest.
+
+Test: `coaltest replay/sessions` records five steps (one reads the clock, one writes a file a later step reads, one fails),
+replays ten times and requires equal console hashes, step hashes and instruction counts; it also checks that a bundle of
+another kernel, or recorded with other guest options, is refused.
+
+## Limits
+
+- A single-command bundle (`coal_record_run`) and a session both run in a fresh RAM-root guest; the link is serial, 12
+  bytes per credit, so large inputs are slow to send. Step output is hashed in full but the manifest keeps what the agent
+  returned (head and tail, as usual).
+- Only exec steps are verified by hash for now; other agent operations (file reads and writes) leave an audit line with
+  their id and clock but no result hash.
 - No network, no persistent disk: the root is in RAM and gone afterwards.
-- Not connected to `coal_fork`; see the design for how a branch becomes a snapshot plus recorded steps.
+- Not connected to `coal_fork` yet; see the design note below.
+
+## Branches and sessions (design, not built)
+
+A branch (`coal_fork`) is a copy of a running VM; its start state is a snapshot (RAM, devices, disk layer). A recorded
+branch would be that snapshot plus the steps recorded after it:
+
+1. Record-replay in QEMU starts from a snapshot taken with `-icount ... rr=record,rrsnapshot=NAME`, with the
+   snapshot in a qcow2 image on the VM's own disk; but the snapshot has to be taken by the same QEMU, not loaded from a
+   migration file, and fork children are started with `-incoming`. So the first version does not record a fork child
+   itself: the bundle holds the parent's snapshot reference (a content hash of the migration stream and disk layers) and
+   a replay re-creates the child by the same load, then records from there.
+2. The open question is whether `-incoming` plus `rr=record` is accepted by QEMU 8.2.2 (record must start from a defined
+   state; with a migration load the icount at load is not part of the log). The experiment is a record of a single step
+   after a load and a replay from the same load; if QEMU refuses, the fallback is a chain of single-step bundles whose
+   start state is the previous step's snapshot (every step re-records from a snapshot, each bundle verifies the one
+   before by its end-state hash).
+3. Manifest: `parent: {snapshot_sha256, disk_layers}`, `steps: [...]` as above. `coal_branch_commit` of a recorded child
+   would keep the bundle as the history of the new VM; abort discards it.
+
+Not decided: whether a bundle needs the parent snapshot to be kept alive (a pinned snapshot store with a size limit).
