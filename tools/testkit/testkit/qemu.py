@@ -21,6 +21,7 @@ from . import ext2img, load, slots
 
 DEFAULT_SHIFT = 6                  # 64 ns per instruction: the highest resolution that QEMU can record and replay
 BASE_ICOUNT = "shift=%d,sleep=off,align=off"
+SMP = 1                          # coaltest --smp N: CPUs of every guest run (>1: multi-threaded TCG, no icount, no record/replay)
 RTC = "base=2026-01-01T00:00:00,clock=vm"
 MARKER = re.compile(r"@@COALTEST exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)")
 PANIC = re.compile(r"KERNEL PANIC")
@@ -142,6 +143,9 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     `persist` the image is the run's private copy and keeps what the guest wrote. record/replay needs sleep=on; QEMU
     hangs with sleep=off."""
     cmdline = kernel_cmdline(spec, seed)
+    smp = SMP if mode == "run" else 1
+    if smp > 1:
+        cmdline.append("coal.smp=%d" % smp)
     machine = ["-machine", "pc"]
     memory = spec.memory_mb
     ram_root = RAM_ROOT_FOR_RECORD and mode != "run" and spec.profile != "microvm" and spec.fs == "ext2" and not persist
@@ -170,13 +174,15 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     else:
         raise ValueError("unknown profile %r" % spec.profile)
     monitor = ["-monitor", "unix:%s,server,nowait" % os.path.join(workdir, "mon.sock")]
-    args = ["-display", "none"] + monitor + ["-m", str(memory), "-smp", "1", "-no-reboot"] + machine
+    args = ["-display", "none"] + monitor + ["-m", str(memory), "-smp", str(smp), "-no-reboot"] + machine
     args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", RTC,
              "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid")]
     args += drive
     args += ["-nic", "user,model=e1000,restrict=on"] if spec.net else ["-nic", "none"]
     if spec.accel == "kvm":
         return args + ["-accel", "kvm", "-cpu", "host"]
+    if smp > 1:                                             # MTTCG cannot do icount: guest time follows the host
+        return args + ["-accel", "tcg,thread=multi"] + (["-s", "-S"] if gdb else [])
     args += ["-accel", "tcg,thread=single"]
     if mode == "run":
         args += ["-icount", BASE_ICOUNT % shift]

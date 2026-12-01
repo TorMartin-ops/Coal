@@ -32,6 +32,8 @@ def parse(argv):
     ap.add_argument("--seeds", type=int, default=1, metavar="K", help="run each test with K different seeds")
     ap.add_argument("--seed", type=int, default=1, help="first seed (default 1)")
     ap.add_argument("-j", "--jobs", type=int, default=None, help="tests in parallel (default: admission slots)")
+    ap.add_argument("--smp", type=int, default=1, metavar="N", help="guests with N CPUs (coal.smp=N, QEMU -smp N, MTTCG): not "
+                    "deterministic, so verdicts only: no replay, no output comparison, no VM snapshots")
     ap.add_argument("--accel", choices=("tcg", "kvm"), default="tcg",
                     help="kvm is fast but not repeatable: determinism checks and replay are off")
     ap.add_argument("--build-dir", default=None, help="CMake build directory (default build/testkit)")
@@ -125,6 +127,11 @@ def main(argv=None):
     if args.ci:
         args.repeat = max(args.repeat, 2) if args.accel == "tcg" else 1
     tests = select(args, all_suites)
+    if args.smp > 1:
+        qemu.SMP = args.smp
+        args.no_record = True
+        for t in tests:
+            t.deterministic = False
     if not tests:
         print("nothing selected; try --all, a suite name or --list", file=sys.stderr)
         return 2
