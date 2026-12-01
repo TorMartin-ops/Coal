@@ -10,6 +10,7 @@
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/cpu/idt.h>
+#include <kernel/sync/bkl.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/paging.h>
@@ -27,7 +28,7 @@
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT };
 
 struct node {
     enum kind kind;
@@ -117,8 +118,21 @@ static size_t render(const struct node *n, char *out) {
             out[len++] = '\n';
             return len;
         }
-    case K_CPUINFO:
-        return (size_t)pf(out, SNAPSHOT_MAX, "processor\t: 0\nvendor_id\t: Coal\nmodel name\t: Coal virtual CPU\n");
+    case K_CPUINFO: {
+        size_t len = 0;
+
+        for (uint32_t c = 0; c < (g_ncpus ? g_ncpus : 1); c++)
+            len += (size_t)pf(out + len, SNAPSHOT_MAX - len, "processor\t: %u\nvendor_id\t: Coal\nmodel name\t: Coal virtual CPU\n\n", c);
+        return len;
+    }
+    case K_BKLSTAT:
+    {
+        struct bkl_totals t;
+
+        bkl_stat_get(&t);
+        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\n", g_ncpus,
+                          (unsigned long)t.wall, (unsigned long)t.held, (unsigned long)t.wait, (unsigned long)t.acquires);
+    }
     case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
         stall_dump("proc", NULL);
         return 0;
@@ -198,6 +212,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
     if (nc > 0) {
         if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "cpuinfo", 7)) kind = K_CPUINFO;
         else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "stalldump", 9)) kind = K_STALL;
+        else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "bklstat", 7)) kind = K_BKLSTAT;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;
@@ -267,7 +282,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
-    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "self", "sys" };
+    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "bklstat", "self", "sys" };
     static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task", "fd" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;

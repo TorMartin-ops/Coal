@@ -127,6 +127,23 @@ queue also wakes, then rescans. Edge triggering compares with the state at the p
 every ready item as new after a wake-up (`drv_wake_gen`). This costs a scan per wake-up and gives no
 per-file back-pointers; `epoll` over thousands of descriptors is not cheap.
 
+## SMP (experimental)
+
+`coal.smp=N` on the kernel command line starts N-1 application processors (default 1: no other CPU is started and the kernel behaves as
+before). Opt-in, not yet the default, and **SMP guests are not replayable**: record/replay, whole-VM fork and the deterministic icount
+suites run with one CPU (`coaltest --smp N` turns recording and output comparison off; verdicts only, multi-threaded TCG).
+
+- One big kernel lock (`kernel/sync/bkl.c`, ticket lock; design in `reports/smp.md`). Kernel code runs with it held. It is taken on
+  entry from user mode and by interrupts that find the CPU idle, kept across context switches and dropped on every return to user mode
+  and before `hlt`. NMI, double fault, machine check and the IPIs never take it. User-mode code runs in parallel; kernel work does not.
+  `/proc/bklstat` has the TSC ticks since SMP started and the ticks the lock was held and waited for.
+- Per-CPU run queues (EEVDF each, `struct runq`), per-CPU idle tasks, wake-ups on an idle or the least loaded CPU, idle CPUs steal a
+  waiting task from a busy one. Per-CPU GDT/TSS/GS base, LAPIC timer and FPU owner (the FPU state is saved eagerly when switching away).
+- IPIs: 0xF0 reschedule, 0xF1 TLB shootdown (every page-table change of a mapped page goes through `paging_invalidate_page`), 0xF2 stop,
+  0xF3 call. `/proc/cpuinfo` and `sched_getaffinity` list every CPU; the vDSO `getcpu` reads the CPU number from a GDT segment limit.
+- Tests: `coaltest --smp N` and `coaltest --smp-profile` fail a run whose guest does not report `smp: N of N CPUs up`; `thr_smp` needs
+  N busy threads on N different CPUs; `tools/bench/smp_scaling.sh` measures scaling and the share of time the lock is held.
+
 ## System calls
 
 One table indexed by the Linux x86_64 number (`kernel/cpu/syscall.c`, numbers in

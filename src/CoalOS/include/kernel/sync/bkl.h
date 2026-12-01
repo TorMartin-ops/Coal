@@ -27,6 +27,10 @@ void bkl_unlock(void);
  *  other CPUs are told to go). */
 void bkl_go_smp(uint32_t ncpus);
 
+/** Text of /proc/bklstat: CPUs, TSC ticks since the lock went to ticket mode, ticks held and waited (summed over CPUs), acquisitions. */
+struct bkl_totals { uint64_t wall, held, wait, acquires; };
+void bkl_stat_get(struct bkl_totals *t);
+
 /** Marks the boot CPU as the owner from the first instruction of the kernel. */
 void bkl_init_boot(void);
 
