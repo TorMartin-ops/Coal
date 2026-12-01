@@ -95,8 +95,26 @@ def listing(all_suites):
                 t.name, kind, det, t.cost_s, ",".join(t.tags) or "-", ",".join(t.needs) or "-", extra))
 
 
+def sweep_stale_tmp(max_age_s=12 * 3600):
+    """A run that was killed (server restart, timeout) leaves its private disk copy and work directory behind, 100 to 300 MB each:
+    remove the ones nothing has touched for 12 hours."""
+    import glob
+    import shutil
+    import tempfile
+
+    now = time.time()
+    for pat in ("coal-tk-*", "coalsuite-*", "coalguest-*", "fuzzseed-*"):
+        for d in glob.glob(os.path.join(tempfile.gettempdir(), pat)):
+            try:
+                if os.path.isdir(d) and now - os.path.getmtime(d) > max_age_s:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
+
+
 def main(argv=None):
     args = parse(argv)
+    sweep_stale_tmp()
     repo = suites.REPO
     if args.slots:
         print("slot dir %s, %d slots" % (slots.slot_dir(), slots.slot_count()))
