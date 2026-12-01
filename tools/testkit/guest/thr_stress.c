@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -402,7 +403,7 @@ static void exec_with_threads(void) {
  * needs a new page table, made by whichever creator gets there first. Creators running at once must all keep their stacks. */
 #define SG_CREATORS 4
 #define SG_PER 130
-static volatile int sg_go, sg_up, sg_ran;
+static volatile int sg_go, sg_up, sg_ran, sg_fail, sg_errno;
 static int sg_pipe[2];
 
 static void *sg_child(void *arg) {
@@ -421,7 +422,12 @@ static void *sg_creator(void *arg) {
     (void)arg;
     while (!sg_go) sched_yield();
     for (int i = 0; i < SG_PER; i++)
-        if (pthread_create(&t[n], NULL, sg_child, NULL) == 0) n++;
+    {
+        int r = pthread_create(&t[n], NULL, sg_child, NULL);
+
+        if (r == 0) n++;
+        else { __atomic_fetch_add(&sg_fail, 1, __ATOMIC_ACQ_REL); sg_errno = r; }
+    }
     for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
     return (void *)(long)n;
 }
@@ -431,7 +437,7 @@ static void stack_growth(void) {
     long made = 0;
 
     CHECK(pipe(sg_pipe) == 0);
-    sg_go = sg_up = sg_ran = 0;
+    sg_go = sg_up = sg_ran = sg_fail = sg_errno = 0;
     for (int i = 0; i < SG_CREATORS; i++) pthread_create(&c[i], NULL, sg_creator, NULL);
     sg_go = 1;
     while (sg_up < SG_CREATORS * SG_PER) {              /* all of them alive at the same time */
@@ -441,11 +447,69 @@ static void stack_growth(void) {
         static int last;
         if (sg_up == last) { if (++idle > 3000) break; } else { idle = 0; last = sg_up; }
     }
+    if (sg_up != SG_CREATORS * SG_PER) printf("thr_stress: stack_growth: %d threads up, %d pthread_create failures (last error %d)\n", sg_up, sg_fail, sg_errno);
     CHECK(sg_up == SG_CREATORS * SG_PER);
     for (int i = 0; i < SG_CREATORS * SG_PER; i++) CHECK(write(sg_pipe[1], "x", 1) == 1);
     for (int i = 0; i < SG_CREATORS; i++) { void *r; pthread_join(c[i], &r); made += (long)r; }
     CHECK(made == SG_CREATORS * SG_PER && sg_ran == made);
     close(sg_pipe[0]); close(sg_pipe[1]);
+}
+
+/* The kernel's stack window has a fixed number of slots, and every thread that ever lived must give its slot back for the
+ * next. A free list of 128 entries dropped the rest: each burst of 520 threads used up 392 slots for good, and after about
+ * 140 bursts clone failed with EAGAIN (then every fork and exec, agentd's included). /proc/meminfo reports how many slots the
+ * window has needed so far: a burst that follows an earlier one of the same size must not raise it. */
+#define KR_THREADS 520
+static int kr_pipe[2];
+
+static void *kr_child(void *arg) {
+    char c;
+
+    (void)arg;
+    (void)!read(kr_pipe[0], &c, 1);
+    return NULL;
+}
+
+static int kr_slots(void) {
+    char buf[1024];
+    int fd = open("/proc/meminfo", O_RDONLY), n, v = -1;
+    char *p;
+
+    if (fd < 0) return -1;
+    n = (int)read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    p = strstr(buf, "KStackSlots:");
+    if (p) v = atoi(p + 12);
+    return v;
+}
+
+static int kr_burst(void) {
+    static pthread_t t[KR_THREADS];
+    pthread_attr_t at;
+    int n = 0;
+
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 32768);
+    for (int i = 0; i < KR_THREADS; i++)
+        if (pthread_create(&t[n], &at, kr_child, NULL) == 0) n++;
+    for (int i = 0; i < n; i++) (void)!write(kr_pipe[1], "x", 1);
+    for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
+    return n;
+}
+
+static void kstack_recycle(void) {
+    int first, last;
+
+    CHECK(pipe(kr_pipe) == 0);
+    CHECK(kr_burst() == KR_THREADS);
+    first = kr_slots();
+    for (int r = 0; r < 3; r++) CHECK(kr_burst() == KR_THREADS);
+    last = kr_slots();
+    printf("thr_stress: kstack_recycle: window slots in use at most %d after one burst, %d after four\n", first, last);
+    CHECK(first > 0 && last > 0 && last <= first + 64);
+    close(kr_pipe[0]); close(kr_pipe[1]);
 }
 
 int main(int argc, char **argv) {
@@ -460,6 +524,7 @@ int main(int argc, char **argv) {
     RUN(remap_brk_madvise);
     RUN(fork_siblings);
     RUN(stack_growth);
+    RUN(kstack_recycle);
     RUN(exec_with_threads);
     REPORT("thr_stress");
 }

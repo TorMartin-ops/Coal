@@ -35,11 +35,39 @@
 #define KSTACK_VA_START KERNEL_STACK_VADDR_START
 #define KSTACK_VA_END   KERNEL_STACK_VADDR_END
 #define KSTACK_SLOT     ((KSTACK_PAGES + 1) * PAGE_SIZE)
-#define KSTACK_FREE_MAX 128
+#define KSTACK_SLOTS    ((KSTACK_VA_END - KSTACK_VA_START) / KSTACK_SLOT)
 
-static uintptr_t kstack_next = KSTACK_VA_START;
-static uintptr_t kstack_free[KSTACK_FREE_MAX];
-static unsigned  kstack_nfree;
+/* One bit per slot of the window: set while a thread owns it. A bounded free list lost every slot freed beyond its
+ * capacity for good, so a guest that had created some hundreds of threads thousands of times ran out of window. */
+static uint64_t kstack_used[(KSTACK_SLOTS + 63) / 64];
+static unsigned kstack_hint;                  /* no slot below this one is free */
+static unsigned kstack_high;                  /* one past the highest slot ever handed out */
+
+/** For /proc/meminfo: the slots the window has ever needed at once (a leak shows as growth) and its size. */
+void process_kstack_slots(unsigned *high, unsigned *total) {
+    *high = kstack_high;
+    *total = (unsigned)KSTACK_SLOTS;
+}
+
+static uintptr_t kstack_take(void) {          /* caller has interrupts off */
+    for (unsigned i = kstack_hint; i < KSTACK_SLOTS; i++) {
+        if (kstack_used[i / 64] == ~0ull) { i |= 63; continue; }
+        if (kstack_used[i / 64] & (1ull << (i % 64))) continue;
+        kstack_used[i / 64] |= 1ull << (i % 64);
+        kstack_hint = i + 1;
+        if (kstack_hint > kstack_high) kstack_high = kstack_hint;
+        return KSTACK_VA_START + (uintptr_t)i * KSTACK_SLOT;
+    }
+    return 0;
+}
+
+static void kstack_give(uintptr_t va) {       /* caller has interrupts off */
+    unsigned i = (unsigned)((va - KSTACK_VA_START) / KSTACK_SLOT);
+
+    KERNEL_ASSERT(kstack_used[i / 64] & (1ull << (i % 64)), "kernel stack freed twice");
+    kstack_used[i / 64] &= ~(1ull << (i % 64));
+    if (i < kstack_hint) kstack_hint = i;
+}
 
 static spinlock_t g_tasklist;             /* protects the lists below and the links of every group */
 static pcb_t     *g_all;                  /* every live thread */
@@ -67,9 +95,7 @@ static bool kstack_alloc(pcb_t *p) {
     void *kpd = (void *)g_kernel_page_directory_phys;
     uintptr_t va, flags = local_irq_save();
 
-    if (kstack_nfree) va = kstack_free[--kstack_nfree];
-    else if (kstack_next + KSTACK_SLOT <= KSTACK_VA_END) { va = kstack_next; kstack_next += KSTACK_SLOT; }
-    else va = 0;
+    va = kstack_take();
     local_irq_restore(flags);
     if (!va) return false;
 
@@ -83,7 +109,7 @@ static bool kstack_alloc(pcb_t *p) {
         if (!f) {
             if (i) paging_unmap_range(kpd, va + PAGE_SIZE, i * PAGE_SIZE);   /* drops the frames */
             flags = local_irq_save();
-            if (kstack_nfree < KSTACK_FREE_MAX) kstack_free[kstack_nfree++] = va;
+            kstack_give(va);
             local_irq_restore(flags);
             return false;
         }
@@ -104,9 +130,7 @@ static void kstack_free_pages(pcb_t *p) {
     if (!p->kernel_stack_vaddr_top) return;
     paging_unmap_range(kpd, va + PAGE_SIZE, KSTACK_PAGES * PAGE_SIZE);   /* drops the frames */
     flags = local_irq_save();
-    for (unsigned i = 0; i < kstack_nfree; i++)
-        KERNEL_ASSERT(kstack_free[i] != va, "kernel stack freed twice");
-    if (kstack_nfree < KSTACK_FREE_MAX) kstack_free[kstack_nfree++] = va;
+    kstack_give(va);
     local_irq_restore(flags);
     p->kernel_stack_vaddr_top = NULL;
 }
@@ -207,7 +231,14 @@ static void files_init_std(struct files_struct *files) {
 /* ---- creation ------------------------------------------------------------ */
 
 static pcb_t *pcb_new(void) {
-    pcb_t *p = kmalloc(sizeof(*p));
+    pcb_t *p;
+
+    /* Exited threads keep their kernel stack until someone reaps them. The idle loop does, but a machine that never goes
+     * idle (a busy build, a thread stress) would collect them without limit and run out of the stack window: whoever
+     * needs a new stack pays for the old ones. The dead threads have left their stacks (they switched away with
+     * interrupts off). */
+    process_reap_orphans();
+    p = kmalloc(sizeof(*p));
 
     if (!p) return NULL;
     memset(p, 0, sizeof(*p));

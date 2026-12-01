@@ -23,6 +23,7 @@ struct mm_struct;
 #define NSIG 64
 
 #define KSTACK_PAGES        4
+void process_kstack_slots(unsigned *high, unsigned *total);
 #define PROCESS_KSTACK_SIZE (KSTACK_PAGES * PAGE_SIZE)
 
 /* User address space layout (see paging.h and vdso_abi.h). The stack VMA grows down from the top. */
