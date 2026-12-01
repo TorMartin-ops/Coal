@@ -95,19 +95,17 @@ branch would be that snapshot plus the steps recorded after it:
 
 Not decided: whether a bundle needs the parent snapshot to be kept alive (a pinned snapshot store with a size limit).
 
-## Known issue: a request sent at the moment a background job ends
+## Two bugs that looked like the link stalling (fixed)
 
-In a recorded session, a request sent as a background job ends (right after `job.signal`, or right after spawning a job that
-exits at once) stalled the link in most trials: agentd stopped reading mid-frame (credit stays at the last acked byte) or did not answer a frame it had read; a
-plain exec that kills its own child, and a signal followed by a 2 s pause, were fine. Not seen outside record/replay (the
-non-rr gateway tests signal jobs all the time), so a lost wakeup between the kernel's serial poll and an input event injected
-at a timer checkpoint is suspected. `Session.signal` therefore returns only after the job's exit event. Repro:
-/tmp/e2/t3.py (kept in reports/replay_bundles.md section 13).
+Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first stalled the link or made the replay stop with
+"Missing character write event in the replay log". Both were host-side, not the kernel's serial path or QEMU:
 
-A tried fix that did not work: with `coal.rr=1` set the UART's FIFO trigger to 1 byte (to avoid the character-timeout interrupt); the guest
-then died after the first step (QEMU exited), so it was dropped. Next: trace in agentd and the UART IRQ handler what the stall waits for.
+1. The agent client held its lock while a send waited for the guest's credit, and its reader thread needs that lock for every
+   event and response. A `job.exit` event that reached the host before the credit (it is queued ahead of it on the link) blocked
+   the reader, the credit behind it was never read, and the send timed out after 120 s. Writes now have their own lock
+   (`AgentClient.wlock`); `unit/gateway_credit` replays that order and was red before the fix. Found by tracing COM2 in the guest
+   (UART IRQ, ring, agentd poll/read): the guest had read every byte and sent its credit; the host's receive log ended before it.
+2. `Session.end` killed QEMU when the QMP `quit` command raised (QEMU closes the socket as it quits) instead of waiting for it to
+   finish, which cut the rr log short; the replay then ran out of recorded character writes. It now waits; `unit/gateway_session_quit`.
 
-Second symptom of the same area: a session that spawned and signalled jobs recorded fine but its replay stopped with "Missing character
-write event in the replay log" right after an exec reply, i.e. the replayed guest wrote to COM2 where the recording has no write event.
-So background jobs (`coal_session_spawn/signal/wait`) are not reliable in recorded sessions yet; exec steps, uploads and files
-are. `replay/session_jobs` (tag long, outside the CI profile) keeps the repro: `coaltest replay/session_jobs`.
+`replay/session_jobs` covers jobs and is part of the CI profile.
