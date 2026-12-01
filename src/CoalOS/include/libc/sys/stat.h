@@ -44,5 +44,6 @@ int lstat(const char *path, struct stat *st);
 mode_t umask(mode_t mask);
 int fstat(int fd, struct stat *st);
 int mkdir(const char *path, mode_t mode);
+int mkfifo(const char *path, mode_t mode);
 
 #endif

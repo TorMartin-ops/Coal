@@ -307,6 +307,15 @@ int mkdir_main(int argc, char **argv) {
     return rc;
 }
 
+int mkfifo_main(int argc, char **argv) {
+    int rc = 0;
+
+    if (argc < 2) return cb_usage("NAME...");
+    for (int i = 1; i < argc; i++)
+        if (mkfifo(argv[i], 0666) < 0) rc = cb_err("cannot create fifo", argv[i]);
+    return rc;
+}
+
 int rmdir_main(int argc, char **argv) {
     int rc = 0;
     if (argc < 2) return cb_usage("DIRECTORY...");

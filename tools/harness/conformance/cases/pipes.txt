@@ -79,3 +79,15 @@ echo a > f; echo b 1>> f; cat f
 --
 a
 b
+== fifo_reader_first
+mkfifo p2; cat p2 & sleep 1; echo hi > p2; wait
+--
+hi
+== fifo_writer_first
+mkfifo p3; echo hi > p3 & sleep 1; cat p3; wait
+--
+hi
+== fifo_is_a_fifo
+mkfifo p4; test -p p4 && echo fifo
+--
+fifo

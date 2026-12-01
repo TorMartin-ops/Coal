@@ -34,6 +34,8 @@ def parse(argv):
     ap.add_argument("-j", "--jobs", type=int, default=None, help="tests in parallel (default: admission slots)")
     ap.add_argument("--smp", type=int, default=1, metavar="N", help="guests with N CPUs (coal.smp=N, QEMU -smp N, MTTCG): not "
                     "deterministic, so verdicts only: no replay, no output comparison, no VM snapshots")
+    ap.add_argument("--smp-profile", action="store_true", help="every guest test (and debug/guests_panic_mode) with --smp N (2 unless "
+                    "given), verdicts only; the CI exclusions (network, bench, long...) apply")
     ap.add_argument("--accel", choices=("tcg", "kvm"), default="tcg",
                     help="kvm is fast but not repeatable: determinism checks and replay are off")
     ap.add_argument("--build-dir", default=None, help="CMake build directory (default build/testkit)")
@@ -61,6 +63,8 @@ def select(args, all_suites):
         for t in s.tests:
             tags = set(s.tags) | set(t.tags)
             take = args.all or ci
+            if args.smp_profile and not pats:
+                take = bool(t.guest) or t.id == "debug/guests_panic_mode"
             for p in pats:
                 if p == s.name or p == t.id or fnmatch.fnmatch(t.name, p) or fnmatch.fnmatch(t.id, p):
                     take = True
@@ -68,7 +72,7 @@ def select(args, all_suites):
                 continue
             if "nightly" in tags and not any(p in (t.id, t.name) for p in pats):
                 continue                  # nightly tests run only when named
-            if ci and not args.select and tags & set(CI_TAGS_OFF):
+            if (ci or args.smp_profile) and not args.select and tags & set(CI_TAGS_OFF):
                 continue
             if args.all and not args.select and "long" in tags and "long" not in args.tag:
                 continue                        # hours of guest time: only by name or --tag long
@@ -126,6 +130,8 @@ def main(argv=None):
         return subprocess.call(["sh", script] + (["gdb"] if args.gdb else []))
     if args.ci:
         args.repeat = max(args.repeat, 2) if args.accel == "tcg" else 1
+    if args.smp_profile and args.smp == 1:
+        args.smp = 2
     tests = select(args, all_suites)
     if args.smp > 1:
         qemu.SMP = args.smp

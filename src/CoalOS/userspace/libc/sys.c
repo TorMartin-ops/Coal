@@ -43,6 +43,7 @@ int rmdir(const char *p)                       { RET(__SC1(SYS_RMDIR, p)); }
 int access(const char *p, int m)               { RET(__SC3(SYS_ACCESS, p, m, 0)); }
 int chdir(const char *p)                       { RET(__SC1(SYS_CHDIR, p)); }
 int rename(const char *a, const char *b)       { RET(__SC3(SYS_RENAME, a, b, 0)); }
+int mkfifo(const char *p, mode_t m)            { RET(__SC3(SYS_MKNOD, p, (m & 07777) | 0010000, 0)); }
 int mkdir(const char *p, mode_t m)             { RET(__SC3(SYS_MKDIR, p, m, 0)); }
 void sync(void)                                { __SC1(SYS_SYNC, 0); }
 int fsync(int fd)                              { RET(__SC1(SYS_FSYNC, fd)); }
