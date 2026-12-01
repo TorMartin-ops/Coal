@@ -529,7 +529,8 @@ def replay_session(build_dir, d):
         sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"], m.get("audit"))
         diffs += sd
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0,
-                "steps": [{"i": st["i"], "command": st["command"], "exit_code": st["exit_code"], "stdout": st["stdout"],
-                           "stderr": st["stderr"], "end_insn": st.get("end_insn")} for st in m["steps"]]}
+                "steps": [{"i": st["i"], "op": st["op"], "command": st.get("command", st.get("what", "")),
+                           "exit_code": st.get("exit_code"), "stdout": st.get("stdout", ""), "stderr": st.get("stderr", ""),
+                           "end_insn": st.get("end_insn")} for st in m["steps"]]}
     finally:
         shutil.rmtree(work, ignore_errors=True)

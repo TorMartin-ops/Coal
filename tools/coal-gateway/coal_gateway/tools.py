@@ -260,7 +260,7 @@ def _session_replay_text(r):
         "identical" if r["identical"] else "DIFFERS", len(r["steps"]), r.get("guest_insn"))]
     lines += r["differences"]
     for st in r["steps"]:
-        lines.append("step %d (exit %s): %s" % (st["i"], st["exit_code"], st["command"]))
+        lines.append("step %d (%s, exit %s): %s" % (st["i"], st.get("op"), st["exit_code"], st["command"]))
     return "\n".join(lines), {"identical": r["identical"], "differences": r["differences"], "guest_insn": r.get("guest_insn"),
                               "steps": r["steps"]}
 
