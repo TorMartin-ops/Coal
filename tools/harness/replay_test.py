@@ -46,6 +46,7 @@ def main():
         for name, cmd, files, code in CASES:
             m = recorder.record_run(a.build_dir, cmd, files, dest=dest)
             check(name + ": recorded, exit code %d" % code, m["result"]["exit_code"] == code, str(m["result"]["exit_code"]))
+            check(name + ": instruction count recorded", m["result"]["guest_insn"] > 100000)
             check(name + ": output captured", m["result"]["output"] != "" and "Coal OS" not in m["result"]["output"],
                   m["result"]["output"][:200])
             for n in (1, 2):

@@ -86,6 +86,7 @@ class GuestResult:
     shift: int = DEFAULT_SHIFT
     disk: str = ""                 # the image QEMU was given (a private copy; kept with keep=True or when it failed e2fsck)
     fsck: str = ""                 # what e2fsck found on that image, empty when it is consistent or not checked
+    icount: int = None             # guest instructions executed when the guest powered off (final_icount runs of a record/replay)
 
     @property
     def guest_insn(self):
@@ -271,8 +272,29 @@ def _inject_nmi(workdir, serial, wait_s=15.0):
         time.sleep(0.25)
 
 
+def _query_icount(sock_path):
+    """The instruction counter of a paused record/replay QEMU (QMP query-replay), or None."""
+    import json
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(10)
+            s.connect(sock_path)
+            f = s.makefile("rw")
+            f.readline()
+            for cmd in ({"execute": "qmp_capabilities"}, {"execute": "query-replay"}):
+                f.write(json.dumps(cmd) + "\n")
+                f.flush()
+                while True:
+                    r = json.loads(f.readline())
+                    if "return" in r or "error" in r:
+                        break
+            return r.get("return", {}).get("icount")
+    except (OSError, ValueError):
+        return None
+
+
 def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, workdir=None,
-              keep=False, slot=None, wall_s=None):
+              keep=False, slot=None, wall_s=None, final_icount=False):
     """Boots one guest, waits for its result line and returns a GuestResult.
 
     The guest enforces spec.budget_s in guest time. The host watchdog (wall_s, default generous and scaled by host
@@ -288,6 +310,9 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     if spec.files or persist:
         disk = with_files(disk, spec.files, os.path.join(workdir, "root.img"), spec.fs)
     args = build_args(spec, kernel, disk, workdir, seed, mode, rrfile, shift, persist=persist)
+    qmp_sock = os.path.join(workdir, "qmp.sock")
+    if final_icount and mode != "run":              # stop at power-off instead of exiting, so the counter can be read
+        args += ["-action", "shutdown=pause", "-qmp", "unix:%s,server=on,wait=off" % qmp_sock]
     binary = qemu_binary()
     if binary is None:
         slot.release()
@@ -338,6 +363,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
                     deadline - t0, load.scale())
                 break
     finally:
+        icount = _query_icount(qmp_sock) if final_icount and mode != "run" and proc.poll() is None else None
         exited = proc.poll() is not None           # powered off by the guest: its file system was shut down
         _stop(proc)
         errlog.close()
@@ -364,6 +390,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             verdict = "FAIL"
             detail = "exit %s signal %s" % (m.group(1), m.group(2))
     res = GuestResult(verdict, detail, int(m.group(1)) if m else None, text, guest_ns, host_s, args, workdir, shift, disk)
+    res.icount = icount
     if persist and spec.fs == "ext2" and spec.fsck and exited and verdict in ("PASS", "FAIL"):
         res.fsck = ext2img.check(disk) or ""
         if res.fsck:

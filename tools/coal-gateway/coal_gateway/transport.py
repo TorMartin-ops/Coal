@@ -5,6 +5,7 @@ QEMU's COM2 chardev arrives as a unix or tcp socket; virtio-vsock is a socket of
 framing, request ids and everything above are the same for all of them.
 """
 import socket
+import time
 
 
 class Transport:
@@ -27,6 +28,7 @@ class SocketTransport(Transport):
     def __init__(self, family, address):
         self.family, self.address = family, address
         self.sock = None
+        self.pace = None            # (bytes, seconds): send in small pieces; see send()
 
     def connect(self, timeout=5.0):
         s = socket.socket(self.family, socket.SOCK_STREAM)
@@ -40,7 +42,15 @@ class SocketTransport(Transport):
         self.sock = s
 
     def send(self, data):
-        self.sock.sendall(data)
+        if not self.pace:
+            self.sock.sendall(data)
+            return
+        # QEMU's record/replay queues chardev input without asking the serial port whether it has room, so more than the
+        # 16-byte FIFO arriving before the guest runs is lost. Pieces of a few bytes with a pause let the guest drain.
+        size, pause = self.pace
+        for i in range(0, len(data), size):
+            self.sock.sendall(data[i:i + size])
+            time.sleep(pause)
 
     def recv(self):
         return self.sock.recv(65536)

@@ -104,8 +104,15 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
                           for i, (p, b) in enumerate(sorted(allfiles.items()))]
     work = os.path.join(d, "record")
     r = qemu.run_guest(_spec(qemu, manifest, allfiles), kernel, disk, seed, mode="record", rrfile=os.path.join(d, "rr.bin"),
-                       workdir=work)
+                       workdir=work, final_icount=True)
     out = _finish(manifest, d, work, r, qemu, "record")
+    # A verification replay proves the recording replays before anybody relies on it.
+    v = replay(build_dir, d)
+    if not v["identical"]:
+        out["error"] = "the recording does not replay: " + "; ".join(v["differences"])
+        _write(d, out)
+        raise ToolError("%s; bundle kept in %s" % (out["error"], d))
+    out["result"]["qemu_icount_at_poweroff"] = v["icount"]       # informational: see replay()
     _prune(root)
     return out
 
@@ -152,7 +159,13 @@ def load(d):
 
 
 def replay(build_dir, d):
-    """Replays a bundle and compares. Returns {"identical": bool, "differences": [...], "output": str, "guest_ns": int}."""
+    """Replays a bundle and compares. Returns {"identical": bool, "differences": [...], "output": str, "guest_ns": int}.
+
+    The instruction count that is compared is the guest's own: in icount mode the guest clock is the instruction counter
+    (guest_ns >> shift), read by init when the command ends, so it is exact and the same on every replay. QEMU's counter
+    at power-off (query-replay, "icount") is returned too but not compared: the vCPU runs on for up to one translation
+    block after the power-off request before the main loop pauses it, so that reading moves by about 15000 instructions
+    between replays of the same log."""
     qemu = _qemu()
     m = load(d)
     if "result" not in m:
@@ -172,14 +185,15 @@ def replay(build_dir, d):
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),
-                           workdir=work)
+                           workdir=work, final_icount=True)
         got = {"exit_code": r.exit_code, "guest_ns": r.guest_ns,
                "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest()}
+        got["guest_insn"] = r.guest_insn
         want = m["result"]
         diffs = ["%s: recorded %r, replayed %r" % (k, want[k], got[k]) for k in got if want.get(k) != got[k]]
         if r.verdict not in ("PASS", "FAIL"):
             diffs.insert(0, "the replay did not finish: %s %s" % (r.verdict, r.detail))
         return {"identical": not diffs, "differences": diffs, "output": _output(r.serial), "guest_ns": r.guest_ns,
-                "guest_insn": r.guest_insn, "dir": d}
+                "guest_insn": r.guest_insn, "icount": r.icount, "dir": d}
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -250,7 +250,7 @@ def coal_replay(call, a):
         text = "replay identical: %d instructions, output %d bytes\n--- output ---\n%s" % (r["guest_insn"], len(r["output"]), r["output"])
     else:
         text = "REPLAY DIFFERS\n" + "\n".join(r["differences"]) + "\n--- replayed output ---\n" + r["output"]
-    return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"]}
+    return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"], "guest_insn": r["guest_insn"]}
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "
