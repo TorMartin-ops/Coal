@@ -33,7 +33,7 @@ def tests():
                             deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
                             expect=r"%s: \d+ checks, 0 failed" % prog, count=re.compile(r"(\d+) checks, \d+ failed")))
     path = "/thr/thr_torture_musl"          # the fork/wait phase alone, 4 rounds: the quick reproducer of an SMP fork/wait bug
-    files = Files(lambda g=path: {g: _build("thr_torture", "thr_uaccess", "musl")})
+    files = Files(lambda g=path: {g: _build("thr_torture", "musl")})
     out.append(Test("threads", "thr_torture_fork_musl", guest=GuestSpec(argv=[path, "fork"], files=files, budget_s=300),
                     deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", "musl-gcc"),
                     expect=r"thr_torture: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
