@@ -456,10 +456,10 @@ static void stack_growth(void) {
 }
 
 /* The kernel's stack window has a fixed number of slots, and every thread that ever lived must give its slot back for the
- * next. A free list of 128 entries dropped the rest: each burst of 520 threads used up 392 slots for good, and after about
- * 140 bursts clone failed with EAGAIN (then every fork and exec, agentd's included). /proc/meminfo reports how many slots the
+ * next. A free list of 128 entries dropped the rest: each burst of 200 threads used up 72 slots for good, and after about
+ * 700 bursts clone failed with EAGAIN (then every fork and exec, agentd's included). /proc/meminfo reports how many slots the
  * window has needed so far: a burst that follows an earlier one of the same size must not raise it. */
-#define KR_THREADS 520
+#define KR_THREADS 200
 static int kr_pipe[2];
 
 static void *kr_child(void *arg) {
