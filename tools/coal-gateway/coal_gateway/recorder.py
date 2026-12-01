@@ -169,6 +169,8 @@ def replay(build_dir, d):
     between replays of the same log."""
     qemu = _qemu()
     m = load(d)
+    if m.get("kind") == "session":
+        return replay_session(build_dir, d)
     if "result" not in m:
         raise ToolError("the bundle has no recorded result (%s)" % m.get("error", "the recording did not finish"))
     kernel, disk = _images(build_dir)
@@ -205,31 +207,95 @@ def replay(build_dir, d):
 SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
 
 
-def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift):
+def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args):
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
-            "-kernel", kernel, "-append", "%s coal.seed=%d" % (SESSION_ARGS, seed), "-initrd", disk, "-rtc", qemu.RTC,
+            "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
             "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=off" % os.path.join(d, "link.sock"),
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")]
 
 
+def _sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def audit_lines(console_log):
+    """The @@AGENTD lines of a console log as dicts: {"kind", "id", key: value ...}; "exec.done" ones carry a step's result."""
+    out = []
+    with open(console_log, errors="replace") as f:
+        for line in f:
+            if "@@AGENTD " not in line:
+                continue
+            parts = line.split("@@AGENTD ", 1)[1].split()
+            if not parts:
+                continue
+            e = {"kind": parts[0]}
+            for p in parts[1:]:
+                if "=" in p:
+                    k, v = p.split("=", 1)
+                    e[k] = v
+            out.append(e)
+    return out
+
+
+def _step_facts(step):
+    """What the guest's exec.done line must say about a step, from what the host knows of it."""
+    f = {"exit": str(step["exit_code"]), "cmd": step["cmd_sha256"], "out": str(step["out_bytes"]), "err": str(step["err_bytes"])}
+    if step.get("stdout_sha256"):
+        f["osha"] = step["stdout_sha256"]
+    if step.get("stderr_sha256"):
+        f["esha"] = step["stderr_sha256"]
+    return f
+
+
+def _compare_steps(steps, audit, shift):
+    """Checks the guest's own account of each step against the manifest. Returns (differences, per-step end_insn)."""
+    done = [a for a in audit if a["kind"] == "exec.done"]
+    diffs = []
+    if len(done) != len(steps):
+        diffs.append("the guest reported %d finished steps, the bundle has %d" % (len(done), len(steps)))
+    for st, a in zip(steps, done):
+        for k, v in _step_facts(st).items():
+            if a.get(k) != v:
+                diffs.append("step %d: %s is %s in the guest, %s in the bundle" % (st["i"], k, a.get(k), v))
+        if "end_ns" in st and a.get("ns") != str(st["end_ns"]):
+            diffs.append("step %d: ended at guest clock %s, recorded %s" % (st["i"], a.get("ns"), st["end_ns"]))
+    return diffs, [int(a["ns"]) >> shift for a in done if a.get("ns", "").isdigit()]
+
+
+def _check_build(m, kernel, disk):
+    problems = []
+    if sha256_file(kernel) != m["kernel_sha256"]:
+        problems.append("the kernel is not the one the bundle was recorded with")
+    if sha256_file(disk) != m["disk_sha256"]:
+        problems.append("the disk image is not the one the bundle was recorded with")
+    if m.get("session_args") != SESSION_ARGS:
+        problems.append("the bundle was recorded with guest options %r, this gateway replays %r (rr tick %s ms)"
+                        % (m.get("session_args"), SESSION_ARGS, m.get("rr_tick_ms")))
+    if problems:
+        raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
+
+
 class Session:
     """One guest recorded while an agent talks to it: every step goes over the real agent link (serial COM2, flow-controlled
     by agentd's credit events), the QEMU log holds the link input, and agentd's audit lines on the console make the steps
-    visible to a replay, which has no host to talk to."""
+    verifiable in a replay, which has no host to talk to: each finished step leaves its id, the sha256 of its command, its
+    exit code, byte counts and sha256 of stdout and stderr, and the guest clock (the instruction count, shifted)."""
 
     def __init__(self, build_dir, dest=None, memory_mb=256, seed=1):
         self.qemu = _qemu()
         self.kernel, self.disk = _images(build_dir)
+        self.build_dir = build_dir
         root = dest or bundle_root()
         os.makedirs(root, exist_ok=True)
         self.dir = os.path.join(root, "session-" + time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6])
         os.makedirs(self.dir)
         self.manifest = {"format": FORMAT, "kind": "session", "seed": seed, "memory_mb": memory_mb,
                          "kernel_sha256": sha256_file(self.kernel), "disk_sha256": sha256_file(self.disk),
-                         "shift": self.qemu.DEFAULT_SHIFT, "steps": [], "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                         "shift": self.qemu.DEFAULT_SHIFT, "session_args": SESSION_ARGS, "rr_tick_ms": 1, "link": "ttyS1",
+                         "steps": [], "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         self.proc = self.slot = self.client = None
         self.root = root
 
@@ -242,7 +308,8 @@ class Session:
         except ImportError:
             self.slot = None
         m = self.manifest
-        args = _session_qemu_args(self.qemu, self.dir, "record", self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"])
+        args = _session_qemu_args(self.qemu, self.dir, "record", self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"],
+                                  SESSION_ARGS)
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
                                      stderr=subprocess.STDOUT, start_new_session=True)
         sock = os.path.join(self.dir, "link.sock")
@@ -265,6 +332,7 @@ class Session:
     def _abort(self):
         if self.client:
             self.client.close()
+            self.client = None
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
@@ -278,9 +346,16 @@ class Session:
             raise ToolError("the session is not started")
         r = self.client.request("exec", timeout=timeout_s + 30, cmd=command, timeout_ms=timeout_s * 1000)
         out, err = r["stdout"]["text"], r["stderr"]["text"]
-        self.manifest["steps"].append({"i": len(self.manifest["steps"]) + 1, "op": "exec", "command": command,
-                                       "exit_code": r["exit_code"], "stdout": out, "stderr": err})
-        return {"exit_code": r["exit_code"], "stdout": out, "stderr": err}
+        ob, eb = out.encode(), err.encode()
+        step = {"i": len(self.manifest["steps"]) + 1, "op": "exec", "command": command, "cmd_sha256": _sha(command.encode()),
+                "exit_code": r["exit_code"], "stdout": out, "stderr": err,
+                "out_bytes": r["stdout"].get("bytes_total", len(ob)), "err_bytes": r["stderr"].get("bytes_total", len(eb))}
+        if step["out_bytes"] == len(ob):                       # not cut short: the hash can be checked
+            step["stdout_sha256"] = _sha(ob)
+        if step["err_bytes"] == len(eb):
+            step["stderr_sha256"] = _sha(eb)
+        self.manifest["steps"].append(step)
+        return {"step": step["i"], "exit_code": r["exit_code"], "stdout": out, "stderr": err}
 
     def end(self):
         """Closes the recording, then replays it once to prove it replays. Returns the manifest."""
@@ -295,37 +370,48 @@ class Session:
             pass
         self._abort()
         self.proc = None
+        m = self.manifest
         con = os.path.join(self.dir, "console.log")
         with open(con, "rb") as f:
-            self.manifest["console_sha256"] = hashlib.sha256(f.read()).hexdigest()
-        audit = _audit_lines(con)
-        self.manifest["audit_lines"] = len(audit)
-        _write(self.dir, self.manifest)
-        v = replay_session(self.dir, self.kernel, self.disk)
+            m["console_sha256"] = _sha(f.read())
+        audit = audit_lines(con)
+        m["audit_lines"] = len(audit)
+        done = [a for a in audit if a["kind"] == "exec.done"]
+        for st, a in zip(m["steps"], done):                  # the guest's own account, kept with each step
+            if a.get("ns", "").isdigit():
+                st["end_ns"] = int(a["ns"])
+                st["end_insn"] = int(a["ns"]) >> m["shift"]
+        diffs, _ = _compare_steps(m["steps"], audit, m["shift"])
+        if diffs:                                            # the guest and the host disagree about what a step was
+            m["error"] = "the guest's audit lines disagree with the steps: " + "; ".join(diffs)
+            _write(self.dir, m)
+            raise ToolError("%s; bundle kept in %s" % (m["error"], self.dir))
+        _write(self.dir, m)
+        v = replay_session(self.build_dir, self.dir)
         if not v["identical"]:
-            self.manifest["error"] = "the recording does not replay: " + "; ".join(v["differences"])
-            _write(self.dir, self.manifest)
-            raise ToolError("%s; bundle kept in %s" % (self.manifest["error"], self.dir))
-        self.manifest["dir"] = self.dir
+            m["error"] = "the recording does not replay: " + "; ".join(v["differences"])
+            _write(self.dir, m)
+            raise ToolError("%s; bundle kept in %s" % (m["error"], self.dir))
+        m["dir"] = self.dir
         _prune(self.root)
-        return self.manifest
+        return m
 
 
-def _audit_lines(console_log):
-    with open(console_log, errors="replace") as f:
-        return [l.rstrip("\r\n") for l in f if "@@AGENTD" in l]
-
-
-def replay_session(d, kernel, disk):
-    """Replays a session bundle with no host at all and compares the console (kernel log, step audit lines) byte for byte."""
+def replay_session(build_dir, d):
+    """Replays a session bundle with no host at all. Compares the console byte for byte and, step by step, the guest's
+    audit lines (command hash, exit code, output hashes and sizes, guest clock) with the manifest."""
     qemu = _qemu()
     m = load(d)
+    if "console_sha256" not in m:
+        raise ToolError("the bundle has no recorded result (%s)" % m.get("error", "the recording did not finish"))
+    kernel, disk = _images(build_dir)
+    _check_build(m, kernel, disk)
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         rep = os.path.join(work, "r")
         os.makedirs(rep)
         shutil.copy(os.path.join(d, "rr.bin"), os.path.join(rep, "rr.bin"))
-        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"])
+        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"], m["session_args"])
         slot = None
         try:
             from testkit import slots
@@ -340,16 +426,20 @@ def replay_session(d, kernel, disk):
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
-                return {"identical": False, "differences": ["the replay did not finish in 900 s"], "audit": []}
+                return {"identical": False, "differences": ["the replay did not finish in 900 s"], "steps": [], "dir": d}
         finally:
             if slot:
                 slot.release()
         con = os.path.join(rep, "console.log")
         with open(con, "rb") as f:
-            sha = hashlib.sha256(f.read()).hexdigest()
+            sha = _sha(f.read())
         diffs = []
         if sha != m["console_sha256"]:
             diffs.append("console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
-        return {"identical": not diffs, "differences": diffs, "audit": _audit_lines(con)}
+        sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"])
+        diffs += sd
+        return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0,
+                "steps": [{"i": st["i"], "command": st["command"], "exit_code": st["exit_code"], "stdout": st["stdout"],
+                           "stderr": st["stderr"], "end_insn": st.get("end_insn")} for st in m["steps"]]}
     finally:
         shutil.rmtree(work, ignore_errors=True)

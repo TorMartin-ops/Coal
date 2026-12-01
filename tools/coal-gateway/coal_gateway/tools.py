@@ -246,11 +246,78 @@ def coal_record_run(call, a):
       title="Replay a bundle", read_only=True, task="always")
 def coal_replay(call, a):
     r = recorder.replay(call.machine.build_dir, _str(a, "bundle"))
+    if "output" not in r:                              # a session bundle
+        return _session_replay_text(r)
     if r["identical"]:
         text = "replay identical: %d instructions, output %d bytes\n--- output ---\n%s" % (r["guest_insn"], len(r["output"]), r["output"])
     else:
         text = "REPLAY DIFFERS\n" + "\n".join(r["differences"]) + "\n--- replayed output ---\n" + r["output"]
     return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"], "guest_insn": r["guest_insn"]}
+
+
+def _session_replay_text(r):
+    lines = ["session replay %s: %d steps, last step ended at instruction %s" % (
+        "identical" if r["identical"] else "DIFFERS", len(r["steps"]), r.get("guest_insn"))]
+    lines += r["differences"]
+    for st in r["steps"]:
+        lines.append("step %d (exit %s): %s" % (st["i"], st["exit_code"], st["command"]))
+    return "\n".join(lines), {"identical": r["identical"], "differences": r["differences"], "guest_insn": r.get("guest_insn"),
+                              "steps": r["steps"]}
+
+
+def _session(call):
+    s = getattr(call.machine, "rec_session", None)
+    if s is None:
+        raise ToolError("no recorded session is open: call coal_session_start first")
+    return s
+
+
+@tool("coal_session_start", "Start a FRESH Coal OS guest under record/replay and keep it open for several steps "
+      "(coal_session_run), ending in a replayable bundle (coal_session_end). Unlike coal_record_run the steps go one by one "
+      "over the real agent link, so a later step can depend on an earlier one (files, state) and on what the agent saw. "
+      "The guest boots from the pristine image, has no network, and is separate from this VM. One session at a time.",
+      {"seed": {"type": "integer", "description": "Guest random seed (default 1)."}}, [],
+      title="Start a recorded session", task="always")
+def coal_session_start(call, a):
+    if getattr(call.machine, "rec_session", None) is not None:
+        raise ToolError("a recorded session is already open; end it with coal_session_end")
+    s = recorder.Session(call.machine.build_dir, seed=_int(a, "seed", 1, 0, 1 << 30))
+    s.start()
+    call.machine.rec_session = s
+    return "recorded session open (bundle will be %s)" % s.dir, {"bundle": s.dir}
+
+
+@tool("coal_session_run", "Run one shell command as the next step of the open recorded session. Returns the exit code, "
+      "stdout and stderr (a non-zero exit code is a result, not an error).",
+      {"command": {"type": "string", "description": "Shell text, run by /bin/sh -c."},
+       "timeout_s": {"type": "integer", "description": "Guest time limit for this step (default 60)."}}, ["command"],
+      title="Run a step in the recorded session", task="always")
+def coal_session_run(call, a):
+    r = _session(call).run(_str(a, "command"), _int(a, "timeout_s", 60, 1, 3600))
+    text = "step %d: exit code %d\n--- stdout ---\n%s--- stderr ---\n%s" % (r["step"], r["exit_code"], r["stdout"], r["stderr"])
+    return text, r
+
+
+@tool("coal_session_end", "Close the recorded session and keep the bundle. The recording is replayed once on the spot and "
+      "compared with what the guest reported for every step; the call fails and keeps the bundle for inspection if it does "
+      "not replay identically.",
+      {}, [], title="End the recorded session", task="always")
+def coal_session_end(call, a):
+    s = _session(call)
+    call.machine.rec_session = None
+    m = s.end()
+    last = m["steps"][-1].get("end_insn") if m["steps"] else 0
+    return ("session recorded and replayed identically: %d steps, %d instructions\nbundle: %s" % (len(m["steps"]), last or 0, m["dir"]),
+            {"bundle": m["dir"], "steps": len(m["steps"]), "guest_insn": last})
+
+
+@tool("coal_session_replay", "Replay a session bundle with no host (QEMU replays the recording; nothing is run for real) and "
+      "compare the console byte for byte and every step's command hash, exit code, output hashes and guest instruction "
+      "count with the bundle. Needs the same kernel and disk image, and the same guest options (rr tick) as the recording.",
+      {"bundle": {"type": "string", "description": "Bundle directory returned by coal_session_end."}}, ["bundle"],
+      title="Replay a session bundle", read_only=True, task="always")
+def coal_session_replay(call, a):
+    return _session_replay_text(recorder.replay_session(call.machine.build_dir, _str(a, "bundle")))
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "

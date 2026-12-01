@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Recorded agent sessions (coal_session_*): five steps over the agent link in one recording, replayed with no host.
+
+    session_test.py --build-dir BUILD [--replays N]
+
+Steps include one that reads the guest clock, one that writes a file a later step reads, and one that fails. Every replay
+must print the same console (sha256, which includes agentd's @@AGENTD audit lines) and the same per-step hashes and guest
+instruction counts. Needs a host admission slot (coaltest takes one; the recorder holds it per QEMU run).
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
+sys.path.insert(0, os.path.join(HERE, "..", "testkit"))
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("ok " + name, flush=True)
+    else:
+        failures.append(name)
+        print("FAIL %s %s" % (name, detail), flush=True)
+
+
+STEPS = [
+    ("echo hello; uname -s", 0),
+    ("cat /proc/uptime; date +%s", 0),
+    ("echo remembered > /tmp/note; seq 1 50 | tail -n 3 > /tmp/tail", 0),
+    ("cat /tmp/note /tmp/tail; ls /tmp | wc -l", 0),
+    ("echo about to fail >&2; cat /no/such/file", 1),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build-dir", required=True)
+    ap.add_argument("--replays", type=int, default=10)
+    a = ap.parse_args()
+    from coal_gateway import recorder
+    dest = tempfile.mkdtemp(prefix="session-test-")
+    try:
+        s = recorder.Session(a.build_dir, dest=dest)
+        s.start()
+        got = []
+        for cmd, _ in STEPS:
+            got.append(s.run(cmd))
+        check("steps ran in order", [g["step"] for g in got] == [1, 2, 3, 4, 5])
+        check("a later step reads the file an earlier step wrote",
+              "remembered" in got[3]["stdout"] and "50" in got[3]["stdout"], got[3]["stdout"])
+        check("the failing step is a result, with its exit code and stderr", got[4]["exit_code"] != 0 and "about to fail" in got[4]["stderr"],
+              str(got[4]))
+        check("the clock step returned the guest's uptime", got[1]["stdout"].split()[0].replace(".", "").isdigit(), got[1]["stdout"])
+        m = s.end()                                         # replays once and compares inside
+        check("recorded and replayed once at the end", "error" not in m)
+        check("manifest records the rr tick and the guest options", m["rr_tick_ms"] == 1 and "coal.rr=1" in m["session_args"])
+        check("five audited steps with instruction counts, increasing",
+              len(m["steps"]) == 5 and all("end_insn" in st for st in m["steps"])
+              and [st["end_insn"] for st in m["steps"]] == sorted(st["end_insn"] for st in m["steps"]))
+        check("guest hashes equal the host's for the command of step 1",
+              m["steps"][0]["cmd_sha256"] == hashlib.sha256(STEPS[0][0].encode()).hexdigest())
+        first = None
+        for n in range(1, a.replays + 1):
+            r = recorder.replay(a.build_dir, m["dir"])
+            check("replay %d identical (console incl. audit lines, step hashes, instruction counts)" % n, r["identical"],
+                  "; ".join(r["differences"]))
+            key = [(st["i"], st["end_insn"], st["stdout"]) for st in r["steps"]]
+            first = first or key
+            check("replay %d reports the recorded steps" % n, key == first)
+        # refused: another kernel, and another set of guest options (the rr tick)
+        for what, key, val in (("another kernel", "kernel_sha256", "0" * 64), ("another rr tick setting", "session_args", "root=ram")):
+            m2 = recorder.load(m["dir"])
+            m2[key] = val
+            recorder._write(m["dir"], m2)
+            try:
+                recorder.replay(a.build_dir, m["dir"])
+                check("a bundle of %s is refused" % what, False)
+            except Exception as e:              # noqa: BLE001
+                check("a bundle of %s is refused" % what, "same build" in str(e), str(e))
+            m2[key] = m[key]
+            recorder._write(m["dir"], m2)
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)
+    print("session_test: %s (%d failed)" % ("PASSED" if not failures else "FAILED", len(failures)))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
