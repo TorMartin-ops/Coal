@@ -73,6 +73,9 @@ typedef struct interrupt_handler_info {
  */
 void idt_init(void);
 
+/** Loads the shared IDT on this CPU (application processors). */
+void idt_load(void);
+
 /**
  * @brief Registers a C handler function for a specific interrupt number.
  *

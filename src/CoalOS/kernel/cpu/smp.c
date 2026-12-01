@@ -1,0 +1,68 @@
+/**
+ * @file smp.c
+ * @brief Application processor bring-up: INIT-SIPI-SIPI with the real-mode trampoline (ap_trampoline.asm).
+ *
+ * `coal.smp=N` on the kernel command line starts N-1 more CPUs (QEMU -smp N). They only reach their idle loop for now: they
+ * run no tasks and take no interrupts, so the rest of the kernel behaves as on one CPU. The local APIC id is assumed to equal
+ * the CPU index, which QEMU does.
+ */
+#define LOG_MODULE "smp"
+#include <kernel/cpu/smp.h>
+#include <kernel/cpu/percpu.h>
+#include <kernel/cpu/idt.h>
+#include <kernel/cpu/msr.h>
+#include <kernel/core/cmdline.h>
+#include <kernel/core/log.h>
+#include <kernel/drivers/timer/lapic.h>
+#include <kernel/drivers/timer/pit.h>
+#include <kernel/memory/paging.h>
+#include <kernel/lib/string.h>
+
+#define AP_STACK_SIZE 16384
+#define AP_WAIT_MS 500
+
+extern const uint8_t ap_tramp_start[], ap_tramp_end[], ap_tramp_stack[], ap_tramp_cr3[], ap_tramp_index[];
+extern char boot_pml4[];
+
+static uint8_t ap_stacks[MAX_CPUS][AP_STACK_SIZE] __attribute__((aligned(16)));
+
+/* Runs on an application processor, on its static stack, with the boot page tables: nothing here may use a lock or the heap. */
+void ap_main(uint32_t idx) {
+    write_cr3(g_kernel_page_directory_phys);
+    cpu_init_ap(idx);
+    idt_load();
+    lapic_ap_init();
+    g_cpus[idx].apic_id = lapic_id();
+    __atomic_store_n(&g_cpus[idx].online, 1, __ATOMIC_RELEASE);
+    for (;;) asm volatile("cli; hlt");
+}
+
+void smp_init(void) {
+    char word[16];
+    uint64_t want = 1;
+    uint8_t *tramp = (uint8_t *)phys_to_virt(AP_TRAMPOLINE_PHYS);
+    size_t len = (size_t)(ap_tramp_end - ap_tramp_start);
+    unsigned up = 1;
+
+    if (!cmdline_get("coal.smp", 0, word, sizeof(word)) || !cmdline_number(word, NULL, &want) || want <= 1) return;
+    if (want > MAX_CPUS) want = MAX_CPUS;
+    if (!lapic_ready()) { LOG_WARN("no local APIC: staying on one CPU"); return; }
+    cpu_save_boot_state();
+    g_cpus[0].apic_id = lapic_id();
+    memcpy(tramp, ap_tramp_start, len);
+    for (uint32_t i = 1; i < want; i++) {
+        *(volatile uint64_t *)(tramp + (ap_tramp_stack - ap_tramp_start)) = (uint64_t)(ap_stacks[i] + AP_STACK_SIZE);
+        *(volatile uint32_t *)(tramp + (ap_tramp_cr3 - ap_tramp_start)) = (uint32_t)(uintptr_t)boot_pml4;
+        *(volatile uint32_t *)(tramp + (ap_tramp_index - ap_tramp_start)) = i;
+        asm volatile("mfence" ::: "memory");
+        lapic_start_ap(i, (uint8_t)(AP_TRAMPOLINE_PHYS >> 12));
+        for (unsigned t = 0; t < AP_WAIT_MS * 10 && !__atomic_load_n(&g_cpus[i].online, __ATOMIC_ACQUIRE); t++) {
+            uint64_t t0 = tsc_read(), span = (uint64_t)clock_tsc_khz() / 10;   /* 100 us */
+
+            while (tsc_read() - t0 < span) asm volatile("pause");
+        }
+        if (!g_cpus[i].online) { LOG_WARN("cpu %u did not start", i); break; }
+        up++;
+    }
+    LOG_INFO("%u of %u CPUs up (idle: no tasks run on them yet)", up, (unsigned)want);
+}

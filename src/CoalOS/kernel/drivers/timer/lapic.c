@@ -103,6 +103,46 @@ static const struct clockevent *finish(const char *name, void (*arm)(uint32_t), 
     return &ev;
 }
 
+bool lapic_ready(void) { return regs != NULL; }
+
+uint32_t lapic_id(void) { return rd(0x20) >> 24; }
+
+#define REG_ICR_LO 0x300
+#define REG_ICR_HI 0x310
+#define ICR_PENDING (1u << 12)
+
+void lapic_ap_init(void) {
+    wr(REG_TPR, 0);
+    wr(REG_SVR, SVR_ENABLE | LAPIC_SPURIOUS_VECTOR);
+    wr(REG_LVT_LINT0, LVT_MASKED | LVT_EXTINT);
+    wr(REG_LVT_LINT1, LVT_NMI);
+    wr(REG_LVT_ERROR, LVT_MASKED);
+    wr(REG_LVT_TIMER, LVT_MASKED | LAPIC_TIMER_VECTOR);
+}
+
+static void icr_send(uint32_t apic_id, uint32_t lo) {
+    while (rd(REG_ICR_LO) & ICR_PENDING) asm volatile("pause");
+    wr(REG_ICR_HI, apic_id << 24);
+    wr(REG_ICR_LO, lo);
+    while (rd(REG_ICR_LO) & ICR_PENDING) asm volatile("pause");
+}
+
+static void delay_us(uint32_t us) {
+    uint64_t span = (uint64_t)clock_tsc_khz() * us / 1000, t0 = tsc_read();
+
+    if (!span) { for (volatile uint32_t i = 0; i < us * 100; i++) asm volatile("pause"); return; }
+    while (tsc_read() - t0 < span) asm volatile("pause");
+}
+
+void lapic_start_ap(uint32_t apic_id, uint8_t vector) {
+    icr_send(apic_id, 0x4500);                  /* INIT, level, assert */
+    delay_us(10000);
+    for (int i = 0; i < 2; i++) {               /* the universal start-up algorithm: two SIPIs */
+        icr_send(apic_id, 0x4600 | vector);
+        delay_us(300);
+    }
+}
+
 const struct clockevent *lapic_clockevent_init(void) {
     uint32_t eax, ebx, ecx, edx, khz, base_lo;
     uint64_t max_ns;

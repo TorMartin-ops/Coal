@@ -17,21 +17,22 @@
 bool g_cpu_smap, g_cpu_fsgsbase;
 uint64_t g_percpu_lo, g_percpu_hi;                /* the per-CPU structures: what a kernel GS base can be (isr_paranoid) */
 
-static struct percpu boot_cpu;
+struct percpu g_cpus[MAX_CPUS];
+static uint64_t boot_cr0, boot_cr4, boot_efer;
 
 static void cpuid_count(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     asm volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "0"(leaf), "2"(sub));
 }
 
 void cpu_init_boot(void) {
-    struct percpu *cpu = &boot_cpu;
+    struct percpu *cpu = &g_cpus[0];
     uint32_t a, b = 0, c, d, max_leaf;
     uint64_t cr4 = read_cr4();
 
     cpu->self = cpu;
     cpu->id = 0;
     g_percpu_lo = (uint64_t)cpu;
-    g_percpu_hi = (uint64_t)(cpu + 1);
+    g_percpu_hi = (uint64_t)(g_cpus + MAX_CPUS);
     gdt_init(cpu);                                  /* loads null into gs: set its base afterwards */
     wrmsr(MSR_GS_BASE, (uint64_t)cpu);
     wrmsr(MSR_KERNEL_GS_BASE, 0);
@@ -49,6 +50,26 @@ void cpu_init_boot(void) {
     syscall_init();
     LOG_INFO("smep %s, smap %s, fsgsbase %s", (b & CPUID7_EBX_SMEP) ? "on" : "off", g_cpu_smap ? "on" : "off",
              g_cpu_fsgsbase ? "on" : "off");
+}
+
+void cpu_save_boot_state(void) {
+    boot_cr0 = read_cr0();
+    boot_cr4 = read_cr4();
+    boot_efer = rdmsr(MSR_EFER);
+}
+
+void cpu_init_ap(uint32_t idx) {
+    struct percpu *cpu = &g_cpus[idx];
+
+    cpu->self = cpu;
+    cpu->id = idx;
+    gdt_init(cpu);
+    wrmsr(MSR_GS_BASE, (uint64_t)cpu);
+    wrmsr(MSR_KERNEL_GS_BASE, 0);
+    write_cr4(boot_cr4);
+    write_cr0(boot_cr0);                            /* TS set: the FPU is lazy, as on the boot CPU */
+    wrmsr(MSR_EFER, boot_efer);
+    syscall_init();
 }
 
 void cpu_set_kernel_stack(uint64_t top) {

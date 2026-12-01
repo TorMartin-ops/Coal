@@ -14,4 +14,16 @@
  *  Returns NULL if there is no local APIC or no TSC; the caller then falls back to the PIT. */
 const struct clockevent *lapic_clockevent_init(void);
 
+/** True once the boot CPU's local APIC is mapped and enabled. */
+bool lapic_ready(void);
+
+/** The local APIC id of the CPU running this. */
+uint32_t lapic_id(void);
+
+/** Enables the local APIC of an application processor: TPR 0, spurious vector, NMI on LINT1, LINT0 masked (the boot CPU takes the PIC). */
+void lapic_ap_init(void);
+
+/** INIT, SIPI, SIPI to the CPU with this APIC id; it starts at physical vector << 12. */
+void lapic_start_ap(uint32_t apic_id, uint8_t vector);
+
 #endif

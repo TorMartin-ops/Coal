@@ -192,6 +192,12 @@ void isr_paranoid_handler(isr_frame_t *frame) {
     kernel_fault_panic(frame);
 }
 
+void idt_load(void) {
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) idtp = { sizeof(idt_entries) - 1, (uint64_t)idt_entries };
+
+    asm volatile("lidt %0" : : "m"(idtp));
+}
+
 void idt_init(void) {
     struct { uint16_t limit; uint64_t base; } __attribute__((packed)) idtp = { sizeof(idt_entries) - 1, (uint64_t)idt_entries };
 

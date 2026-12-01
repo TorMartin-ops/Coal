@@ -10,6 +10,7 @@
 
 #define LOG_MODULE "mem"
 
+#include <kernel/cpu/smp.h>
 #include <kernel/memory/paging.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
@@ -113,8 +114,16 @@ void memory_init(const struct boot_memmap *in) {
 
     map.r[boot_region].start = g_early_next;
     buddy_init(base, end, pages);
-    for (unsigned i = 0; i < map.count; i++)
-        buddy_add_range(map.r[i].start, map.r[i].end);
+    for (unsigned i = 0; i < map.count; i++) {
+        uintptr_t s = map.r[i].start, e = map.r[i].end;
+
+        if (s < AP_RESERVED_END && e > AP_TRAMPOLINE_PHYS) {          /* the start-up code of the other CPUs lives at 0x8000 */
+            if (s < AP_TRAMPOLINE_PHYS) buddy_add_range(s, AP_TRAMPOLINE_PHYS);
+            if (e > AP_RESERVED_END) buddy_add_range(AP_RESERVED_END, e);
+        } else {
+            buddy_add_range(s, e);
+        }
+    }
     kmalloc_init();
 
     KLOG_INFO(LOG_MODULE, "%u MiB below 4 GiB, %u MiB above, %u KiB boot structures, %u MiB free",

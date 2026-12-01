@@ -24,6 +24,8 @@ struct percpu {
     struct tcb *current;            /* the task on this CPU */
     uint32_t id;
     uint8_t bkl_held;               /* 0, 1: this CPU holds the big kernel lock (no ticket taken: one CPU), 2: with a ticket (see bkl.h) */
+    volatile uint32_t online;       /* the CPU has finished ap_main (set by the CPU itself) */
+    uint32_t apic_id;
     uint64_t user_fs, user_gs;      /* the user FS base and GS base the CPU holds (GS: in KERNEL_GS_BASE) */
     uint64_t gdt[8];
     struct tss tss;
@@ -33,6 +35,14 @@ struct percpu {
 _Static_assert(offsetof(struct percpu, bkl_held) == 36, "update PC_BKL_HELD in cpu_defs.inc");
 _Static_assert(offsetof(struct percpu, kernel_rsp) == 8 && offsetof(struct percpu, user_rsp) == 16 &&
                offsetof(struct percpu, current) == 24, "update PC_* in cpu_defs.inc and cpu_current()");
+
+extern struct percpu g_cpus[MAX_CPUS];
+
+/** Prepares CPU `idx` (ap_main, on its own stack, with the kernel page tables loaded): GDT, TSS, GS base, CR0/CR4/EFER as the boot CPU has them, syscall MSRs. */
+void cpu_init_ap(uint32_t idx);
+
+/** Records the boot CPU's control registers for the others; call when its setup is complete. */
+void cpu_save_boot_state(void);
 
 /** Sets up the boot CPU: GDT, TSS, GS base, CR4 features, and the SYSCALL MSRs. Call once, first. */
 void cpu_init_boot(void);

@@ -135,7 +135,7 @@ boot_gdt_ptr:
     dw boot_gdt_end - boot_gdt - 1
     dd boot_gdt
 no_long_msg: db "Coal OS needs a 64-bit CPU with NX", 13, 10, 0
-global boot_magic, boot_info
+global boot_magic, boot_info, boot_pml4
 boot_magic: dd 0
 boot_info:  dd 0
 
