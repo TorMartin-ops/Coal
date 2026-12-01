@@ -136,7 +136,7 @@ static void fmt_u(char *buf, unsigned long v) {
 }
 
 /* --- Audit lines (record/replay) ---------------------------------------------------
- * With "agentd.credit=1" (a recorded session) every request and every finished exec leaves a line on the console, with the
+ * With "agentd.credit=1" (a recorded session) every request and every finished exec leaves a line on COM1 (the serial console log; /dev/console is the screen), with the
  * guest's nanosecond clock. A replay has no host to talk to, so these lines are what it is compared by: equal lines mean the
  * agent saw the same thing at the same instruction. */
 static int audit_on;
@@ -211,7 +211,7 @@ static void audit_x(const char *kind, const char *id, const char *a_name, unsign
     struct timespec ts;
 
     if (!audit_on) return;
-    if (fd == -2) fd = SYS2(SYS_OPEN, "/dev/console", O_WRONLY | O_NOCTTY);
+    if (fd == -2) fd = SYS2(SYS_OPEN, "/dev/ttyS0", O_WRONLY | O_NOCTTY);
     if (fd < 0) return;
     cat(line, sizeof line, kind); cat(line, sizeof line, " id="); cat(line, sizeof line, id);
     if (a_name) { cat(line, sizeof line, " "); cat(line, sizeof line, a_name); cat(line, sizeof line, "="); fmt_u64(num, a); cat(line, sizeof line, num); }
