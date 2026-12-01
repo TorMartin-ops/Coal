@@ -95,11 +95,14 @@ branch would be that snapshot plus the steps recorded after it:
 
 Not decided: whether a bundle needs the parent snapshot to be kept alive (a pinned snapshot store with a size limit).
 
-## Known issue: a request sent at the moment a signalled job ends
+## Known issue: a request sent at the moment a background job ends
 
-In a recorded session, a request sent right after `job.signal` (before the job's `job.exit` event) stalled the link in two of
-three trials: agentd stopped reading mid-frame (credit stays at the last acked byte) or did not answer a frame it had read; a
+In a recorded session, a request sent as a background job ends (right after `job.signal`, or right after spawning a job that
+exits at once) stalled the link in most trials: agentd stopped reading mid-frame (credit stays at the last acked byte) or did not answer a frame it had read; a
 plain exec that kills its own child, and a signal followed by a 2 s pause, were fine. Not seen outside record/replay (the
 non-rr gateway tests signal jobs all the time), so a lost wakeup between the kernel's serial poll and an input event injected
 at a timer checkpoint is suspected. `Session.signal` therefore returns only after the job's exit event. Repro:
 /tmp/e2/t3.py (kept in reports/replay_bundles.md section 13).
+
+A tried fix that did not work: with `coal.rr=1` set the UART's FIFO trigger to 1 byte (to avoid the character-timeout interrupt); the guest
+then died after the first step (QEMU exited), so it was dropped. Next: trace in agentd and the UART IRQ handler what the stall waits for.

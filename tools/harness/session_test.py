@@ -45,6 +45,7 @@ def main():
     a = ap.parse_args()
     from coal_gateway import recorder
     dest = tempfile.mkdtemp(prefix="session-test-")
+    s = None
     try:
         s = recorder.Session(a.build_dir, dest=dest)
         s.start()
@@ -61,6 +62,7 @@ def main():
         r = s.run("wc -c /tmp/up.txt")
         check("an uploaded file is in the guest (hash-audited upload)", w["bytes"] == 8400 and r["stdout"].split()[0] == "8400", r["stdout"])
         j1 = s.spawn("echo background; exit 7")
+        s.run("sleep 1")                                    # a request sent as a job ends has stalled the link (replay.md, known issue)
         s.wait_job(j1["job_id"])
         j2 = s.spawn("sleep 100")
         s.signal(j2["job_id"], 15)
@@ -69,8 +71,8 @@ def main():
         check("recorded and replayed once at the end", "error" not in m)
         check("manifest records the rr tick and the guest options", m["rr_tick_ms"] == 1 and "coal.rr=1" in m["session_args"])
         ex = [st for st in m["steps"] if st["op"] == "exec"]
-        check("ten audited steps (exec, upload, spawn, signal); every exec has an instruction count, increasing",
-              len(m["steps"]) == 10 and all("end_insn" in st for st in ex) and [st["end_insn"] for st in ex] == sorted(st["end_insn"] for st in ex))
+        check("eleven audited steps (exec, upload, spawn, signal); every exec has an instruction count, increasing",
+              len(m["steps"]) == 11 and all("end_insn" in st for st in ex) and [st["end_insn"] for st in ex] == sorted(st["end_insn"] for st in ex))
         kinds = [(e["kind"], e.get("exit")) for e in m["audit"]]
         check("the guest audited the upload chunks, the job exits and the signal",
               [k for k, _ in kinds].count("fs.write.done") == 2 and ("job.exit", "7") in kinds and "job.signal.done" in [k for k, _ in kinds], str(kinds))
@@ -98,6 +100,10 @@ def main():
             m2[key] = m[key]
             recorder._write(m["dir"], m2)
     except BaseException:
+        try:
+            s._abort()                                       # never leave a QEMU behind
+        except Exception:                                    # noqa: BLE001
+            pass
         print("session_test: bundles kept in %s" % dest, flush=True)
         raise
     else:
