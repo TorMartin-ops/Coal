@@ -34,6 +34,7 @@ bool signal_pending(void) {
 
         if (!(ready & SIGBIT(sig))) continue;
         disp = signal_disposition(p, sig);
+        if (p->sig_waiting & SIGBIT(sig)) return true;          /* sigtimedwait / sigwaitinfo wait for it, whatever its disposition */
         if (disp != SIGDISP_IGNORE && !(disp == SIGDISP_DEFAULT && (SIGBIT(sig) & IGNORED_BY_DEFAULT))) return true;
         ready &= ~SIGBIT(sig);
     }

@@ -27,7 +27,22 @@ void page_fault_handler(isr_frame_t *regs) {
 #endif
         uint64_t fixup = find_exception_fixup(regs->rip);
         if (!fixup) kernel_fault_panic(regs);
-        regs->rip = fixup;                      /* a user access inside a copy loop: the copy reports a short count */
+        /* A user access inside a copy loop. Resolve the fault as a user-mode access would be (demand-zero, copy on write: another
+         * thread of the process can fork or unmap between the check that made the page usable and the copy), and resume the
+         * copy; only a fault that cannot be resolved (no mapping, wrong permissions) ends the copy short. */
+        pcb_t *kp = get_current_process();
+
+        if (kp && kp->mm && addr < USER_SPACE_MAX && !(regs->err_code & PAGE_FAULT_INSTR)) {
+            struct task_fault *tf = &kp->task.kfault;
+
+            if (tf->rip == regs->rip && tf->addr == addr) tf->count++;
+            else { tf->rip = regs->rip; tf->addr = addr; tf->count = 0; }
+            if (tf->count < 8 && mm_fault(kp->mm, addr, regs->err_code) == VM_FAULT_OK) {
+                asm volatile("invlpg (%0)" : : "r"(addr) : "memory");     /* this CPU's entry may be the stale one */
+                return;                         /* the instruction runs again */
+            }
+        }
+        regs->rip = fixup;
         return;
     }
 
