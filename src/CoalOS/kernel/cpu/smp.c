@@ -17,12 +17,16 @@
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/memory/paging.h>
 #include <kernel/lib/string.h>
+#include <kernel/process/scheduler.h>
+#include <kernel/sync/bkl.h>
 
 #define AP_STACK_SIZE 16384
 #define AP_WAIT_MS 500
 
 extern const uint8_t ap_tramp_start[], ap_tramp_end[], ap_tramp_stack[], ap_tramp_cr3[], ap_tramp_index[];
 extern char boot_pml4[];
+
+volatile uint32_t g_smp_go;
 
 static uint8_t ap_stacks[MAX_CPUS][AP_STACK_SIZE] __attribute__((aligned(16)));
 
@@ -34,7 +38,7 @@ void ap_main(uint32_t idx) {
     lapic_ap_init();
     g_cpus[idx].apic_id = lapic_id();
     __atomic_store_n(&g_cpus[idx].online, 1, __ATOMIC_RELEASE);
-    for (;;) asm volatile("cli; hlt");
+    scheduler_ap_enter(idx, ap_stacks[idx] + AP_STACK_SIZE - 16);
 }
 
 void smp_init(void) {
@@ -64,5 +68,9 @@ void smp_init(void) {
         if (!g_cpus[i].online) { LOG_WARN("cpu %u did not start", i); break; }
         up++;
     }
-    LOG_INFO("%u of %u CPUs up (idle: no tasks run on them yet)", up, (unsigned)want);
+    LOG_INFO("%u of %u CPUs up", up, (unsigned)want);
+    if (up > 1) {
+        bkl_go_smp(up);                         /* ticket mode: this CPU keeps the lock as ticket 0 */
+        __atomic_store_n(&g_smp_go, 1, __ATOMIC_RELEASE);
+    }
 }

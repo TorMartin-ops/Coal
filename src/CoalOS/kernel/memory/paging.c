@@ -7,6 +7,9 @@
  * the direct map are never split.
  */
 
+#include <kernel/cpu/ipi.h>
+#include <kernel/sync/bkl.h>
+#include <kernel/cpu/percpu.h>
 #include <kernel/memory/paging.h>
 #include <kernel/memory/frame.h>
 #include <kernel/cpu/msr.h>
@@ -31,6 +34,12 @@ static inline pte_t *root_of(void *pd) {
 
 void paging_flush_tlb(void) {
     write_cr3(read_cr3());
+    if (g_ncpus > 1) tlb_flush_remote(0, true);
+}
+
+void paging_invalidate_page(void *vaddr) {
+    asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
+    if (g_ncpus > 1) tlb_flush_remote((uintptr_t)vaddr, false);
 }
 
 /* The table that `entry` points to, allocating a zeroed one if absent and `create` is set. The kernel is preemptible and

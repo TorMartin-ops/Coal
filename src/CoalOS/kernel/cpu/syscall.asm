@@ -10,7 +10,6 @@ default rel
 
 extern syscall_dispatch         ; void syscall_dispatch(isr_frame_t *)
 extern schedule
-extern g_need_reschedule
 extern interrupt_return
 extern bkl_lock
 
@@ -37,9 +36,9 @@ syscall_entry:
     mov     rdi, rsp
     call    syscall_dispatch    ; stores the result in the frame's rax
 
-    cmp     byte [g_need_reschedule], 0
+    cmp     byte [gs:PC_NEED_RESCHED], 0
     je      .check_return
-    mov     byte [g_need_reschedule], 0
+    mov     byte [gs:PC_NEED_RESCHED], 0
     call    schedule
 .check_return:
     cli

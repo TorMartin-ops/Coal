@@ -1,11 +1,20 @@
 #include <kernel/sync/bkl.h>
 #include <kernel/core/log.h>
 #include <kernel/lib/assert.h>
+#include <kernel/cpu/ipi.h>
 
 uint32_t g_ncpus = 1;
 
 /* Ticket lock: `next` is taken with an atomic add, `serving` is only written by the owner. */
 volatile uint32_t g_bkl_next, g_bkl_serving;
+
+/* The boot CPU holds the lock without a ticket while it is alone. When the others start it takes ticket 0 for it. */
+void bkl_go_smp(uint32_t ncpus) {
+    this_cpu()->bkl_held = 2;
+    g_bkl_next = 1;
+    g_bkl_serving = 0;
+    __atomic_store_n(&g_ncpus, ncpus, __ATOMIC_RELEASE);
+}
 
 void bkl_init_boot(void) {
     this_cpu()->bkl_held = 1;
@@ -17,8 +26,10 @@ void bkl_lock(void) {
     if (g_ncpus > 1) {
         uint32_t my = __atomic_fetch_add(&g_bkl_next, 1, __ATOMIC_RELAXED);
 
-        while (__atomic_load_n(&g_bkl_serving, __ATOMIC_ACQUIRE) != my)
+        while (__atomic_load_n(&g_bkl_serving, __ATOMIC_ACQUIRE) != my) {
+            ipi_poll();                     /* the holder may be waiting for our TLB flush */
             asm volatile("pause" ::: "memory");
+        }
         cpu->bkl_held = 2;
     } else {
         cpu->bkl_held = 1;

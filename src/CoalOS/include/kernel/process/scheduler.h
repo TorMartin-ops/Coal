@@ -7,6 +7,7 @@
 #define SCHEDULER_H
 
 #include <kernel/core/types.h>
+#include <kernel/cpu/percpu.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/lib/rbtree.h>
 #include <kernel/drivers/timer/timer.h>
@@ -34,6 +35,7 @@ typedef struct tcb {
     int8_t       nice;
     uint8_t      queue;         /* RQ_* */
     volatile bool on_cpu;       /* running on a CPU, or switched away but not yet finished (scheduler_finish_switch): its stack is in use */
+    uint8_t      cpu;           /* the CPU whose run queue holds the task, or ran it last */
     bool         protect;       /* keeps the CPU until its virtual deadline passes */
     uint32_t     weight, inv_weight;    /* Linux prio_to_weight, and 2^32 / weight */
     uint32_t     slice_ns;      /* requested time slice: short for tasks that sleep a lot */
@@ -59,6 +61,9 @@ extern uint64_t g_switch_count;
 
 /** Switches to the first task and never returns. */
 void scheduler_start(void) __attribute__((noreturn));
+
+/** An application processor joins the scheduler as the idle task of its CPU (after smp_init said go). Never returns. */
+void scheduler_ap_enter(uint32_t idx, void *stack_top) __attribute__((noreturn));
 
 /** Makes a new task runnable (it inherits proc->task.nice). Returns 0. */
 int scheduler_add_task(struct pcb *proc);
@@ -97,7 +102,7 @@ bool scheduler_is_ready(void);
 /** Logs the run queue sums (diagnostics). */
 void scheduler_log_state(void);
 
-extern volatile bool g_need_reschedule;   /* polled by syscall.asm and the interrupt exit on return to user mode */
+#define g_need_reschedule (this_cpu()->need_resched)   /* polled by syscall.asm and the interrupt exit on return to user mode */
 
 /**
  * Lays out a first-run switch frame just below frame_top so that switching to

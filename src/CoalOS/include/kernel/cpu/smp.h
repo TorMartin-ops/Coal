@@ -13,4 +13,7 @@
 /** Starts the CPUs asked for by coal.smp=N. Call with interrupts off, after the timer and local APIC are set up. */
 void smp_init(void);
 
+/** Set by the boot CPU when every started CPU may join the scheduler. */
+extern volatile uint32_t g_smp_go;
+
 #endif

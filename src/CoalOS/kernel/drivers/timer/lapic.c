@@ -41,6 +41,7 @@
 
 static volatile uint32_t *regs;
 static uint32_t s_cyc_mult;
+static uint32_t s_timer_lvt = LVT_MASKED | LAPIC_TIMER_VECTOR;       /* what every CPU writes to its LVT timer */
 
 static inline uint32_t rd(uint32_t reg) { return regs[reg / 4]; }
 static inline void wr(uint32_t reg, uint32_t v) { regs[reg / 4] = v; }
@@ -134,6 +135,15 @@ static void delay_us(uint32_t us) {
     while (tsc_read() - t0 < span) asm volatile("pause");
 }
 
+void lapic_eoi(void) { wr(REG_EOI, 0); }
+
+void lapic_send_ipi(uint32_t apic_id, uint8_t vector) { icr_send(apic_id, 0x4000 | vector); }
+
+void lapic_timer_local_init(void) {
+    wr(REG_TIMER_DIV, DIV_BY_1);
+    wr(REG_LVT_TIMER, s_timer_lvt);
+}
+
 void lapic_start_ap(uint32_t apic_id, uint8_t vector) {
     icr_send(apic_id, 0x4500);                  /* INIT, level, assert */
     delay_us(10000);
@@ -168,7 +178,8 @@ const struct clockevent *lapic_clockevent_init(void) {
 
     if (ecx & CPUID1_ECX_TSC_DEADLINE) {
         s_cyc_mult = (uint32_t)div64_32((uint64_t)clock_tsc_khz() << CYC_SHIFT, 1000000);
-        wr(REG_LVT_TIMER, LAPIC_TIMER_VECTOR | LVT_TSC_DEADLINE);
+        s_timer_lvt = LAPIC_TIMER_VECTOR | LVT_TSC_DEADLINE;
+        wr(REG_LVT_TIMER, s_timer_lvt);
         asm volatile("mfence" ::: "memory");        /* the mode switch must land before the first WRMSR */
         return finish("lapic-tsc-deadline", arm_deadline, 0xFFFFFFFFu);
     }
@@ -176,7 +187,8 @@ const struct clockevent *lapic_clockevent_init(void) {
     khz = calibrate();
     if (!khz) return NULL;
     s_cyc_mult = (uint32_t)div64_32((uint64_t)khz << CYC_SHIFT, 1000000);
-    wr(REG_LVT_TIMER, LAPIC_TIMER_VECTOR);          /* one-shot */
+    s_timer_lvt = LAPIC_TIMER_VECTOR;               /* one-shot */
+    wr(REG_LVT_TIMER, s_timer_lvt);
     max_ns = div64_32(0xFFFFFFFFull << CYC_SHIFT, s_cyc_mult);
     return finish("lapic", arm_oneshot, max_ns > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)max_ns);
 }

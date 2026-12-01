@@ -77,6 +77,10 @@ irq%1:
 %endrep
 IRQ 16                          ; local APIC timer (vector 0x30)
 IRQ 31                          ; local APIC spurious interrupt (vector 0x3F)
+IRQ 208                         ; IPIs: reschedule (0xF0), TLB shootdown (0xF1), stop (0xF2), call (0xF3)
+IRQ 209
+IRQ 210
+IRQ 211
 
 isr_common:
     cld
@@ -174,8 +178,8 @@ section .rodata
 global isr_stub_table
 isr_stub_table:
 %assign v 0
-%rep 64
-    %if v >= 48 && v != 48 && v != 63
+%rep 256
+    %if v >= 48 && v != 48 && v != 63 && (v < 240 || v > 243)
         dq 0
     %elif v < 32
         dq isr %+ v

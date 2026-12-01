@@ -24,6 +24,15 @@ uint32_t lapic_id(void);
 void lapic_ap_init(void);
 
 /** INIT, SIPI, SIPI to the CPU with this APIC id; it starts at physical vector << 12. */
+/** Acknowledges the interrupt being served. */
+void lapic_eoi(void);
+
+/** Sends a fixed IPI with this vector to the CPU with the given APIC id. */
+void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
+
+/** Turns the local APIC timer of this CPU on in the mode the boot CPU chose (the clock event device is shared). */
+void lapic_timer_local_init(void);
+
 void lapic_start_ap(uint32_t apic_id, uint8_t vector);
 
 #endif

@@ -119,8 +119,9 @@ pte_t *paging_pte(void *pd, uintptr_t vaddr, bool create);
  *  The window is never freed. The mapping keeps phys' offset within its page. */
 volatile void *ioremap(uint64_t phys, size_t size);
 
-static inline void paging_invalidate_page(void *vaddr) { asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory"); }
-void paging_flush_tlb(void);                /* reload CR3 */
+/** Drops the TLB entry for one page on every CPU that runs the kernel (a shootdown IPI and wait when there is more than one). */
+void paging_invalidate_page(void *vaddr);
+void paging_flush_tlb(void);                /* reload CR3 on every CPU */
 
 #include <kernel/memory/paging_early.h>
 #include <kernel/memory/paging_process.h>

@@ -18,6 +18,7 @@
 #include <kernel/drivers/storage/block_device.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/cpu/ipi.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #endif
@@ -33,8 +34,8 @@
 static struct idt_entry idt_entries[IDT_ENTRIES] __attribute__((aligned(16)));
 static interrupt_handler_info_t interrupt_c_handlers[IDT_ENTRIES];
 
-// Entry points for vectors 0..63 (0 = none), from isr_stubs.asm.
-#define STUB_VECTORS 64
+// Entry points for the vectors 0..255 (0 = none), from isr_stubs.asm.
+#define STUB_VECTORS 256
 static uint32_t irq_counts[STUB_VECTORS];
 extern void (*const isr_stub_table[STUB_VECTORS])(void);
 
@@ -153,10 +154,18 @@ uint32_t irq_count(unsigned vector) {
 void isr_common_handler(isr_frame_t *frame) {
     interrupt_handler_info_t *entry = &interrupt_c_handlers[frame->int_no];
     bool took = false;                  /* entered from user mode or from idle's hlt: this handler owns the big kernel lock */
+    bool ipi = frame->int_no >= IPI_VECTOR_FIRST && frame->int_no <= IPI_VECTOR_LAST;
 
+    if (ipi) {                          /* inter-processor interrupts never take the big kernel lock: its holder may be waiting for them */
+        irq_counts[frame->int_no]++;
+        ipi_dispatch(frame->int_no);
+        if (!(frame->cs & 3) || !g_need_reschedule) return;     /* from user mode with a reschedule pending: go on, with the lock */
+    }
     if (!bkl_held()) { bkl_lock(); took = true; }       /* interrupts are off in every gate */
-    irq_counts[frame->int_no]++;
-    if (entry->handler) {
+    if (!ipi) irq_counts[frame->int_no]++;
+    if (ipi) {
+        /* served above: only the reschedule is left */
+    } else if (entry->handler) {
         bool hw = frame->int_no >= IRQ0_VECTOR;     // exceptions (a page fault reading a file) run in task context and may sleep
 
         if (hw) lockdep_irq_enter();

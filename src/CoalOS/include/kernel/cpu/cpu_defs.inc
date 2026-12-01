@@ -28,6 +28,7 @@ FRAME_SIZE  equ 176
 PC_KERNEL_RSP equ 8
 PC_USER_RSP   equ 16
 PC_BKL_HELD   equ 36
+PC_NEED_RESCHED equ 37
 
 ; Drops the big kernel lock if this CPU holds it (IRQs off, no C call: registers stay). held == 2 means a ticket was taken.
 extern g_bkl_serving

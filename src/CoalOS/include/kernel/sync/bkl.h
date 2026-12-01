@@ -23,6 +23,10 @@ void bkl_lock(void);
 /** Drops it (IRQs off, held). */
 void bkl_unlock(void);
 
+/** The boot CPU, which holds the lock, switches it to ticket mode and publishes the CPU count (call with interrupts off, before the
+ *  other CPUs are told to go). */
+void bkl_go_smp(uint32_t ncpus);
+
 /** Marks the boot CPU as the owner from the first instruction of the kernel. */
 void bkl_init_boot(void);
 

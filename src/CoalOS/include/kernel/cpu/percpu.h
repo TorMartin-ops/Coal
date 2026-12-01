@@ -13,6 +13,7 @@
 #include <kernel/cpu/tss.h>
 
 struct tcb;
+struct pcb;
 
 #define IST_STACK_SIZE 4096
 #define MAX_CPUS 16
@@ -24,6 +25,9 @@ struct percpu {
     struct tcb *current;            /* the task on this CPU */
     uint32_t id;
     uint8_t bkl_held;               /* 0, 1: this CPU holds the big kernel lock (no ticket taken: one CPU), 2: with a ticket (see bkl.h) */
+    volatile uint8_t need_resched;  /* a better task is runnable here: polled on the way back to user mode (syscall.asm) */
+    struct pcb *fpu_owner;          /* the process whose FPU state is in this CPU's registers (fpu.c) */
+    uint64_t armed_ns;              /* when this CPU's clock event device fires next, 0: not armed (timer.c) */
     volatile uint32_t online;       /* the CPU has finished ap_main (set by the CPU itself) */
     uint32_t apic_id;
     uint64_t user_fs, user_gs;      /* the user FS base and GS base the CPU holds (GS: in KERNEL_GS_BASE) */
@@ -32,7 +36,7 @@ struct percpu {
     uint8_t ist_stacks[3][IST_STACK_SIZE] __attribute__((aligned(16)));
 };
 
-_Static_assert(offsetof(struct percpu, bkl_held) == 36, "update PC_BKL_HELD in cpu_defs.inc");
+_Static_assert(offsetof(struct percpu, bkl_held) == 36 && offsetof(struct percpu, need_resched) == 37, "update PC_BKL_HELD, PC_NEED_RESCHED in cpu_defs.inc");
 _Static_assert(offsetof(struct percpu, kernel_rsp) == 8 && offsetof(struct percpu, user_rsp) == 16 &&
                offsetof(struct percpu, current) == 24, "update PC_* in cpu_defs.inc and cpu_current()");
 

@@ -10,6 +10,7 @@
 #include <kernel/drivers/timer/timer.h>
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/lapic.h>
+#include <kernel/cpu/percpu.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/lib/div64.h>
 #include <kernel/process/scheduler.h>
@@ -30,7 +31,7 @@ static uint32_t next_event;             /* nothing needs attention before this w
 static uint32_t next_due;               /* no timer expires before this wheel time; the interrupt is set for it */
 
 static const struct clockevent *dev;
-static uint64_t armed_ns;               /* absolute time the one-shot is armed for, 0: not armed */
+#define armed_ns (this_cpu()->armed_ns)         /* per CPU: each CPU has its own one-shot LAPIC timer */
 
 /* ---- wheel --------------------------------------------------------------------------- */
 

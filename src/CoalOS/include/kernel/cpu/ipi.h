@@ -1,0 +1,37 @@
+/**
+ * @file ipi.h
+ * @brief Inter-processor interrupts: reschedule, TLB shootdown, stop. Handlers never take the big kernel lock.
+ */
+#ifndef KERNEL_CPU_IPI_H
+#define KERNEL_CPU_IPI_H
+
+#include <kernel/core/types.h>
+
+#define IPI_VECTOR_FIRST  0xF0
+#define IPI_RESCHED       0xF0      /* sets need_resched on the target */
+#define IPI_TLB           0xF1      /* flush request, see tlb_flush_remote() */
+#define IPI_STOP          0xF2      /* halt this CPU for good */
+#define IPI_VECTOR_LAST   0xF3
+
+/** CPUs that take IPIs (bit per CPU index). The boot CPU is always in it. */
+extern volatile uint32_t g_ipi_mask;
+
+/** Handles an IPI vector on this CPU (lock-free) and acknowledges it. */
+void ipi_dispatch(uint32_t vector);
+
+/** Runs pending TLB flush requests for this CPU; called from spin loops that wait for the big kernel lock with interrupts off. */
+void ipi_poll(void);
+
+/** Wakes the CPU `cpu` (reschedule IPI). */
+void ipi_resched(uint32_t cpu);
+
+/** Stops every other CPU (panic). */
+void ipi_stop_others(void);
+
+/**
+ * Flushes a page (`all` false) or the whole TLB on every other CPU and waits until they have done it. The caller holds the big
+ * kernel lock and has flushed its own TLB. One request at a time (the lock serialises them). No-op on one CPU.
+ */
+void tlb_flush_remote(uintptr_t vaddr, bool all);
+
+#endif
