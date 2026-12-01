@@ -25,23 +25,26 @@ static int g_threads;
 static volatile int g_bad;
 #define BAD(c) do { if (!(c)) __atomic_fetch_add(&g_bad, 1, __ATOMIC_RELAXED); } while (0)
 
-/* mmap, touch, mprotect, munmap, remap at the same address: another CPU running a thread of this process must never see the old page. */
+/* Replace, touch and re-protect the pages of a private region with MAP_FIXED (the new pages must read as zero, whatever any CPU still
+ * has in its TLB for the old ones). The region is reserved first: another thread's mmap must not be handed the hole meanwhile. */
 static void *map_worker(void *arg) {
     long id = (long)arg;
+    uint8_t *p = mmap(0, 8 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
+    BAD(p != MAP_FAILED);
+    if (p == MAP_FAILED) return 0;
     for (int i = 0; i < ROUNDS; i++) {
-        uint8_t *p = mmap(0, 8 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint8_t *q = mmap(p, 8 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 
-        BAD(p != MAP_FAILED);
-        if (p == MAP_FAILED) continue;
-        for (int k = 0; k < 8; k++) p[k * 4096] = (uint8_t)(id + i + k);
-        mprotect(p, 4 * 4096, PROT_READ);
-        for (int k = 0; k < 8; k++) BAD(p[k * 4096] == (uint8_t)(id + i + k));
-        munmap(p, 8 * 4096);
-        uint8_t *q = mmap(p, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);   /* same address, fresh zero page */
-        BAD(q == p && q[0] == 0);
-        munmap(q, 4096);
+        BAD(q == p);
+        for (int k = 0; k < 8; k++) BAD(q[k * 4096] == 0 && q[k * 4096 + 4095] == 0);
+        for (int k = 0; k < 8; k++) q[k * 4096] = (uint8_t)(id + i + k);
+        mprotect(q, 4 * 4096, PROT_READ);
+        for (int k = 0; k < 8; k++) BAD(q[k * 4096] == (uint8_t)(id + i + k));
+        mprotect(q, 4 * 4096, PROT_READ | PROT_WRITE);
+        mprotect(q, 8 * 4096, PROT_NONE);
     }
+    munmap(p, 8 * 4096);
     return 0;
 }
 
