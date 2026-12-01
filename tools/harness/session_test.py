@@ -65,9 +65,10 @@ def main():
         check("the failing step is a result, with its exit code and stderr", got[4]["exit_code"] != 0 and "about to fail" in got[4]["stderr"],
               str(got[4]))
         check("the clock step returned the guest's uptime", got[1]["stdout"].split()[0].replace(".", "").isdigit(), got[1]["stdout"])
-        w = s.write_file("/tmp/up.txt", b"uploaded line\n" * 600)         # more than one chunk
+        data = b"uploaded line\n" * (3 * s.client.hello.get("fs_chunk", 4096) // 14)     # about four chunks (base64 grows by a third)
+        w = s.write_file("/tmp/up.txt", data)
         r = s.run("wc -c /tmp/up.txt")
-        check("an uploaded file is in the guest (hash-audited upload)", w["bytes"] == 8400 and r["stdout"].split()[0] == "8400", r["stdout"])
+        check("an uploaded file is in the guest (hash-audited upload)", w["bytes"] == len(data) and r["stdout"].split()[0] == str(len(data)), r["stdout"])
         if a.jobs:
             j1 = s.spawn("echo background; exit 7")
             s.wait_job(j1["job_id"])
