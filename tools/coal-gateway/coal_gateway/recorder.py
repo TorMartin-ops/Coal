@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from .errors import ToolError
@@ -422,7 +423,19 @@ class Session:
         return {"step": n["i"], "job_id": r["job_id"]}
 
     def signal(self, job_id, sig=15):
+        """Signals a job's group and returns once its job.exit event has arrived. (A request sent into the moment the job
+        ends has been seen to stall a recorded link, so the next step starts after the exit. Open: see docs/agent-vm/replay.md.)"""
+        exited = threading.Event()
+
+        def on_event(msg):
+            if msg.get("event") == "job.exit" and msg.get("job_id") == job_id:
+                exited.set()
+
+        self.client.add_listener(on_event)
         self.client.request("job.signal", job_id=job_id, sig=sig)
+        if not exited.wait(30):
+            raise ToolError("job %d did not end after the signal" % job_id)
+        time.sleep(0.3)
         n = self._step("job.signal", "signal %d to job %d" % (sig, job_id),
                        [{"kind": "job.signal", "job": str(job_id), "sig": str(sig)}, {"kind": "job.signal.done", "ok": "1"}],
                        job_id=job_id, sig=sig)
