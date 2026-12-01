@@ -372,15 +372,24 @@ class Session:
 
     def _quit(self, wait_s=60):
         """Asks QEMU to quit and waits for it to finish. The rr log is written by the quitting process; killing it before it has
-        finished leaves the log cut short (a replay then stops with "Missing character write event")."""
-        try:
-            Qmp(os.path.join(self.dir, "qmp.sock")).cmd("quit")
-        except Exception:                                    # noqa: BLE001 - QEMU closes the socket as it quits
-            pass
+        finished leaves the log cut short (a replay then stops with "Missing character write event"). Returns a note for the
+        manifest when something went wrong."""
+        note = ""
+        for attempt in range(5):
+            try:
+                Qmp(os.path.join(self.dir, "qmp.sock"), timeout=10.0).cmd("quit")
+                note = ""
+                break
+            except Exception as e:                           # noqa: BLE001 - QEMU closes the socket as it quits
+                note = "quit attempt %d: %s" % (attempt + 1, e)
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(1)
         try:
             self.proc.wait(timeout=wait_s)
         except subprocess.TimeoutExpired:
-            pass
+            note += "; QEMU still running %d s after quit" % wait_s
+        return note
 
     def _abort(self):
         if self.client:
@@ -475,9 +484,11 @@ class Session:
         if self.proc is None:
             raise ToolError("the session is not started")
         time.sleep(0.5)
-        self._quit()
+        note = self._quit()
         self._abort()
         self.proc = None
+        if note:
+            self.manifest["quit_note"] = note
         m = self.manifest
         con = os.path.join(self.dir, "console.log")
         with open(con, "rb") as f:
