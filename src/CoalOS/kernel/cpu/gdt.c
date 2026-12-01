@@ -33,6 +33,7 @@ void gdt_init(struct percpu *cpu) {
     cpu->gdt[4] = SEG_USER_DATA;
     cpu->gdt[5] = SEG_USER_CODE64;
     set_tss_descriptor(&cpu->gdt[6], &cpu->tss);
+    cpu->gdt[8] = 0x0000F20000000000ull | cpu->id;      /* GDT_CPU_SELECTOR: the limit is the CPU number, user mode reads it with LSL (getcpu) */
 
     memset(&cpu->tss, 0, sizeof(cpu->tss));
     cpu->tss.iomap_base = sizeof(cpu->tss);             /* no I/O bitmap */

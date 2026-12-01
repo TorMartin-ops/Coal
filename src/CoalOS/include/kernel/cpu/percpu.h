@@ -31,7 +31,7 @@ struct percpu {
     volatile uint32_t online;       /* the CPU has finished ap_main (set by the CPU itself) */
     uint32_t apic_id;
     uint64_t user_fs, user_gs;      /* the user FS base and GS base the CPU holds (GS: in KERNEL_GS_BASE) */
-    uint64_t gdt[8];
+    uint64_t gdt[9];
     struct tss tss;
     uint8_t ist_stacks[3][IST_STACK_SIZE] __attribute__((aligned(16)));
 };

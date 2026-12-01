@@ -42,7 +42,7 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
     # Guest time follows executed instructions (idle time still follows the host, which the agent connection needs): with the
     # host's wall clock a busy machine stalls the vCPU and the tests that time sleeps and CPU limits (kernel_test) fail
     # without any fault in the kernel.
-    icount = [] if os.environ.get("COAL_SUITE_WALL_CLOCK") else ["-accel", "tcg,thread=single", "-icount", "shift=6,sleep=on"]
+    icount = [] if os.environ.get("COAL_SUITE_WALL_CLOCK") or os.environ.get("COAL_SMP") else ["-accel", "tcg,thread=single", "-icount", "shift=6,sleep=on"]
     g = Guest(build_dir, cmdline=cmdline, memory_mb=memory_mb, disk=disk, extra_args=icount)
     res = {"build": build_dir, "cmdline": cmdline, "tests": [], "kernel_reports": [], "passed": False}
     try:

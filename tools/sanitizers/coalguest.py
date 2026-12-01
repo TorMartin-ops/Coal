@@ -54,6 +54,14 @@ class Guest:
         self.com2 = os.path.join(self.workdir, "com2.sock")
         self.monitor_path = os.path.join(self.workdir, "monitor.sock")
         self.boot_seconds = None
+        self.smp = int(os.environ.get("COAL_SMP") or 1)
+
+    def check_cpus(self):
+        """A guest asked to have N CPUs must say it has them: a green run on one CPU would test nothing."""
+        with open(self.log_path, errors="replace") as f:
+            m = re.search(r"smp: (\d+) of (\d+) CPUs up", f.read())
+        if not m or int(m.group(1)) != self.smp or int(m.group(2)) != self.smp:
+            raise GuestDied("asked for %d CPUs, the guest reports %s" % (self.smp, m.group(0) if m else "no smp line"))
 
     # -- life cycle -----------------------------------------------------------------------------
     def command(self):
@@ -68,6 +76,9 @@ class Guest:
                "-nic", "user,model=e1000", "-no-reboot"]
         if self.snapshot and not self.qcow:
             cmd.append("-snapshot")
+        if self.smp > 1:                                            # multi-threaded TCG: no icount
+            cmd += ["-smp", str(self.smp), "-accel", "tcg,thread=multi"]
+            cmd[cmd.index("-append") + 1] += " coal.smp=%d" % self.smp
         return cmd + self.extra_args
 
     def start(self):
@@ -86,6 +97,8 @@ class Guest:
         if not self.agent.wait_ready(max(1.0, end - time.monotonic()), self.alive):
             raise GuestDied("agentd did not answer: " + self.tail(25))
         self.boot_seconds = time.monotonic() - self.t0
+        if self.smp > 1:
+            self.check_cpus()
 
     def boot(self, timeout=120):
         self.start()

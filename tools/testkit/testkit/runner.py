@@ -132,6 +132,10 @@ def execute_guest(test, ctx, seed):
     res = qemu.run_guest(spec, ctx.build.kernel, ctx.build.disk_for(spec.fs), seed, shift=ctx.shift, slot=lease.get())
     lease.tick()
     verdict, detail = res.verdict, res.detail
+    if verdict == PASS and qemu.SMP > 1:             # a run that asked for N CPUs and booted fewer proved nothing
+        m = re.search(r"smp: (\d+) of (\d+) CPUs up", res.serial)
+        if not m or int(m.group(1)) != qemu.SMP or int(m.group(2)) != qemu.SMP:
+            verdict, detail = FAIL, "asked for %d CPUs, the guest reports %s" % (qemu.SMP, m.group(0) if m else "no smp line")
     if verdict == PASS:
         verdict, detail = _judge(test, True, res.serial)
         failed = re.findall(r"(\d+) checks, (\d+) failed", res.serial)
@@ -149,6 +153,8 @@ def _kill_group(proc):
 def execute_host(test, ctx, seed):
     cmd = [_format(a, ctx) for a in test.cmd]
     env = dict(os.environ, **test.env)
+    if qemu.SMP > 1:
+        env["COAL_SMP"] = str(qemu.SMP)          # sanitizers/coalguest.py starts its guests with that many CPUs, and checks it
     env.update(COAL_TEST_BUILD=ctx.build.dir, COAL_TESTKIT_SEED=str(seed), PYTHONHASHSEED=str(seed),
                PYTHONDONTWRITEBYTECODE="1", COAL_TIMEOUT_SCALE="%.1f" % max(2.0, 2 * load.scale()))
     slot = None

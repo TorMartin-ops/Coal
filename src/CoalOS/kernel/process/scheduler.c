@@ -393,6 +393,8 @@ void yield(void) {
     schedule();
 }
 
+static bool steal_task(void);
+
 static void idle_loop(void) {
     for (;;) {
         process_reap_orphans();
@@ -401,6 +403,7 @@ static void idle_loop(void) {
             continue;
         }
         asm volatile("cli");
+        if (!g_need_reschedule && g_ncpus > 1 && steal_task()) g_need_reschedule = true;
         if (g_need_reschedule) {
             asm volatile("sti");
             schedule();
@@ -507,8 +510,44 @@ static void enqueue_task(tcb_t *t, bool is_new) {
     t->state = TASK_READY;
     queue_add(q, t);
     rq_unlock_irqrestore(q, flags);
-    if (t->cpu == this_cpu()->id) check_preempt();
+    if (t->cpu == this_cpu()->id) {
+        check_preempt();
+        if (g_started && g_ncpus > 1 && q->nr && !IS_IDLE(g_current))            /* work is waiting here: wake an idle CPU to take it */
+            for (unsigned i = 0; i < MAX_CPUS; i++)
+                if (i != t->cpu && (g_sched_mask & (1u << i)) && IS_IDLE(g_cpus[i].current)) { ipi_resched(i); break; }
+    }
     else if (g_started) ipi_resched(t->cpu);        /* it re-examines its queue (and arms its slice timer) on the way out */
+}
+
+/* Idle balancing: a CPU with nothing to run takes a waiting task from a CPU that is busy with another. The big kernel lock keeps
+ * every other CPU out of the scheduler meanwhile, and a task in a tree is not on any CPU. */
+static bool steal_task(void) {
+    unsigned me = this_cpu()->id;
+
+    for (unsigned i = 0; i < MAX_CPUS; i++) {
+        struct runq *v = &g_rq[i];
+        tcb_t *t;
+        uintptr_t flags;
+
+        if (i == me || !(g_sched_mask & (1u << i)) || !v->nr || IS_IDLE(g_cpus[i].current)) continue;
+        flags = rq_lock_irqsave(v);
+        t = first(&v->ready);
+        if (!t) t = first(&v->pending);
+        if (t && !t->on_cpu) {
+            queue_del(v, t);
+            unplace(v, t);
+        } else {
+            t = NULL;
+        }
+        rq_unlock_irqrestore(v, flags);
+        if (t) {
+            t->cpu = (uint8_t)me;
+            t->state = TASK_BLOCKED;                 /* in transit: enqueue_task makes it ready again */
+            enqueue_task(t, false);
+            return true;
+        }
+    }
+    return false;
 }
 
 static void make_runnable(tcb_t *t) {

@@ -12,6 +12,7 @@ struct percpu;
 #define GDT_USER_DATA_SELECTOR (0x20 | 3)   /* RPL 3 */
 #define GDT_USER_CODE_SELECTOR (0x28 | 3)
 #define GDT_TSS_SELECTOR       0x30
+#define GDT_CPU_SELECTOR       (0x40 | 3)   /* limit = CPU index; LSL gives it to the vDSO getcpu */
 
 /** Builds and loads this CPU's GDT and TSS. Needs the per-CPU data (percpu_init()). */
 void gdt_init(struct percpu *cpu);

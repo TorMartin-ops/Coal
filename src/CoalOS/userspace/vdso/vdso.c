@@ -81,10 +81,13 @@ long __vdso_time(long *t) {
     return sec;
 }
 
-/* One CPU: there is nothing to look up. */
+/* The CPU number is the limit of a per-CPU GDT descriptor (as in Linux): LSL reads it without a system call. */
 long __vdso_getcpu(unsigned *cpu, unsigned *node, void *cache) {
+    unsigned id;
+
     (void)cache;
-    if (cpu) *cpu = 0;
+    asm volatile("lsl %1, %0" : "=r"(id) : "r"(0x43u));
+    if (cpu) *cpu = id;
     if (node) *node = 0;
     return 0;
 }

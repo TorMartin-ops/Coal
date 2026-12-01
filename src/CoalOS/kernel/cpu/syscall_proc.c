@@ -3,6 +3,7 @@
  * @brief Process system calls: exit, fork, execve, wait, kill, ids, sessions.
  */
 
+#include <kernel/sync/bkl.h>
 #include "syscall_internal.h"
 #include <kernel/sync/spinlock.h>
 #include <kernel/process/scheduler.h>
@@ -346,7 +347,7 @@ static long check_tid(int32_t pid) {
 
 long sc_sched_getaffinity(int32_t pid, size_t len, uintptr_t umask) {
     long rc = check_tid(pid);
-    uint64_t mask = 1;
+    uint64_t mask = g_ncpus >= 64 ? ~0ull : (1ull << g_ncpus) - 1;     /* every CPU that runs tasks */
 
     if (rc) return rc;
     if (len < sizeof(mask) || (len & 7)) return -EINVAL;
