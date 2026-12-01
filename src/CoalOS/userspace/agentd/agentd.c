@@ -135,6 +135,37 @@ static void fmt_u(char *buf, unsigned long v) {
     buf[k] = 0;
 }
 
+/* --- Audit lines (record/replay) ---------------------------------------------------
+ * With "agentd.credit=1" (a recorded session) every request and every finished exec leaves a line on the console, with the
+ * guest's nanosecond clock. A replay has no host to talk to, so these lines are what it is compared by: equal lines mean the
+ * agent saw the same thing at the same instruction. */
+static int audit_on;
+
+static void fmt_u64(char *buf, unsigned long long v) {
+    char t[24]; int i = 0, k = 0;
+    do { t[i++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (i) buf[k++] = t[--i];
+    buf[k] = 0;
+}
+
+static void audit(const char *kind, const char *id, const char *a_name, unsigned long long a,
+                  const char *b_name, unsigned long long b) {
+    static long fd = -2;
+    char line[200] = "@@AGENTD ", num[24];
+    struct timespec ts;
+
+    if (!audit_on) return;
+    if (fd == -2) fd = SYS2(SYS_OPEN, "/dev/console", O_WRONLY | O_NOCTTY);
+    if (fd < 0) return;
+    cat(line, sizeof line, kind); cat(line, sizeof line, " id="); cat(line, sizeof line, id);
+    if (a_name) { cat(line, sizeof line, " "); cat(line, sizeof line, a_name); cat(line, sizeof line, "="); fmt_u64(num, a); cat(line, sizeof line, num); }
+    if (b_name) { cat(line, sizeof line, " "); cat(line, sizeof line, b_name); cat(line, sizeof line, "="); fmt_u64(num, b); cat(line, sizeof line, num); }
+    SYS2(SYS_CLOCK_GETTIME, 1, &ts);
+    cat(line, sizeof line, " ns="); fmt_u64(num, (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec);
+    cat(line, sizeof line, num); cat(line, sizeof line, "\n");
+    SYS3(SYS_WRITE, fd, line, slen(line));
+}
+
 /* --- Transport -------------------------------------------------------------
  * The link is one bidirectional byte stream, read on fd 0 and written on fd 1.
  * link_open() is the only place that knows what carries it: here a serial port in
@@ -214,8 +245,33 @@ static const char *cmdline_link(char *buf, size_t cap) {
     return NULL;
 }
 
+/* Under QEMU record/replay the serial port is fed without regard to its 16-byte FIFO, so the host must not send more than
+ * the guest has taken. "agentd.credit=1" makes agentd say how many bytes each read of the link took (an "rx" event), which
+ * the host counts before it sends the next piece: flow control that does not depend on timing. */
+static int rx_credit;
+
+static int cmdline_has(const char *word) {
+    char buf[512];
+    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY);
+    if (fd < 0) return 0;
+    long n = SYS3(SYS_READ, fd, buf, sizeof buf - 1);
+    SYS1(SYS_CLOSE, fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    size_t wl = slen(word);
+    for (long i = 0; i + (long)wl <= n; i++) {
+        if (i && buf[i - 1] != ' ') continue;
+        size_t k = 0;
+        while (k < wl && buf[i + (long)k] == word[k]) k++;
+        if (k == wl && (!buf[i + (long)wl] || buf[i + (long)wl] == ' ' || buf[i + (long)wl] == '\n')) return 1;
+    }
+    return 0;
+}
+
 static int link_open(const char *dev) {
     char cl[512];
+    rx_credit = cmdline_has("agentd.credit=1");
+    audit_on = rx_credit;
     if (!dev) dev = cmdline_link(cl, sizeof cl);
     if (dev && dev[0] == 'v' && dev[1] == 's' && dev[2] == 'o' && dev[3] == 'c' && dev[4] == 'k' && (!dev[5] || dev[5] == ':')) {
         if (vsock_listen(dev + 5) == 0) return 0;
@@ -1214,6 +1270,7 @@ static void finish_exec(struct job *j) {
         if (j->s[i].spill >= 0) SYS1(SYS_CLOSE, j->s[i].spill);
     }
     emit_hit_events(j);
+    audit("exec.done", r.id, "exit", (unsigned long long)exit_code(j), "out", (unsigned long long)(j->s[0].total + j->s[1].total));
     ok_begin(&r);
     put_job_state(j);
     put_stream("stdout", &j->s[0]);
@@ -1840,6 +1897,7 @@ static void dispatch(char *payload) {
     struct req r;
     if (parse_req(payload, &r) < 0) { fail(&r, "bad_request", parse_err, 0); return; }
     if (!r.op) { bad(&r, "missing op"); return; }
+    if (audit_on && !seq(r.op, "ping")) audit(r.op, r.id, NULL, 0, NULL, 0);
     if (seq(r.op, "ping")) { ok_begin(&r); puts_(",\"pong\":true}"); send_out(); return; }
     if (seq(r.op, "hello")) { ok_begin(&r); put_hello(); put('}'); send_out(); return; }
     for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
@@ -1894,6 +1952,7 @@ static void link_input(void) {
         return;
     }
     if (n <= 0) { msleep(10); return; }        /* nothing there, or no carrier yet */
+    if (rx_credit) { event_begin("rx"); put_kv_num("n", n); put('}'); send_out(); }
     if (resync) { rx_deadline = now_ms() + RESYNC_QUIET_MS; return; }
     rx_len += (size_t)n;
     while (rx_len >= 4) {

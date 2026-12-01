@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -195,5 +196,160 @@ def replay(build_dir, d):
             diffs.insert(0, "the replay did not finish: %s %s" % (r.verdict, r.detail))
         return {"identical": not diffs, "differences": diffs, "output": _output(r.serial), "guest_ns": r.guest_ns,
                 "guest_insn": r.guest_insn, "icount": r.icount, "dir": d}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# --- sessions: several steps over the agent link, in one recording --------------------------------------------------
+
+SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
+
+
+def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift):
+    mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
+    return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
+            "-kernel", kernel, "-append", "%s coal.seed=%d" % (SESSION_ARGS, seed), "-initrd", disk, "-rtc", qemu.RTC,
+            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=off" % os.path.join(d, "link.sock"),
+            "-nic", "none", "-accel", "tcg,thread=single",
+            "-icount", "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
+            "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")]
+
+
+class Session:
+    """One guest recorded while an agent talks to it: every step goes over the real agent link (serial COM2, flow-controlled
+    by agentd's credit events), the QEMU log holds the link input, and agentd's audit lines on the console make the steps
+    visible to a replay, which has no host to talk to."""
+
+    def __init__(self, build_dir, dest=None, memory_mb=256, seed=1):
+        self.qemu = _qemu()
+        self.kernel, self.disk = _images(build_dir)
+        root = dest or bundle_root()
+        os.makedirs(root, exist_ok=True)
+        self.dir = os.path.join(root, "session-" + time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6])
+        os.makedirs(self.dir)
+        self.manifest = {"format": FORMAT, "kind": "session", "seed": seed, "memory_mb": memory_mb,
+                         "kernel_sha256": sha256_file(self.kernel), "disk_sha256": sha256_file(self.disk),
+                         "shift": self.qemu.DEFAULT_SHIFT, "steps": [], "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        self.proc = self.slot = self.client = None
+        self.root = root
+
+    def start(self, timeout=120):
+        from .agent import AgentClient
+        from .transport import parse_address
+        try:
+            from testkit import slots
+            self.slot = slots.acquire("recorded session")
+        except ImportError:
+            self.slot = None
+        m = self.manifest
+        args = _session_qemu_args(self.qemu, self.dir, "record", self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"])
+        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        sock = os.path.join(self.dir, "link.sock")
+        end = time.monotonic() + 30
+        while not os.path.exists(sock) and time.monotonic() < end:
+            if self.proc.poll() is not None:
+                self._abort()
+                raise ToolError("QEMU exited at start; see %s/qemu.out" % self.dir)
+            time.sleep(0.05)
+        time.sleep(1.0)                                       # the socket exists before QEMU accepts on it
+        self.client = AgentClient(parse_address("unix:" + sock))
+        self.client.transport.credit = 12
+        self.client.connect()
+        try:
+            self.client.request("ping", timeout=timeout)
+        except ToolError:
+            self._abort()
+            raise ToolError("agentd did not answer on the recorded link")
+
+    def _abort(self):
+        if self.client:
+            self.client.close()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        if self.slot:
+            self.slot.release()
+            self.slot = None
+
+    def run(self, command, timeout_s=60):
+        """One exec step. Returns the agent's answer (exit_code, stdout, stderr)."""
+        if self.client is None:
+            raise ToolError("the session is not started")
+        r = self.client.request("exec", timeout=timeout_s + 30, cmd=command, timeout_ms=timeout_s * 1000)
+        out, err = r["stdout"]["text"], r["stderr"]["text"]
+        self.manifest["steps"].append({"i": len(self.manifest["steps"]) + 1, "op": "exec", "command": command,
+                                       "exit_code": r["exit_code"], "stdout": out, "stderr": err})
+        return {"exit_code": r["exit_code"], "stdout": out, "stderr": err}
+
+    def end(self):
+        """Closes the recording, then replays it once to prove it replays. Returns the manifest."""
+        from .vmfork import Qmp
+        if self.proc is None:
+            raise ToolError("the session is not started")
+        time.sleep(0.5)
+        try:
+            Qmp(os.path.join(self.dir, "qmp.sock")).cmd("quit")
+            self.proc.wait(timeout=60)
+        except Exception:                                    # noqa: BLE001 - the recording is still usable if QEMU went away
+            pass
+        self._abort()
+        self.proc = None
+        con = os.path.join(self.dir, "console.log")
+        with open(con, "rb") as f:
+            self.manifest["console_sha256"] = hashlib.sha256(f.read()).hexdigest()
+        audit = _audit_lines(con)
+        self.manifest["audit_lines"] = len(audit)
+        _write(self.dir, self.manifest)
+        v = replay_session(self.dir, self.kernel, self.disk)
+        if not v["identical"]:
+            self.manifest["error"] = "the recording does not replay: " + "; ".join(v["differences"])
+            _write(self.dir, self.manifest)
+            raise ToolError("%s; bundle kept in %s" % (self.manifest["error"], self.dir))
+        self.manifest["dir"] = self.dir
+        _prune(self.root)
+        return self.manifest
+
+
+def _audit_lines(console_log):
+    with open(console_log, errors="replace") as f:
+        return [l.rstrip("\r\n") for l in f if "@@AGENTD" in l]
+
+
+def replay_session(d, kernel, disk):
+    """Replays a session bundle with no host at all and compares the console (kernel log, step audit lines) byte for byte."""
+    qemu = _qemu()
+    m = load(d)
+    work = tempfile.mkdtemp(prefix="coal-replay-")
+    try:
+        rep = os.path.join(work, "r")
+        os.makedirs(rep)
+        shutil.copy(os.path.join(d, "rr.bin"), os.path.join(rep, "rr.bin"))
+        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"])
+        slot = None
+        try:
+            from testkit import slots
+            slot = slots.acquire("session replay")
+        except ImportError:
+            pass
+        try:
+            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(rep, "qemu.out"), "w"),
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                p.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                return {"identical": False, "differences": ["the replay did not finish in 900 s"], "audit": []}
+        finally:
+            if slot:
+                slot.release()
+        con = os.path.join(rep, "console.log")
+        with open(con, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        diffs = []
+        if sha != m["console_sha256"]:
+            diffs.append("console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
+        return {"identical": not diffs, "differences": diffs, "audit": _audit_lines(con)}
     finally:
         shutil.rmtree(work, ignore_errors=True)

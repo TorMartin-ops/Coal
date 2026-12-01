@@ -5,6 +5,7 @@ QEMU's COM2 chardev arrives as a unix or tcp socket; virtio-vsock is a socket of
 framing, request ids and everything above are the same for all of them.
 """
 import socket
+import threading
 import time
 
 
@@ -28,9 +29,12 @@ class SocketTransport(Transport):
     def __init__(self, family, address):
         self.family, self.address = family, address
         self.sock = None
-        self.pace = None            # (bytes, seconds): send in small pieces; see send()
+        self.credit = 0             # >0: flow-controlled sends of at most this many bytes; see send()
+        self._cc = threading.Condition()
+        self._sent = self._got = 0
 
     def connect(self, timeout=5.0):
+        self._sent = self._got = 0
         s = socket.socket(self.family, socket.SOCK_STREAM)
         s.settimeout(timeout)
         try:
@@ -42,15 +46,26 @@ class SocketTransport(Transport):
         self.sock = s
 
     def send(self, data):
-        if not self.pace:
+        if not self.credit:
             self.sock.sendall(data)
             return
         # QEMU's record/replay queues chardev input without asking the serial port whether it has room, so more than the
-        # 16-byte FIFO arriving before the guest runs is lost. Pieces of a few bytes with a pause let the guest drain.
-        size, pause = self.pace
-        for i in range(0, len(data), size):
-            self.sock.sendall(data[i:i + size])
-            time.sleep(pause)
+        # 16-byte FIFO arriving before the guest runs is lost. With agentd.credit=1 the guest reports every read of the
+        # link ("rx" events, see credited()); a piece is sent only when everything before it has been taken. Correct by
+        # construction, whatever the timing of host and guest.
+        for i in range(0, len(data), self.credit):
+            piece = data[i:i + self.credit]
+            with self._cc:
+                self._sent += len(piece)
+                self.sock.sendall(piece)
+                if not self._cc.wait_for(lambda: self._got >= self._sent, timeout=120.0):
+                    raise OSError("the guest did not take %d bytes of the link input within 120 s (sent %d, credited %d)" % (len(piece), self._sent, self._got))
+
+    def credited(self, n):
+        """agentd read n bytes of the link."""
+        with self._cc:
+            self._got += n
+            self._cc.notify_all()
 
     def recv(self):
         return self.sock.recv(65536)

@@ -239,6 +239,12 @@ void clockevent_io_end(void) {
     if (g_io_bounded > 0) __atomic_sub_fetch(&g_io_inflight, 1, __ATOMIC_ACQ_REL);
 }
 
+/* Under QEMU record/replay (coal.rr=1) host input - the agent link's serial bytes - reaches the guest only when a virtual
+ * timer fires: an idle CPU that sleeps until a far timer delays every request by that long. A steady short tick (1 ms)
+ * makes the delay at most a millisecond. Only with the flag: the tick costs an interrupt per millisecond. */
+#define RR_TICK_NS 1000000u
+static int g_rr = -1;
+
 void timer_interrupt(void) {
     uint64_t now_ns = clock_ns(), now_ms = div64_32(now_ns, NS_PER_MS);
 
@@ -246,6 +252,12 @@ void timer_interrupt(void) {
     wheel_run((uint32_t)now_ms);
     request_wheel(now_ms, next_due);
     if (__atomic_load_n(&g_io_inflight, __ATOMIC_ACQUIRE) > 0) clockevent_request(now_ns + IO_STEP_NS);
+    if (g_rr < 0) {
+        char v[8];
+
+        g_rr = cmdline_get("coal.rr", 0, v, sizeof v) ? 1 : 0;
+    }
+    if (g_rr > 0) clockevent_request(now_ns + RR_TICK_NS);
     scheduler_timer_event(now_ns);      /* may switch tasks and return much later */
 }
 

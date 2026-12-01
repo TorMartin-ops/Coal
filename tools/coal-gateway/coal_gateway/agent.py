@@ -95,6 +95,11 @@ class AgentClient:
             self.cond.notify_all()
 
     def _dispatch(self, msg):
+        if msg.get("event") == "rx":               # flow-control credit of a recorded link: not an event for anybody else
+            credited = getattr(self.transport, "credited", None)
+            if credited:
+                credited(int(msg.get("n", 0)))
+            return
         if "event" in msg:
             with self.cond:
                 if msg["event"] == "hello":
