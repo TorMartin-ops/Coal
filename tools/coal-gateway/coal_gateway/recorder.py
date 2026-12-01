@@ -374,6 +374,7 @@ class Session:
         """Asks QEMU to quit and waits for it to finish. The rr log is written by the quitting process; killing it before it has
         finished leaves the log cut short (a replay then stops with "Missing character write event"). Returns a note for the
         manifest when something went wrong."""
+        from .vmfork import Qmp
         note = ""
         for attempt in range(5):
             try:
