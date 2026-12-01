@@ -34,7 +34,8 @@ class AgentClient:
 
     def __init__(self, transport):
         self.transport = transport
-        self.lock = threading.Lock()           # guards the fields below and serialises frame writes
+        self.lock = threading.Lock()           # guards the fields below; never held while waiting for the guest
+        self.wlock = threading.Lock()          # serialises frame writes (a write may wait for flow-control credit)
         self.connected = False
         self.next_id = 1
         self.pending = {}
@@ -135,16 +136,21 @@ class AgentClient:
         return text + ("\n" + extra if extra else "")
 
     def _send(self, op, fields):
+        # A send on a flow-controlled link waits for the guest to take each piece, and the credit arrives on the reader
+        # thread behind whatever else the guest sent first (an event, a response). So the reader must never wait for a lock
+        # that a sender holds across that wait: self.lock is released before the write, and writes take their own lock.
         with self.lock:
             rid = self.next_id
             self.next_id += 1
             p = self.pending[rid] = _Pending()
             data = encode(dict(id=rid, op=op, **fields), self.hello.get("max_frame", 256 * 1024))
-            try:
+        try:
+            with self.wlock:
                 self.transport.send(data)
-            except (OSError, AttributeError):
+        except (OSError, AttributeError):
+            with self.lock:
                 self.pending.pop(rid, None)
-                raise
+            raise
         return rid, p
 
     def request(self, op, timeout=15.0, cancel=None, **fields):

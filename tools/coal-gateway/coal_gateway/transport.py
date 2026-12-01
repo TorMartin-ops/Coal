@@ -29,6 +29,7 @@ class SocketTransport(Transport):
     def __init__(self, family, address):
         self.family, self.address = family, address
         self.sock = None
+        self.credit_timeout = 120.0  # longest wait for the guest to take a piece
         self.credit = 0             # >0: flow-controlled sends of at most this many bytes; see send()
         self._cc = threading.Condition()
         self._sent = self._got = 0
@@ -58,8 +59,8 @@ class SocketTransport(Transport):
             with self._cc:
                 self._sent += len(piece)
                 self.sock.sendall(piece)
-                if not self._cc.wait_for(lambda: self._got >= self._sent, timeout=120.0):
-                    raise OSError("the guest did not take %d bytes of the link input within 120 s (sent %d, credited %d)" % (len(piece), self._sent, self._got))
+                if not self._cc.wait_for(lambda: self._got >= self._sent, timeout=self.credit_timeout):
+                    raise OSError("the guest did not take %d bytes of the link input within %d s (sent %d, credited %d)" % (len(piece), self.credit_timeout, self._sent, self._got))
 
     def credited(self, n):
         """agentd read n bytes of the link."""
