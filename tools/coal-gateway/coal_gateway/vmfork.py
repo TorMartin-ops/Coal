@@ -177,6 +177,7 @@ class Qmp:
         try:
             self.s.connect(path)
         except OSError as e:
+            self.s.close()
             raise ToolError("QEMU's QMP socket: %s" % e)
         self._read()                                   # greeting
         self.cmd("qmp_capabilities")

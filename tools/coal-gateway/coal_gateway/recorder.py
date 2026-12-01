@@ -397,8 +397,10 @@ class Session:
         from .vmfork import Qmp
         note = ""
         for attempt in range(5):
+            q = None
             try:
-                Qmp(os.path.join(self.dir, "qmp.sock"), timeout=10.0).cmd("quit")
+                q = Qmp(os.path.join(self.dir, "qmp.sock"), timeout=10.0)
+                q.cmd("quit")
                 note = ""
                 break
             except Exception as e:                           # noqa: BLE001 - QEMU closes the socket as it quits
@@ -406,6 +408,9 @@ class Session:
                 if self.proc.poll() is not None:
                     break
                 time.sleep(1)
+            finally:
+                if q is not None:
+                    q.s.close()
         try:
             self.proc.wait(timeout=wait_s)
         except subprocess.TimeoutExpired:

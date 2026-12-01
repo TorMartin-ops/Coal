@@ -38,6 +38,9 @@ class FakeQemu(threading.Thread):
                 conn.sendall(b'{"return": {}}\n')
                 if cmd == "quit":
                     self.proc.terminate()
+                    conn.close()
+                    self.srv.close()
+                    return
 
 
 class Quit(unittest.TestCase):
@@ -56,6 +59,7 @@ class Quit(unittest.TestCase):
         s, fake = self.make()
         note = s._quit(wait_s=20)
         s._abort()
+        s.proc.stdout.close()
         self.assertIn("quit", fake.commands)
         self.assertEqual(s.proc.returncode, 0, "the process was killed before it finished")
         self.assertEqual(note, "")
