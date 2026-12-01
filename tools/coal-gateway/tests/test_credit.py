@@ -14,6 +14,7 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from coal_gateway.agent import AgentClient  # noqa: E402
 from coal_gateway.frames import Decoder  # noqa: E402
 from coal_gateway.transport import parse_address  # noqa: E402
@@ -61,4 +62,5 @@ class CreditSend(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    import quiet
+    quiet.main()

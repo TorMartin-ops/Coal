@@ -10,6 +10,7 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from coal_gateway import recorder  # noqa: E402
 
 
@@ -76,4 +77,5 @@ class Quit(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    import quiet
+    quiet.main()
