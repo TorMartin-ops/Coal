@@ -64,7 +64,6 @@ def main():
         check("an uploaded file is in the guest (hash-audited upload)", w["bytes"] == 8400 and r["stdout"].split()[0] == "8400", r["stdout"])
         if a.jobs:
             j1 = s.spawn("echo background; exit 7")
-            s.run("sleep 1")                                    # a request sent as a job ends has stalled the link (replay.md, known issue)
             s.wait_job(j1["job_id"])
             j2 = s.spawn("sleep 100")
             s.signal(j2["job_id"], 15)
