@@ -1998,6 +1998,7 @@ static u32 n_ents, n_pool, n_chunks;
 static struct cpend cpend[CTX_PENDING];
 static long ctx_fd = -1;
 static u32 ctx_bad_data;
+static int ctx_tmpfs;
 static char ctx_wbuf[CTX_CHUNK + 160];
 
 static int ctx_init(void) {
@@ -2120,8 +2121,12 @@ static void op_ctx_begin(const struct req *r) {
         ctx_fd = SYS2(SYS_OPEN, "/dev/ctxfs", O_RDWR | O_CLOEXEC);
         if (ctx_fd < 0) return fail(r, "ENODEV", "the kernel has no /dev/ctxfs", ctx_fd);
     }
-    SYS2(SYS_MKDIR, "/ctx", 0755);
-    SYS5(SYS_MOUNT, "tmpfs", "/ctx", "tmpfs", 0, 0);            /* a tmpfs holds the lazy files whatever the root is; EBUSY when mounted already */
+    if (!ctx_tmpfs) {                                           /* a tmpfs holds the lazy files whatever the root is; once, or it would hide the earlier mounts */
+        SYS2(SYS_MKDIR, "/ctx", 0755);
+        long mrc = SYS5(SYS_MOUNT, "tmpfs", "/ctx", "tmpfs", 0, 0);
+        if (mrc < 0) return fail(r, NULL, "mounting a tmpfs on /ctx failed", mrc);
+        ctx_tmpfs = 1;
+    }
     struct cmount *m = &cmounts[mi];
     mzero(m, sizeof *m);
     m->used = 1; m->first = m->last = n_ents;

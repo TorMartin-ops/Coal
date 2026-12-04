@@ -170,6 +170,9 @@ def replay_tests():
             # spawn, signal and wait in a recorded session
             host("replay", "session_jobs", ["tools/harness/session_test.py", "--build-dir", "{build}", "--jobs", "--replays", "2"], 90,
                  tags=("replay",), qemu=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
+            # a host directory mounted lazily in a recorded guest: only what is opened is fetched, replayable with no host
+            host("replay", "context", ["tools/harness/context_test.py", "--build-dir", "{build}"], 300, tags=("replay",),
+                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             # fork a recorded session after step 2: two children with different steps, each replayed alone five times
             host("replay", "branches", ["tools/harness/branch_test.py", "--build-dir", "{build}"], 300, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
@@ -260,7 +263,7 @@ def all_suites():
          Suite("replay", "replay bundles: a command, or a session of steps over the agent link, recorded in a fresh guest replays with identical bytes and instruction count",
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",
                 "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py",
-                "tools/coal-gateway/coal_gateway/transport.py",
+                "tools/coal-gateway/coal_gateway/transport.py", "tools/harness/context_test.py", "tools/coal-gateway/coal_gateway/context.py",
                 SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
                replay_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",

@@ -313,6 +313,47 @@ def coal_fork(call, a):
             % (os.path.basename(bundle.rstrip("/")), snap["after_step"], snap["sha256"], snap["sha256"]), {"snapshot": snap["sha256"], "after_step": snap["after_step"]})
 
 
+@tool("coal_context_mount", "Mount a directory of the host (inside the gateway's allowlisted context roots, COAL_CONTEXT_ROOTS) in the guest as "
+      "/ctx/<name>: the tree is there at once, with sizes and modes, and a file's data is fetched from the host when something "
+      "opens it, verified in the guest against a manifest whose root hash is recorded in the session bundle. Read-only on the host: "
+      "guest changes stay in the guest. Secrets (.env, keys, .ssh, credentials ...) are never shared. Works in the open recorded "
+      "session (replayable without the host) or in the running VM.",
+      {"path": {"type": "string", "description": "Host directory to share."},
+       "name": {"type": "string", "description": "Mount name: the guest path is /ctx/<name>."},
+       "allow": {"type": "array", "items": {"type": "string"}, "description": "Ordinary patterns to re-admit (e.g. .env.example); key material is never re-admitted."},
+       "exclude": {"type": "array", "items": {"type": "string"}, "description": "Extra patterns to leave out (e.g. node_modules)."}},
+      ["path", "name"], title="Mount a host directory in the guest", task="always")
+def coal_context_mount(call, a):
+    from . import context
+    kw = dict(allow=list(a.get("allow") or []), exclude=list(a.get("exclude") or []))
+    s = getattr(call.machine, "rec_session", None)
+    if s is not None:
+        info = s.mount_context(_str(a, "path"), _str(a, "name"), **kw)
+    else:
+        m = call.machine
+        if getattr(m, "ctx", None) is None or m.ctx.client is not call.agent():
+            m.ctx = context.ContextMounts(call.agent())
+        info = m.ctx.mount(_str(a, "path"), _str(a, "name"), **kw)
+    sk = ", ".join("%s: %d" % kv for kv in info["skipped"].items())
+    return ("mounted %s at %s: %d entries, %d files, %d bytes; %d secret paths withheld%s\nroot %s (fetched lazily on open)"
+            % (a["path"], info["guest_path"], info["entries"], info["files"], info["bytes"], info["denied"], "; skipped " + sk if sk else "", info["root_id"]), info)
+
+
+@tool("coal_context_status", "What the guest has fetched of a context mount so far (file paths, bytes) and the mount's root hash.",
+      {"name": {"type": "string", "description": "Mount name."}}, ["name"], title="Context mount status", read_only=True, task="always")
+def coal_context_status(call, a):
+    s = getattr(call.machine, "rec_session", None)
+    if s is not None:
+        st = s.context_status(_str(a, "name"))
+    else:
+        ctx = getattr(call.machine, "ctx", None)
+        if ctx is None:
+            raise ToolError("no context mount")
+        st = ctx.status(_str(a, "name"))
+    return "%d files fetched, %d bytes of %d files (%d bytes), root %s" % (
+        st.get("fetched_files", 0), st.get("fetched_bytes", 0), st.get("files", 0), st.get("bytes", 0), st.get("root_id")), st
+
+
 @tool("coal_session_run", "Run one shell command as the next step of the open recorded session. Returns the exit code, "
       "stdout and stderr (a non-zero exit code is a result, not an error).",
       {"command": {"type": "string", "description": "Shell text, run by /bin/sh -c."},

@@ -392,6 +392,7 @@ class Session:
             self.manifest["parent"] = {"bundle": snapshot["parent"], "after_step": snapshot["after_step"]}
             self.manifest["memory_mb"] = snapshot["memory_mb"]
             self.manifest["seed"] = snapshot["seed"]
+        self.ctx = None                           # ContextMounts, once a host directory is mounted
         self.proc = self.slot = self.client = None
         self.late_connect = late_connect          # test hook: the old behaviour, connect this many seconds after QEMU started (no wait=on)
         self.root = root
@@ -485,6 +486,29 @@ class Session:
         self._abort()
         self.proc = None
         return sha256_file(path)
+
+    def mount_context(self, path, name, allow=(), exclude=()):
+        """Mounts a host directory (inside the gateway's allowlisted context roots) as /ctx/<name> in the guest: a manifest tree
+        of lazy files, fetched file by file when the guest opens them. The manifest is kept in the bundle (context-<name>.json) and its
+        root hash is in the guest's audit stream (ctx.mounted), so a replay knows which host state the session ran against."""
+        from . import context
+        if self.client is None:
+            raise ToolError("the session is not started")
+        if self.ctx is None:
+            self.ctx = context.ContextMounts(self.client)
+        info = self.ctx.mount(path, name, allow, exclude)
+        mt = self.ctx.mounts[name]
+        with open(os.path.join(self.dir, "context-%s.json" % name), "w") as f:
+            json.dump({"name": name, "root_id": info["root_id"], "entries": mt.manifest["entries"]}, f, separators=(",", ":"))
+        self._step("ctx.mount", "mount %s as /ctx/%s (root %s)" % (os.path.basename(path.rstrip("/")), name, info["root_id"][:12]),
+                   [{"kind": "ctx.mounted", "root": info["root_id"]}], name=name, root_id=info["root_id"])
+        self.manifest.setdefault("context", []).append({k: info[k] for k in ("name", "root_id", "entries", "files", "bytes", "denied", "skipped")})
+        return info
+
+    def context_status(self, name):
+        if self.ctx is None or name not in self.ctx.mounts:
+            raise ToolError("no context mount named %s in this session" % name)
+        return self.ctx.status(name)
 
     def _quit(self, wait_s=60):
         """Asks QEMU to quit and waits for it to finish. The rr log is written by the quitting process; killing it before it has
@@ -606,6 +630,16 @@ class Session:
         if self.proc is None:
             raise ToolError("the session is not started")
         time.sleep(0.5)
+        for c in self.manifest.get("context", []):                 # what the guest fetched: kept with the manifest of the mount
+            try:
+                st = self.ctx.status(c["name"])
+                c["fetched"], c["fetched_bytes"] = st.get("fetched", []), st.get("fetched_bytes", 0)
+            except ToolError as e:
+                c["fetched_error"] = str(e)
+        if self.ctx is not None:
+            if self.ctx.errors:
+                self.manifest["context_errors"] = list(self.ctx.errors)
+            self.ctx.close()
         note = self._quit()
         self._abort()
         self.proc = None
