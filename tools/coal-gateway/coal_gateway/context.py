@@ -5,10 +5,12 @@ file is opened; every chunk is verified against the manifest in the guest. This 
 """
 import fnmatch
 import hashlib
-import json
+import base64
 import os
+import queue
 import stat
 import tempfile
+import threading
 
 from .errors import ToolError
 
@@ -89,10 +91,24 @@ def _file_chunks(path):
     return chunks, whole.hexdigest()
 
 
+HEADER = b"coal-ctx-1\n"
+TYPE_CODE = {"dir": "d", "file": "f", "symlink": "l"}
+
+
+def entry_line(e):
+    """One manifest line, the text the guest parses and hashes: type, octal mode, size, path, symlink target, chunk hashes."""
+    return "%s\t%o\t%d\t%s\t%s\t%s\n" % (TYPE_CODE[e["type"]], e["mode"], e["size"] if e["type"] != "symlink" else 0, e["path"],
+                                          e.get("target", ""), ",".join(e.get("chunks", [])))
+
+
+def manifest_text(entries):
+    return HEADER + "".join(entry_line(e) for e in entries).encode()
+
+
 def root_id(entries):
-    """The attested identity of a tree: sha256 of the canonical JSON of its sorted entries."""
-    blob = json.dumps([FORMAT, entries], sort_keys=True, separators=(",", ":")).encode()
-    return sha256_bytes(blob)
+    """The attested identity of a tree: sha256 of the header and the manifest lines in path order. The guest hashes the
+    bytes it received and must arrive at the same value."""
+    return sha256_bytes(manifest_text(entries))
 
 
 def scan(root, allow=(), exclude=(), roots=None):
@@ -121,6 +137,14 @@ def scan(root, allow=(), exclude=(), roots=None):
                 skip("vanished")
                 continue
             is_dir = stat.S_ISDIR(st.st_mode)
+            if "\t" in name or "\n" in name or name in (".", ".."):
+                skip("name with a tab or newline")
+                continue
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                skip("name that is not UTF-8")
+                continue
             if any(fnmatch.fnmatchcase(r, x) or fnmatch.fnmatchcase(name, x) for x in exclude):
                 skip("excluded")
                 continue
@@ -221,3 +245,74 @@ class Mount:
 
 def cas_dir():
     return os.path.join(os.path.expanduser(os.environ.get("COAL_CONTEXT_CAS", "~/coal-context")), "cas")
+
+
+LINES_PER_FRAME = 60000                          # raw bytes of manifest per ctx.add request (base64 grows it by a third)
+
+
+class ContextMounts:
+    """The host side of the mounts of one guest: sends manifests, answers ctx.need events with verified chunks. One worker
+    thread answers, so the link's reader never waits for a file read."""
+
+    def __init__(self, client, roots=None, cas=None):
+        self.client = client
+        self.roots = roots if roots is not None else roots_from_env()
+        self.cas = cas or cas_dir()
+        self.mounts = {}
+        self.q = queue.Queue()
+        self.errors = []
+        self.fetched_events = 0
+        client.add_listener(self._event)
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _event(self, msg):
+        if msg.get("event") == "ctx.need":
+            self.q.put(msg)
+
+    def _worker(self):
+        while True:
+            msg = self.q.get()
+            if msg is None:
+                return
+            try:
+                m = self.mounts.get(msg.get("mount"))
+                if m is None:
+                    raise ToolError("the guest asked for a chunk of unknown mount %r" % msg.get("mount"))
+                data = m.chunk(str(msg.get("sha")))
+                self.client.request("ctx.data", timeout=60, data=base64.b64encode(data).decode())
+                self.fetched_events += 1
+            except Exception as e:                       # noqa: BLE001 - the guest times the file out; keep the reason
+                self.errors.append(str(e))
+
+    def close(self):
+        self.q.put(None)
+
+    def mount(self, path, name, allow=(), exclude=()):
+        """Scans `path` (inside an allowlisted root), mounts it as /ctx/<name> in the guest and returns the summary."""
+        if name in self.mounts:
+            raise ToolError("a mount named %s exists" % name)
+        manifest = scan(path, allow, exclude, roots=self.roots)
+        mt = Mount(name, allowed_root(path, self.roots), manifest, self.cas)
+        self.client.request("ctx.begin", timeout=30, cmd=name)
+        text = manifest_text(manifest["entries"])[len(HEADER):]
+        lines = text.splitlines(keepends=True)
+        batch, size = [], 0
+        for ln in lines + [None]:
+            if ln is None or size + len(ln) > LINES_PER_FRAME:
+                if batch:
+                    self.client.request("ctx.add", timeout=60, cmd=name, data=base64.b64encode(b"".join(batch)).decode())
+                batch, size = [], 0
+            if ln is not None:
+                batch.append(ln)
+                size += len(ln)
+        r = self.client.request("ctx.end", timeout=30, cmd=name, path=manifest["root_id"])
+        if r.get("root_id") != manifest["root_id"]:
+            raise ToolError("the guest computed root %s, the host %s" % (r.get("root_id"), manifest["root_id"]))
+        self.mounts[name] = mt
+        out = mt.summary()
+        out["guest_path"] = r.get("root", "/ctx/" + name)
+        return out
+
+    def status(self, name):
+        r = self.client.request("ctx.status", timeout=30, cmd=name)
+        return {k: v for k, v in r.items() if k != "id" and k != "ok"}

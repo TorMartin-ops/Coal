@@ -20,7 +20,7 @@ def put(root, rel, data=b"x", mode=None):
         os.chmod(p, mode)
 
 
-class ContextTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.mkdtemp(prefix="ctx-test-")
         self.root = os.path.join(self.t, "proj")
@@ -34,6 +34,8 @@ class ContextTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.t, ignore_errors=True)
 
+
+class ContextTest(Base):
     def test_allowlist(self):
         with self.assertRaises(ToolError):
             context.scan(self.root, roots=[])
@@ -125,6 +127,65 @@ class ContextTest(unittest.TestCase):
         sha = next(x for x in m["entries"] if x["path"] == "main.c")["chunks"][0]
         with self.assertRaises(ToolError):                                  # O_NOFOLLOW: the same bytes behind a link are still refused
             mt.chunk(sha)
+
+
+class FakeGuest:
+    """Stands in for AgentClient: keeps the manifest bytes it was sent and hashes them as agentd does."""
+    def __init__(self):
+        self.listeners, self.reqs, self.text, self.got = [], [], b"", {}
+
+    def add_listener(self, fn):
+        self.listeners.append(fn)
+
+    def request(self, op, timeout=0, **f):
+        import base64
+        import hashlib
+        self.reqs.append((op, f))
+        if op == "ctx.begin":
+            self.text = context.HEADER
+            return {}
+        if op == "ctx.add":
+            d = base64.b64decode(f["data"])
+            assert d.endswith(b"\n")
+            self.text += d
+            return {}
+        if op == "ctx.end":
+            return {"root_id": hashlib.sha256(self.text).hexdigest(), "root": "/ctx/" + f["cmd"]}
+        if op == "ctx.data":
+            d = base64.b64decode(f["data"])
+            self.got[hashlib.sha256(d).hexdigest()] = d
+            return {}
+        raise AssertionError(op)
+
+
+class MountsTest(Base):
+    def test_mount_and_serve(self):
+        import time
+        g = FakeGuest()
+        cm = context.ContextMounts(g, roots=[self.root], cas=self.cas)
+        r = cm.mount(self.root, "proj")
+        self.assertEqual(r["root_id"], g and context.root_id(context.scan(self.root, roots=[self.root])["entries"]))
+        self.assertIn(b"f\t644\t26\tmain.c\t\t", g.text)
+        big = next(e for e in cm.mounts["proj"].manifest["entries"] if e["path"] == "big.bin")
+        for sha in big["chunks"][:2]:
+            for fn in g.listeners:
+                fn({"event": "ctx.need", "mount": "proj", "sha": sha, "size": 1})
+        for _ in range(100):
+            if len(g.got) == 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual(set(g.got), set(big["chunks"][:2]))
+        for fn in g.listeners:                                      # an unknown chunk is not served and leaves a reason
+            fn({"event": "ctx.need", "mount": "proj", "sha": "1" * 64})
+        for _ in range(100):
+            if cm.errors:
+                break
+            time.sleep(0.02)
+        self.assertEqual(len(g.got), 2)
+        self.assertIn("not in the manifest", cm.errors[0])
+        cm.close()
+        with self.assertRaises(ToolError):
+            context.ContextMounts(g, roots=[self.t + "/nowhere"], cas=self.cas).mount(self.root, "x")
 
 
 if __name__ == "__main__":
