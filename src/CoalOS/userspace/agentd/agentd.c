@@ -52,6 +52,7 @@ static long sc(long n, long a, long b, long c, long d, long e) {
 #define SYS2(n, a, b)       sc(n, (long)(a), (long)(b), 0, 0, 0)
 #define SYS3(n, a, b, c)    sc(n, (long)(a), (long)(b), (long)(c), 0, 0)
 #define SYS4(n, a, b, c, d) sc(n, (long)(a), (long)(b), (long)(c), (long)(d), 0)
+#define SYS5(n, a, b, c, d, e) sc(n, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e))
 
 static long anon_map(size_t len) {
     register long r10 __asm__("r10") = 0x22;           /* MAP_PRIVATE | MAP_ANONYMOUS */
@@ -104,6 +105,12 @@ static void mcopy(void *d, const void *s, size_t n) {
 static void mzero(void *d, size_t n) {
     char *dd = d;
     while (n--) *dd++ = 0;
+}
+
+static int mcmp(const void *a, const void *b, size_t n) {
+    const u8 *x = a, *y = b;
+    for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
 }
 
 static u32 umin(u32 a, u32 b) { return a < b ? a : b; }
@@ -1961,6 +1968,331 @@ static void put_hello(void) {
     put_kv_num("up_ms", now_ms());
 }
 
+
+/* --- Context mounts (docs/agent-vm/context.md) -----------------------------------------------------------------
+ * A host directory is mounted under /ctx/<name> as a tree of lazy files: ctx.begin starts a mount, ctx.add carries the
+ * manifest (lines "T<TAB>mode<TAB>size<TAB>path<TAB>target<TAB>chunk,chunk,...", T = d, f or l; text, base64 in the
+ * request) and creates the tree, ctx.end compares the sha256 of everything received with the root the host claims.
+ * File data is not sent: the kernel (tmpfs + /dev/ctxfs) asks for a lazy file's data when it is opened; agentd sends a
+ * ctx.need event per chunk (sha256) and the host answers with ctx.data; a chunk is accepted only if its sha256 is one
+ * that was asked for, then written into the file through /dev/ctxfs. Every completed file leaves a ctx.fetch audit line. */
+static void sha_field(char *x, size_t cap, const char *name, const void *p, size_t n);
+#define CTX_MOUNTS   4
+#define CTX_ENTRIES  20000
+#define CTX_POOL     (2 * 1024 * 1024)
+#define CTX_CHUNKS   65536
+#define CTX_PENDING  16
+#define CTX_WINDOW   8
+#define CTX_CHUNK    65536
+#define CTX_TIMEOUT_MS 60000
+
+struct cmount { int used, ended; char name[40], root[64]; struct sha run; unsigned long long bytes; u32 files, first, last, bad; char root_hex[65]; };
+struct cent { u32 path_off, size, chunk0, nchunks; u8 mount, state; };      /* state: 0 dir/link, 1 stub, 2 filled */
+struct cpend { int used; u32 ent, next, remaining; long deadline; u32 flight[CTX_WINDOW]; int nflight; };
+
+static struct cmount cmounts[CTX_MOUNTS];
+static struct cent *cents;
+static char *cpool;
+static u8 *chash;                       /* 32 bytes per chunk */
+static u32 n_ents, n_pool, n_chunks;
+static struct cpend cpend[CTX_PENDING];
+static long ctx_fd = -1;
+static u32 ctx_bad_data;
+static char ctx_wbuf[CTX_CHUNK + 160];
+
+static int ctx_init(void) {
+    if (cents) return 1;
+    long a = anon_map(CTX_ENTRIES * sizeof *cents), b = anon_map(CTX_POOL), c = anon_map((size_t)CTX_CHUNKS * 32);
+    if (a < 0 || b < 0 || c < 0) return 0;
+    cents = (struct cent *)a; cpool = (char *)b; chash = (u8 *)c;
+    return 1;
+}
+
+static const char *ctx_path(u32 e) { return cpool + cents[e].path_off; }
+
+static int ctx_name_ok(const char *n) {
+    size_t l = slen(n);
+    if (!l || l >= sizeof ((struct cmount *)0)->name) return 0;
+    for (size_t i = 0; i < l; i++) {
+        char c = n[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return 0;
+    }
+    return !(n[0] == '.');
+}
+
+static struct cmount *ctx_find(const char *name) {
+    for (int i = 0; i < CTX_MOUNTS; i++) if (cmounts[i].used && seq(cmounts[i].name, name)) return &cmounts[i];
+    return NULL;
+}
+
+static int hex2(const char *p) {
+    int a = hexv(p[0]), b = hexv(p[1]);
+    return a < 0 || b < 0 ? -1 : a * 16 + b;
+}
+
+static void ctx_hex(const u8 *h, char out[65]) {
+    static const char d[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) { out[2 * i] = d[h[i] >> 4]; out[2 * i + 1] = d[h[i] & 15]; }
+    out[64] = 0;
+}
+
+/* A command line for /dev/ctxfs: "verb a b c\n" + payload. */
+static long ctx_cmd(const char *verb, unsigned long a, unsigned long b, unsigned long c, const void *pl, size_t n) {
+    char num[24];
+    size_t k = 0;
+    ctx_wbuf[0] = 0;
+    cat(ctx_wbuf, sizeof ctx_wbuf, verb);
+    cat(ctx_wbuf, sizeof ctx_wbuf, " "); fmt_u64(num, a); cat(ctx_wbuf, sizeof ctx_wbuf, num);
+    cat(ctx_wbuf, sizeof ctx_wbuf, " "); fmt_u64(num, b); cat(ctx_wbuf, sizeof ctx_wbuf, num);
+    if (c != (unsigned long)-1) { cat(ctx_wbuf, sizeof ctx_wbuf, " "); fmt_u64(num, c); cat(ctx_wbuf, sizeof ctx_wbuf, num); }
+    k = slen(ctx_wbuf);
+    ctx_wbuf[k++] = '\n';
+    if (n) mcopy(ctx_wbuf + k, pl, n);
+    return SYS3(SYS_WRITE, ctx_fd, ctx_wbuf, k + n);
+}
+
+/* One manifest line (NUL-terminated, tabs kept) -> an object in the tree. Returns 0 or an error text. */
+static const char *ctx_line(struct cmount *m, int mi, char *line) {
+    char *f[6]; int nf = 0;
+    f[nf++] = line;
+    for (char *p = line; *p && nf < 6; p++) if (*p == '\t') { *p = 0; f[nf++] = p + 1; }
+    if (nf != 6 || !f[0][0] || f[0][1]) return "malformed manifest line";
+    char t = f[0][0];
+    u32 mode = 0, size = 0;
+    for (char *p = f[1]; *p; p++) { if (*p < '0' || *p > '7') return "bad mode"; mode = mode * 8 + (u32)(*p - '0'); }
+    for (char *p = f[2]; *p; p++) { if (*p < '0' || *p > '9') return "bad size"; size = size * 10 + (u32)(*p - '0'); }
+    char *path = f[3];
+    size_t pl = slen(path);
+    if (!pl || path[0] == '/' || pl > 300) return "bad path";
+    for (size_t i = 0; i < pl; i++)
+        if ((path[i] == '.' && path[i + 1] == '.' && (i == 0 || path[i - 1] == '/') && (path[i + 2] == '/' || !path[i + 2]))) return "path with ..";
+    if (n_ents >= CTX_ENTRIES || n_pool + pl + 1 > CTX_POOL) return "manifest too large";
+    char full[512];
+    full[0] = 0; cat(full, sizeof full, m->root); cat(full, sizeof full, "/"); cat(full, sizeof full, path);
+    struct cent *e = &cents[n_ents];
+    mzero(e, sizeof *e);
+    e->mount = (u8)mi; e->size = size;
+    mcopy(cpool + n_pool, path, pl + 1); e->path_off = n_pool; n_pool += (u32)pl + 1;
+    if (t == 'd') {
+        long rc = SYS2(SYS_MKDIR, full, 0755);
+        if (rc < 0 && rc != -17) return "mkdir failed";
+        SYS2(SYS_CHMOD, full, mode);
+    } else if (t == 'l') {
+        long rc = SYS2(SYS_SYMLINK, f[4], full);
+        if (rc < 0) return "symlink failed";
+    } else if (t == 'f') {
+        u32 want = (size + CTX_CHUNK - 1) / CTX_CHUNK, got = 0;
+        const char *c = f[5];
+        if (n_chunks + want > CTX_CHUNKS) return "too many chunks";
+        e->chunk0 = n_chunks;
+        while (*c) {
+            if (got >= want || slen(c) < 64) return "chunk list does not match the size";
+            for (int i = 0; i < 32; i++) { int b = hex2(c + 2 * i); if (b < 0) return "bad chunk hash"; chash[(size_t)(n_chunks + got) * 32 + (size_t)i] = (u8)b; }
+            c += 64; got++;
+            if (*c == ',') c++; else if (*c) return "bad chunk list";
+        }
+        if (got != want) return "chunk list does not match the size";
+        long fd = SYS3(SYS_OPEN, full, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) return "create failed";
+        e->nchunks = got; n_chunks += got;
+        if (size) {
+            e->state = 1;
+            long rc = ctx_cmd("lazy", (unsigned long)fd, size, n_ents + 1, NULL, 0);
+            if (rc < 0) { SYS1(SYS_CLOSE, fd); return "the kernel refused a lazy file (/dev/ctxfs)"; }
+            m->bytes += size;
+        } else e->state = 2;
+        SYS1(SYS_CLOSE, fd);
+        SYS2(SYS_CHMOD, full, mode);
+        m->files++;
+    } else return "unknown entry type";
+    n_ents++; m->last = n_ents;
+    return NULL;
+}
+
+static void op_ctx_begin(const struct req *r) {
+    if (!r->cmd || !ctx_name_ok(r->cmd)) return bad(r, "bad mount name");
+    if (!ctx_init()) return fail(r, "ENOMEM", "no memory for the context tables", -12);
+    if (ctx_find(r->cmd)) return fail(r, "EEXIST", "a mount of that name exists", -17);
+    int mi = -1;
+    for (int i = 0; i < CTX_MOUNTS; i++) if (!cmounts[i].used) { mi = i; break; }
+    if (mi < 0) return fail(r, "EAGAIN", "too many context mounts", -11);
+    if (ctx_fd < 0) {
+        ctx_fd = SYS2(SYS_OPEN, "/dev/ctxfs", O_RDWR | O_CLOEXEC);
+        if (ctx_fd < 0) return fail(r, "ENODEV", "the kernel has no /dev/ctxfs", ctx_fd);
+    }
+    SYS2(SYS_MKDIR, "/ctx", 0755);
+    SYS5(SYS_MOUNT, "tmpfs", "/ctx", "tmpfs", 0, 0);            /* a tmpfs holds the lazy files whatever the root is; EBUSY when mounted already */
+    struct cmount *m = &cmounts[mi];
+    mzero(m, sizeof *m);
+    m->used = 1; m->first = m->last = n_ents;
+    mcopy(m->name, r->cmd, slen(r->cmd) + 1);
+    m->root[0] = 0; cat(m->root, sizeof m->root, "/ctx/"); cat(m->root, sizeof m->root, r->cmd);
+    long rc = SYS2(SYS_MKDIR, m->root, 0755);
+    if (rc < 0 && rc != -17) { m->used = 0; return fail(r, NULL, "mkdir failed", rc); }
+    sha_update(&m->run, "coal-ctx-1\n", 11);
+    ok_begin(r); put_kv_str("root", m->root, slen(m->root)); put('}');
+    send_out();
+}
+
+static void op_ctx_add(const struct req *r) {
+    struct cmount *m = r->cmd ? ctx_find(r->cmd) : NULL;
+    if (!m || m->ended) return bad(r, "no such open mount");
+    if (!r->data) return bad(r, "missing data");
+    long n = b64_decode((char *)r->data, r->data_len);
+    if (n <= 0 || ((char *)r->data)[n - 1] != '\n') return bad(r, "manifest data must be whole lines");
+    char *d = (char *)r->data;
+    sha_update(&m->run, d, (size_t)n);
+    int mi = (int)(m - cmounts);
+    size_t i = 0;
+    while (i < (size_t)n) {
+        size_t j = i;
+        while (d[j] != '\n') j++;
+        d[j] = 0;
+        const char *err = ctx_line(m, mi, d + i);
+        if (err) { m->bad++; return fail(r, "EINVAL", err, -22); }
+        i = j + 1;
+    }
+    ok_begin(r); put_kv_num("entries", (long)(m->last - m->first)); put('}');
+    send_out();
+}
+
+static void op_ctx_end(const struct req *r) {
+    struct cmount *m = r->cmd ? ctx_find(r->cmd) : NULL;
+    if (!m || m->ended) return bad(r, "no such open mount");
+    if (!r->path || slen(r->path) != 64) return bad(r, "path must carry the root id the host claims");
+    struct sha c = m->run;
+    sha_hex(&c, m->root_hex);
+    if (!seq(m->root_hex, r->path)) { m->bad++; return fail(r, "EBADMSG", "the manifest received does not hash to the root the host claims", -74); }
+    m->ended = 1;
+    char x[160] = " root=";
+    cat(x, sizeof x, m->root_hex); cat(x, sizeof x, " files="); { char nb[24]; fmt_u64(nb, m->files); cat(x, sizeof x, nb); }
+    cat(x, sizeof x, " bytes="); { char nb[24]; fmt_u64(nb, m->bytes); cat(x, sizeof x, nb); }
+    audit_x("ctx.mounted", r->id, NULL, 0, NULL, 0, x);
+    ok_begin(r); put_kv_str("root_id", m->root_hex, 64); put_kv_num("files", m->files); put_kv_num("bytes", (long)m->bytes);
+    put_kv_str("root", m->root, slen(m->root)); put('}');
+    send_out();
+}
+
+static void ctx_need(struct cpend *p, u32 chunk) {
+    struct cent *e = &cents[p->ent];
+    u32 off = chunk * CTX_CHUNK, len = e->size - off < CTX_CHUNK ? e->size - off : CTX_CHUNK;
+    char hx[65];
+    ctx_hex(chash + (size_t)(e->chunk0 + chunk) * 32, hx);
+    p->flight[p->nflight++] = chunk;
+    for (int i = 0; i < CTX_PENDING; i++)           /* a hash that is on its way already is not asked for twice */
+        for (int k = 0; cpend[i].used && k < cpend[i].nflight; k++) {
+            if (&cpend[i] == p && k == p->nflight - 1) continue;
+            if (!mcmp(chash + (size_t)(cents[cpend[i].ent].chunk0 + cpend[i].flight[k]) * 32, chash + (size_t)(e->chunk0 + chunk) * 32, 32)) return;
+        }
+    event_begin("ctx.need"); put_kv_str("mount", cmounts[e->mount].name, slen(cmounts[e->mount].name));
+    put_kv_str("sha", hx, 64); put_kv_num("size", len); put('}');
+    send_out();
+}
+
+static void ctx_refill(struct cpend *p) {
+    struct cent *e = &cents[p->ent];
+    while (p->nflight < CTX_WINDOW && p->next < e->nchunks) ctx_need(p, p->next++);
+}
+
+static void ctx_finish(struct cpend *p, int ok) {
+    struct cent *e = &cents[p->ent];
+    ctx_cmd("done", p->ent + 1, ok ? 0 : 1, (unsigned long)-1, NULL, 0);
+    if (ok) e->state = 2; else cmounts[e->mount].bad++;
+    char x[160] = "", nb[24];
+    sha_field(x, sizeof x, "path", ctx_path(p->ent), slen(ctx_path(p->ent)));
+    cat(x, sizeof x, " size="); fmt_u64(nb, e->size); cat(x, sizeof x, nb);
+    char id[24]; fmt_u(id, p->ent + 1);
+    audit_x(ok ? "ctx.fetch" : "ctx.fetch.bad", id, NULL, 0, NULL, 0, x);
+    p->used = 0;
+}
+
+/* The kernel has requests (tokens) for lazy files that were opened. */
+static void ctx_service(void) {
+    char buf[128];
+    long n = SYS3(SYS_READ, ctx_fd, buf, sizeof buf);
+    for (long i = 0; i < n;) {
+        u32 tok = 0;
+        while (i < n && buf[i] != '\n') tok = tok * 10 + (u32)(buf[i++] - '0');
+        i++;
+        if (!tok || tok > n_ents) continue;
+        struct cent *e = &cents[tok - 1];
+        struct cpend *p = NULL;
+        for (int k = 0; k < CTX_PENDING; k++) if (!cpend[k].used) { p = &cpend[k]; break; }
+        if (!p || e->state != 1) { ctx_cmd("done", tok, e->state == 2 ? 0 : 1, (unsigned long)-1, NULL, 0); continue; }
+        mzero(p, sizeof *p);
+        p->used = 1; p->ent = tok - 1; p->remaining = e->nchunks; p->deadline = now_ms() + CTX_TIMEOUT_MS;
+        ctx_refill(p);
+    }
+}
+
+static int ctx_pending_free(void) {
+    for (int k = 0; k < CTX_PENDING; k++) if (!cpend[k].used) return 1;
+    return 0;
+}
+
+static long ctx_next_deadline(void) {
+    long d = 0;
+    for (int k = 0; k < CTX_PENDING; k++) if (cpend[k].used && (!d || cpend[k].deadline < d)) d = cpend[k].deadline;
+    return d;
+}
+
+static void ctx_check_deadlines(long now) {
+    for (int k = 0; k < CTX_PENDING; k++) if (cpend[k].used && now >= cpend[k].deadline) ctx_finish(&cpend[k], 0);
+}
+
+/* ctx.data: one chunk, as the host sends it. Accepted only if its sha256 is that of a chunk that is in flight. */
+static void op_ctx_data(const struct req *r) {
+    if (!cents || !r->data) return bad(r, "missing data");
+    long n = b64_decode((char *)r->data, r->data_len);
+    if (n <= 0 || n > CTX_CHUNK) return bad(r, "bad chunk size");
+    struct sha c; u8 want[32]; char hx[65];
+    mzero(&c, sizeof c); sha_update(&c, r->data, (size_t)n); sha_hex(&c, hx);
+    for (int i = 0; i < 32; i++) want[i] = (u8)hex2(hx + 2 * i);
+    int hits = 0;
+    ok_begin(r);
+    put_kv_str("sha", hx, 64);
+    for (int k = 0; k < CTX_PENDING; k++) {
+        struct cpend *p = &cpend[k];
+        if (!p->used) continue;
+        struct cent *e = &cents[p->ent];
+        for (int f = 0; f < p->nflight; f++) {
+            u32 ch = p->flight[f];
+            if (mcmp(chash + (size_t)(e->chunk0 + ch) * 32, want, 32)) continue;
+            u32 off = ch * CTX_CHUNK, len = e->size - off < CTX_CHUNK ? e->size - off : CTX_CHUNK;
+            if (len != (u32)n) continue;
+            ctx_cmd("fill", p->ent + 1, off, (unsigned long)n, r->data, (size_t)n);
+            p->flight[f--] = p->flight[--p->nflight];
+            p->remaining--; hits++;
+        }
+    }
+    if (!hits) { ctx_bad_data++; last_ok = 0; begin(r); puts_(",\"ok\":false,\"error\":{\"code\":\"EINVAL\",\"errno\":22,\"message\":\"no file is waiting for this chunk\"}}"); send_out(); return; }
+    put_kv_num("matched", hits); put('}');
+    send_out();
+    for (int k = 0; k < CTX_PENDING; k++) {
+        struct cpend *p = &cpend[k];
+        if (!p->used) continue;
+        if (!p->remaining) ctx_finish(p, 1); else ctx_refill(p);
+    }
+}
+
+static void op_ctx_status(const struct req *r) {
+    struct cmount *m = r->cmd ? ctx_find(r->cmd) : NULL;
+    if (!m) return bad(r, "no such mount");
+    u32 nf = 0; unsigned long long fb = 0;
+    ok_begin(r);
+    put_kv_str("root_id", m->root_hex, slen(m->root_hex)); put_kv_num("files", m->files); put_kv_num("bytes", (long)m->bytes);
+    puts_(",\"fetched\":[");
+    for (u32 e = m->first; e < m->last; e++) {
+        if (cents[e].state != 2 || !cents[e].size) continue;
+        if (nf++) put(',');
+        put('"'); put_jstr(ctx_path(e), slen(ctx_path(e))); put('"');
+        fb += cents[e].size;
+    }
+    puts_("]"); put_kv_num("fetched_files", nf); put_kv_num("fetched_bytes", (long)fb); put_kv_num("bad", m->bad);
+    put('}');
+    send_out();
+}
+
 static const struct { const char *op; void (*fn)(const struct req *); } ops[] = {
     { "exec", op_exec }, { "spawn", op_spawn }, { "cancel", op_cancel },
     { "job.poll", op_job_poll }, { "job.wait", op_job_wait }, { "job.tail", op_job_tail },
@@ -1968,6 +2300,8 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
     { "fs.stat", op_fs_stat }, { "fs.read", op_fs_read }, { "fs.write", op_fs_write },
     { "fs.list", op_fs_list }, { "fs.mkdir", op_fs_mkdir }, { "fs.remove", op_fs_remove },
     { "sys.ps", op_sys_ps }, { "sys.info", op_sys_info },
+    { "ctx.begin", op_ctx_begin }, { "ctx.add", op_ctx_add }, { "ctx.end", op_ctx_end },
+    { "ctx.data", op_ctx_data }, { "ctx.status", op_ctx_status },
 };
 
 /* What a replay needs to check a request that changes guest state, without the host: the request line carries sha256 of the
@@ -1976,7 +2310,8 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
  * background job on its job.exit line. */
 static int mutating_op(const char *op) {
     return seq(op, "exec") || seq(op, "spawn") || seq(op, "cancel") || seq(op, "job.signal") || seq(op, "job.release") ||
-           seq(op, "fs.write") || seq(op, "fs.mkdir") || seq(op, "fs.remove");
+           seq(op, "fs.write") || seq(op, "fs.mkdir") || seq(op, "fs.remove") || seq(op, "ctx.begin") ||
+           seq(op, "ctx.add") || seq(op, "ctx.end") || seq(op, "ctx.data");
 }
 
 static void sha_field(char *x, size_t cap, const char *name, const void *p, size_t n) {
@@ -2133,7 +2468,7 @@ int main(int argc, char **argv) {
     send_hello();
 
     for (;;) {
-        struct pollfd fds[2 + 2 * MAX_JOBS];
+        struct pollfd fds[3 + 2 * MAX_JOBS];
         struct job *ojob[2 + 2 * MAX_JOBS];
         struct stream *ostream[2 + 2 * MAX_JOBS];
         int nfds = 0;
@@ -2150,6 +2485,10 @@ int main(int argc, char **argv) {
                     ostream[nfds++] = &jobs[i].s[k];
                 }
         }
+        int nstream = nfds, ctx_i = -1;
+        if (ctx_fd >= 0 && ctx_pending_free()) { ctx_i = nfds; fds[nfds] = (struct pollfd){ (int)ctx_fd, POLLIN, 0 }; ojob[nfds++] = NULL; }
+        long cd = ctx_next_deadline();
+        if (cd && (!d || cd < d)) d = cd;
         if (d) timeout = d > now ? d - now : 0;
         if (rx_deadline && (timeout < 0 || rx_deadline - now < timeout))
             timeout = rx_deadline > now ? rx_deadline - now : 0;
@@ -2162,7 +2501,8 @@ int main(int argc, char **argv) {
         if (ready > 0) {
             char junk[64];
             if (fds[1].revents) while (SYS3(SYS_READ, chld_r, junk, sizeof junk) > 0) { }
-            for (int i = 2; i < nfds; i++) {
+            if (ctx_i >= 0 && fds[ctx_i].revents) ctx_service();
+            for (int i = 2; i < nstream; i++) {
                 static char chunk[4096];
                 if (!fds[i].revents) continue;
                 long n = SYS3(SYS_READ, ostream[i]->fd, chunk, sizeof chunk);
@@ -2176,6 +2516,7 @@ int main(int argc, char **argv) {
         }
         reap_children();
         check_deadlines(now);
+        ctx_check_deadlines(now);
         if (rx_deadline && now >= rx_deadline) {
             if (resync) resync = 0;
             else link_error("incomplete frame dropped");

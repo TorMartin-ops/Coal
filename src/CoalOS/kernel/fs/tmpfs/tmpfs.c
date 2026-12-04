@@ -39,6 +39,8 @@ struct tmp_file {                               /* priv of a regular file */
     void   **root;
     uint64_t pages;                             /* data pages allocated */
     uint64_t high;                              /* one past the highest page index ever allocated */
+    uint32_t lazy_token;                        /* context mount file (ctxfs.c): the agent's token, 0 when not lazy */
+    volatile uint8_t lazy;                      /* 0 not lazy, 1 stub, 2 data requested, 3 filled, 4 the agent failed */
 };
 
 static const struct inode_ops tmpfs_iops;
@@ -152,6 +154,7 @@ static void tmpfs_evict(struct inode *i) {
     if (S_ISREG(i->mode)) {
         struct tmp_file *f = i->priv;
 
+        if (f->lazy_token) ctxfs_forget(f->lazy_token);
         free_pages_range(i, 0, MAX_PAGES);
         free_tree(f->root, 2);
         kfree(f);
@@ -303,12 +306,77 @@ static int tmpfs_open(struct dentry *d, int flags, vnode_t *v) {
     struct inode *i = d->inode;
 
     switch (i->mode & S_IFMT) {
-    case S_IFREG: case S_IFDIR: v->type = i->mode & S_IFMT; return 0;
+    case S_IFREG: {
+        struct tmp_file *f = i->priv;
+
+        if (f->lazy_token && f->lazy != 3) {            /* a stub of a context mount: nothing of the old data is needed to truncate it */
+            if ((flags & O_TRUNC) && (flags & O_ACCMODE) != O_RDONLY) {
+                f->lazy = 3;
+            } else {
+                int rc = ctxfs_fetch(i, f->lazy_token, &f->lazy);
+
+                if (rc) return rc;
+            }
+        }
+        v->type = S_IFREG;
+        return 0;
+    }
+    case S_IFDIR: v->type = i->mode & S_IFMT; return 0;
     case S_IFCHR: return devfs_open_rdev(i->rdev, v);
     case S_IFIFO: return pipe_fifo_open(i, flags, v);
     case S_IFLNK: return -ELOOP;
     default:      return -ENXIO;
     }
+}
+
+/* ---- lazy files (see ctxfs.c) ----------------------------------------------------------- */
+
+int tmpfs_lazy_mark(struct inode *i, uint32_t token, int64_t size) {
+    struct tmp_file *f = i->priv;
+
+    if (i->ops != &tmpfs_iops || !S_ISREG(i->mode) || size < 0) return -EINVAL;
+    mutex_lock(&i->lock);
+    if (f->pages || f->lazy_token) { mutex_unlock(&i->lock); return -EBUSY; }
+    f->lazy_token = token;
+    f->lazy = 1;
+    i->size = size;
+    mutex_unlock(&i->lock);
+    return 0;
+}
+
+void tmpfs_lazy_clear(struct inode *i) {
+    struct tmp_file *f = i->priv;
+
+    mutex_lock(&i->lock);
+    f->lazy_token = 0;
+    f->lazy = 0;
+    mutex_unlock(&i->lock);
+}
+
+int tmpfs_lazy_fill(struct inode *i, uint64_t off, const void *data, size_t len) {
+    struct tmp_file *f = i->priv;
+    size_t done = 0;
+
+    if (i->ops != &tmpfs_iops || !f->lazy_token) return -EINVAL;
+    mutex_lock(&i->lock);
+    if ((int64_t)(off + len) > i->size) { mutex_unlock(&i->lock); return -EINVAL; }
+    while (done < len) {
+        uint64_t idx = (off + done) / PAGE;
+        size_t po = (size_t)((off + done) % PAGE), n = MIN(len - done, PAGE - po);
+        uint8_t *pg = file_page(i, idx, true);
+
+        if (!pg) { mutex_unlock(&i->lock); return -ENOSPC; }
+        memcpy(pg + po, (const uint8_t *)data + done, n);
+        done += n;
+    }
+    mutex_unlock(&i->lock);
+    return 0;
+}
+
+void tmpfs_lazy_finish(struct inode *i, bool ok) {
+    struct tmp_file *f = i->priv;
+
+    if (f->lazy == 2) f->lazy = ok ? 3 : 4;
 }
 
 static const struct inode_ops tmpfs_iops = {

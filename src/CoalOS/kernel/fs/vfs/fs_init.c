@@ -82,6 +82,7 @@ int fs_init(void) {
     if (rc == 0) rc = devfs_init();
     if (rc == 0) rc = procfs_init();
     if (rc == 0) rc = tmpfs_init();
+    if (rc == 0) rc = ctxfs_init();
     if (rc < 0) { LOG_ERROR("driver registration failed: %d", rc); return rc; }
 
     char root[NAME_LEN + 5];                                /* root=/dev/vda or root=vda; else the virtio disk, else the first ATA disk */
