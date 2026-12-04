@@ -34,7 +34,7 @@ typedef struct tcb {
     task_state_t state;
     int8_t       nice;
     uint8_t      queue;         /* RQ_* */
-    struct task_fault { uint64_t rip, addr; uint32_t count; } kfault;   /* the last kernel-mode fault on a user address (paging_fault.c): a loop guard */
+    struct task_fault { uint64_t rip, addr, pte; uint32_t count; } kfault;   /* the last kernel-mode fault on a user address (paging_fault.c): a loop guard */
     volatile bool on_cpu;       /* running on a CPU, or switched away but not yet finished (scheduler_finish_switch): its stack is in use */
     uint8_t      cpu;           /* the CPU whose run queue holds the task, or ran it last */
     bool         protect;       /* keeps the CPU until its virtual deadline passes */

@@ -16,6 +16,7 @@
 #include <kernel/cpu/exception_table.h>
 #include <kernel/cpu/msr.h>
 #include <kernel/memory/kfence.h>
+#include <kernel/process/stalldump.h>
 
 void page_fault_handler(isr_frame_t *regs) {
     uintptr_t addr = read_cr2();
@@ -34,11 +35,23 @@ void page_fault_handler(isr_frame_t *regs) {
 
         if (kp && kp->mm && addr < USER_SPACE_MAX && !(regs->err_code & PAGE_FAULT_INSTR)) {
             struct task_fault *tf = &kp->task.kfault;
+            pte_t *pte = paging_pte(kp->mm->pgd_phys, addr, false);
+            uint64_t before = pte ? *pte : 0;
 
-            if (tf->rip == regs->rip && tf->addr == addr) tf->count++;
+            /* The guard counts only faults that made no progress: the same instruction faulting again on a page table entry that is exactly
+             * what the last resolution left. A sibling that forks again and again changes the entry every time and resets it. */
+            if (tf->rip == regs->rip && tf->addr == addr && tf->pte == before) tf->count++;
             else { tf->rip = regs->rip; tf->addr = addr; tf->count = 0; }
-            if (tf->count < 8 && mm_fault(kp->mm, addr, regs->err_code) == VM_FAULT_OK) {
+            if (tf->count >= 8) {
+                KLOG_ERROR(LOG_MODULE, "PID %u: kernel fault at %#lx (rip %#lx, err %#lx) repeats and resolving it changes nothing, pte %#lx: kernel bug",
+                           (unsigned)kp->pid, (unsigned long)addr, (unsigned long)regs->rip, (unsigned long)regs->err_code, (unsigned long)before);
+#ifdef COAL_DEBUG_KERNEL
+                stall_dump("kernel-fault-loop", NULL);
+#endif
+            } else if (mm_fault(kp->mm, addr, regs->err_code) == VM_FAULT_OK) {
                 asm volatile("invlpg (%0)" : : "r"(addr) : "memory");     /* this CPU's entry may be the stale one */
+                pte = paging_pte(kp->mm->pgd_phys, addr, false);
+                tf->pte = pte ? *pte : 0;
                 return;                         /* the instruction runs again */
             }
         }

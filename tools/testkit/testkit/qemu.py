@@ -121,12 +121,17 @@ def with_files(disk, files, out, fs="ext2"):
     return out
 
 
+SMP_BUDGET_CAP = 4.0
+
+
 def effective_budget(spec):
     """Guest seconds the kernel's watchdog allows. With --smp N the guest clock is the host clock (MTTCG, no icount): N guest CPUs on fewer
-    host cores run slower by N / cores, and a busy host slows them further (load.scale()), so the budget grows by both."""
+    host cores run slower by N / cores, and a busy host slows them further (load.scale()), so the budget grows by both, at most 4 times: a
+    larger budget would hide a real hang for too long. (The host watchdog in run_guest scales its own, wall-clock limit by load.scale() from
+    spec.budget_s, not from this value; the kernel's stall dumper does not look at the budget at all.)"""
     if SMP <= 1:
         return spec.budget_s
-    return int(spec.budget_s * max(1.0, SMP / float(os.cpu_count() or 1)) * max(1.0, load.scale()))
+    return int(spec.budget_s * min(SMP_BUDGET_CAP, max(1.0, SMP / float(os.cpu_count() or 1)) * max(1.0, load.scale())))
 
 
 def kernel_cmdline(spec, seed):

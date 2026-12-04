@@ -242,6 +242,10 @@ def main(argv=None):
     print("%d tests, repeat %d, seeds %s, jobs %d, slots %d, host load scale %.1f, qemu icount %s" % (
         len(tests), ctx.repeat, ctx.seeds, jobs, slots.slot_count(), load.scale(), qemu.BASE_ICOUNT % ctx.shift),
         file=sys.stderr)
+    if qemu.SMP > 1:
+        probe = type("S", (), {"budget_s": 100})()
+        print("smp %d on %d host cores: MTTCG, guest time is host time, guest budgets x%.1f (cap %.0f)" % (
+            qemu.SMP, os.cpu_count() or 1, qemu.effective_budget(probe) / 100.0, qemu.SMP_BUDGET_CAP), file=sys.stderr)
     lock = threading.Lock()
     started = time.time()
 

@@ -4,6 +4,7 @@
  * wait4 status, sigaltstack and getsockopt-like out parameters on their own stack and heap buffers while forker threads fork nonstop. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -70,6 +71,22 @@ static void *copier(void *arg) {
     return 0;
 }
 
+/* One thread reads /dev/zero into a buffer in a tight loop (the kernel writes the page, the thread touches it again so it is private
+ * again) while siblings fork without pause: every read must return the full count and leave the buffer zero. */
+static void *reader(void *arg) {
+    static char buf[4096] __attribute__((aligned(4096)));
+    int fd = open("/dev/zero", O_RDONLY);
+
+    (void)arg;
+    for (int i = 0; i < 20000 && fd >= 0; i++) {
+        buf[i & 4095] = 1;                                  /* a write: the page is private to this process again */
+        if (read(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) { fail("tight read", -1); break; }
+        if (buf[i & 4095] != 0) { fail("tight read data", 0); break; }
+    }
+    if (fd >= 0) close(fd);
+    return 0;
+}
+
 int main(void) {
     cpu_set_t set;
     int n;
@@ -84,6 +101,17 @@ int main(void) {
     for (int i = 0; i < n; i++) pthread_join(c[i], 0);
     g_stop = 1;
     for (int i = 0; i < n; i++) pthread_join(f[i], 0);
+    CHECK(g_errors == 0);
+    g_stop = 0;                                              /* phase 2: one reader, three forkers */
+    pthread_t r, f3[3];
+
+    printf("thr_uaccess: tight read loop against 3 forking siblings\n");
+    fflush(stdout);
+    for (int i = 0; i < 3; i++) CHECK(pthread_create(&f3[i], 0, forker, 0) == 0);
+    CHECK(pthread_create(&r, 0, reader, 0) == 0);
+    pthread_join(r, 0);
+    g_stop = 1;
+    for (int i = 0; i < 3; i++) pthread_join(f3[i], 0);
     CHECK(g_errors == 0);
     REPORT("thr_uaccess");
 }
