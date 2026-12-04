@@ -121,10 +121,18 @@ def with_files(disk, files, out, fs="ext2"):
     return out
 
 
+def effective_budget(spec):
+    """Guest seconds the kernel's watchdog allows. With --smp N the guest clock is the host clock (MTTCG, no icount): N guest CPUs on fewer
+    host cores run slower by N / cores, and a busy host slows them further (load.scale()), so the budget grows by both."""
+    if SMP <= 1:
+        return spec.budget_s
+    return int(spec.budget_s * max(1.0, SMP / float(os.cpu_count() or 1)) * max(1.0, load.scale()))
+
+
 def kernel_cmdline(spec, seed):
     words = ["root=%s" % ("hda" if spec.profile == "ide" else "vda")] + (["rootfstype=fat"] if spec.fs == "fat" else []) + [
              "coal.seed=%d" % seed,
-             "coal.budget=%d" % spec.budget_s, "coal.test=" + ",".join(spec.argv)] + list(spec.cmdline)
+             "coal.budget=%d" % effective_budget(spec), "coal.test=" + ",".join(spec.argv)] + list(spec.cmdline)
     if spec.profile == "microvm":
         words.append("virtio_mmio.device=512@0xfeb02e00:28")
     return words
@@ -389,7 +397,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             verdict, detail = "CRASH", "no result line (QEMU %s)%s" % (
                 "exited %s" % proc.returncode, "; " + err[-1] if err else "")
         elif m.group(3) == "1":
-            verdict, detail = "TIMEOUT", "guest budget of %d s exceeded" % spec.budget_s
+            verdict, detail = "TIMEOUT", "guest budget of %d s exceeded" % effective_budget(spec)
         elif m.group(1) == "0":
             verdict = "PASS"
         else:

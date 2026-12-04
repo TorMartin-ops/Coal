@@ -48,6 +48,7 @@ static void *copier(void *arg) {
     for (int i = 0; i < ROUNDS; i++) {
         memset(stack_buf, i, sizeof(stack_buf));            /* touch the pages: they are private (writable) again */
         memset(heap_buf, i + 1, 4096);
+        if ((i % 100) == 0) { printf("thr_uaccess: copier round %d/%d\n", i, ROUNDS); fflush(stdout); }     /* a stall dump shows where it got to */
         if (write(fds[1], stack_buf, sizeof(stack_buf)) != (ssize_t)sizeof(stack_buf)) fail("write", -1);
         memset(back, 0, sizeof(back));
         if (read(fds[0], back, sizeof(back)) != (ssize_t)sizeof(back)) fail("read", -1);   /* the kernel writes a page that may be COW */
