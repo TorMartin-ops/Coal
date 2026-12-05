@@ -132,5 +132,20 @@ Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first 
    a regression test), and every
    recording is still verified by an immediate replay (`end()` fails and keeps the bundle if it does not replay).
 
+4. A recording did not replay when the host was busy (three busy-loop processes on two cores: 12 of 16 short sessions failed;
+   none with an idle host; also `replay/branches` and `replay/sessions` in a CI run next to other test jobs). Cause, shown with
+   gdb on a running QEMU: the failing recordings called `qemu_chr_fe_add_watch` from the 16550 transmit path (the passing ones
+   never did). QEMU's serial device writes the guest's output to its chardev one byte at a time; a unix stream socket charges
+   each of those writes as a buffer of its own (the send buffer holds a few hundred unread bytes), so a reader that is late by
+   one JSON reply makes the write fail with EAGAIN. The device then retries from a main-loop watch when the host drains the
+   socket, at a host-time dependent point that record/replay does not log, and the replay's next character write comes at a
+   different place ("Missing character write event"). The link of a recorded session is now a pair of FIFOs (`-serial
+   pipe:DIR/link`, `link.in` host to guest, `link.out` guest to host), whose capacity is raised to 1 MiB before QEMU starts
+   (`transport.make_pipe_link`): small writes merge, so a reader would have to be a megabyte behind. The same 4-exec session:
+   0 of 24 failures with six busy-loop processes. `replay/load_sessions` (16 sessions), `replay/load_run_bundles` and
+   `replay/load_branches` run under three nice-19 burners (`tools/harness/under_load.py`) and need 0 failures. Replays and
+   fork base VMs still use the unix socket (nothing is written to a replayed link that matters; the base VM is not recorded).
+   Limit: not impossible, only a megabyte away; a host reader that stalls for that much output would fail the same way.
+
 `replay/session_jobs` covers jobs and is part of the CI profile. Bundle size: `~/coal-bundles` keeps at most 50 bundles and
 `COAL_BUNDLE_MAX_MB` (default 1024) of them, newest first.

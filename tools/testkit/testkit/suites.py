@@ -97,6 +97,7 @@ def unit_tests():
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
+        host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "agentd_fuzz", [mcp + "test_agentd_fuzz.py"], 5, needs=("gcc",)),
         host("unit", "mcp_server", [mcp + "test_server.py"], 6, needs=("gcc",)),
@@ -170,7 +171,17 @@ def replay_tests():
                  tags=("replay",), qemu=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             # fork a recorded session after step 2: two children with different steps, each replayed alone five times
             host("replay", "branches", ["tools/harness/branch_test.py", "--build-dir", "{build}"], 300, tags=("replay",),
-                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M))]
+                 qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
+            # the same recordings with three busy-loop processes on the host: they must replay all the same
+            host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "tools/harness/session_load_test.py",
+                                             "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),
+                 qemu=True, needs=("qemu",), count=re.compile(r"^(ok) session", re.M)),
+            host("replay", "load_run_bundles", ["tools/harness/under_load.py", "--burners", "3", "--repeat", "2", "--",
+                                                 "tools/harness/replay_test.py", "--build-dir", "{build}"], 200, tags=("replay", "load"),
+                 qemu=True, needs=("qemu",), count=re.compile(r"^(ok) under", re.M)),
+            host("replay", "load_branches", ["tools/harness/under_load.py", "--burners", "3", "--", "tools/harness/branch_test.py",
+                                              "--build-dir", "{build}"], 400, tags=("replay", "load"),
+                 qemu=True, needs=("qemu",), count=re.compile(r"^(ok) under", re.M))]
 
 
 def conformance_tests():
@@ -247,7 +258,8 @@ def all_suites():
                fork_tests()),
          Suite("replay", "replay bundles: a command, or a session of steps over the agent link, recorded in a fresh guest replays with identical bytes and instruction count",
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",
-                "tools/harness/branch_test.py",
+                "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py",
+                "tools/coal-gateway/coal_gateway/transport.py",
                 SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
                replay_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",

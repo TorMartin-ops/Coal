@@ -253,7 +253,8 @@ def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
-            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode in ("record", "base") and link_wait else "off"),
+            "-serial", "file:" + os.path.join(d, "console.log"), "-serial", ("pipe:" + os.path.join(d, "link")) if mode == "record" else
+            "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "base" and link_wait else "off"),
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", ("shift=%d,sleep=on" % shift) if mode == "base" else "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")] + (
@@ -407,11 +408,13 @@ class Session:
         args = _session_qemu_args(self.qemu, self.dir, self.mode, self.kernel, self.disk, m["memory_mb"], m["seed"], m["shift"],
                                   SESSION_ARGS, link_wait=self.late_connect is None,
                                   incoming=self.snapshot["file"] if self.snapshot else None)
+        from .transport import make_pipe_link
+        pipe_fds = make_pipe_link(os.path.join(self.dir, "link")) if self.mode == "record" else None
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
                                      stderr=subprocess.STDOUT, start_new_session=True)
         sock = os.path.join(self.dir, "link.sock")
         end = time.monotonic() + 30
-        while not os.path.exists(sock) and time.monotonic() < end:
+        while pipe_fds is None and not os.path.exists(sock) and time.monotonic() < end:
             if self.proc.poll() is not None:
                 self._abort()
                 raise ToolError("QEMU exited at start; see %s/qemu.out" % self.dir)
@@ -421,7 +424,13 @@ class Session:
         # mid-boot replayed wrongly about one time in five).
         if self.late_connect is not None:
             time.sleep(self.late_connect)
-        self.client = AgentClient(parse_address("unix:" + sock))
+        if pipe_fds is not None:
+            from .transport import PipeTransport
+            tr = PipeTransport(os.path.join(self.dir, "link"), pipe_fds)
+            tr.alive = lambda: self.proc.poll() is None
+            self.client = AgentClient(tr)
+        else:
+            self.client = AgentClient(parse_address("unix:" + sock))
         self.client.transport.credit = 12
         end = time.monotonic() + 30
         while True:

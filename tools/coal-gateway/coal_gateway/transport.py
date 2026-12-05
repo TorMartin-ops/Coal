@@ -4,6 +4,9 @@ The agent protocol needs an ordered, reliable stream and nothing else, so a tran
 QEMU's COM2 chardev arrives as a unix or tcp socket; virtio-vsock is a socket of another family. The
 framing, request ids and everything above are the same for all of them.
 """
+import fcntl
+import os
+import select
 import socket
 import threading
 import time
@@ -107,11 +110,96 @@ class HybridVsockTransport(SocketTransport):
         self.sock.settimeout(None)
 
 
+PIPE_SIZE = 1 << 20     # F_SETPIPE_SZ ceiling for unprivileged users (fs.pipe-max-size)
+
+
+def make_pipe_link(base):
+    """Creates the two FIFOs of a QEMU `-serial pipe:BASE` link (BASE.in: host to guest, BASE.out: guest to host) and raises
+    their capacity. Returns the two descriptors, which must stay open until the guest is gone (they keep the pipes alive).
+
+    Why not a socket: the 16550 emulation writes the guest's output to the chardev one byte at a time, and a unix stream socket
+    charges every one of those writes as a separate buffer (~768 bytes of the send buffer for 1 byte). A reader that is late by a
+    few hundred bytes makes the write fail with EAGAIN, and QEMU then retries from a main-loop watch at a host-time-dependent
+    moment, which record/replay does not log: the recording no longer replays. A pipe merges small writes (64 KiB of output
+    before it is full, 1 MiB after F_SETPIPE_SZ)."""
+    fds = []
+    for suffix, flags in ((".in", os.O_RDWR), (".out", os.O_RDWR)):
+        path = base + suffix
+        if os.path.exists(path):
+            os.unlink(path)
+        os.mkfifo(path, 0o600)
+        fd = os.open(path, flags | os.O_NONBLOCK)
+        try:
+            fcntl.fcntl(fd, 1031, PIPE_SIZE)            # F_SETPIPE_SZ
+        except OSError:
+            pass
+        fds.append(fd)
+    return fds
+
+
+class PipeTransport(SocketTransport):
+    """The host end of a make_pipe_link() link. Reuses the credit flow control of SocketTransport through a socket-like adapter."""
+
+    def __init__(self, base, fds=None):
+        super().__init__(None, base)
+        self.fds = fds
+        self.alive = None            # callable: False once the guest is gone (a FIFO we hold never reaches end of file)
+
+    def connect(self, timeout=5.0):
+        self._sent = self._got = 0
+        if self.fds is None:
+            self.fds = make_pipe_link(self.address)
+        self.sock = self
+
+    def sendall(self, data):
+        fd = self.fds[0]
+        view = memoryview(data)
+        while view:
+            try:
+                n = os.write(fd, view)
+            except BlockingIOError:
+                select.select([], [fd], [], 0.5)
+                continue
+            view = view[n:]
+
+    def recv(self, n=65536):
+        if self.fds is None:
+            raise AttributeError("closed")
+        fd = self.fds[1]
+        while True:
+            if self.fds is None:
+                raise AttributeError("closed")
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if r:
+                try:
+                    return os.read(fd, n)
+                except BlockingIOError:
+                    continue
+            if self.alive is not None and not self.alive():
+                try:
+                    return os.read(fd, n)
+                except BlockingIOError:
+                    return b""
+
+    def shutdown(self, how):
+        pass
+
+    def close(self):
+        fds, self.fds, self.sock = self.fds, None, None
+        for fd in fds or ():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def parse_address(spec):
     """'unix:PATH', 'tcp:HOST:PORT', 'vsock:CID:PORT' or 'hvsock:PATH:PORT' -> a new, unconnected transport."""
     kind, _, rest = spec.partition(":")
     if kind == "unix" and rest:
         return SocketTransport(socket.AF_UNIX, rest)
+    if kind == "pipe" and rest:
+        return PipeTransport(rest)
     if kind == "hvsock":
         path, _, port = rest.rpartition(":")
         if path and port.isdigit():
