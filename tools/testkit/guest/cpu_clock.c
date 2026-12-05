@@ -41,18 +41,19 @@ int main(void) {
     CHECK(rusage_ns(RUSAGE_THREAD) - h0 >= wall * 9 / 10);
 
     struct sigaction sa = { .sa_handler = on_xcpu };
-    struct rlimit rl = { 1, 3 };
+    long used = ns_of(CLOCK_PROCESS_CPUTIME_ID);
+    /* limits relative to the CPU time the process has used so far: a slow kernel (the debug one, with glibc's start-up) has used seconds already */
+    rlim_t soft = (rlim_t)(used / 1000000000L) + 2;
+    struct rlimit rl = { soft, soft + 2 };
 
     sigaction(SIGXCPU, &sa, 0);
     CHECK(setrlimit(RLIMIT_CPU, &rl) == 0);
-    long used = ns_of(CLOCK_PROCESS_CPUTIME_ID), start = ns_of(CLOCK_MONOTONIC);
+    long start = ns_of(CLOCK_MONOTONIC), due = (long)soft * 1000000000L - used;
 
-    while (!g_xcpu && ns_of(CLOCK_MONOTONIC) - start < 4000000000L) { }
+    while (!g_xcpu && ns_of(CLOCK_MONOTONIC) - start < due + 3000000000L) { }
     long at = ns_of(CLOCK_MONOTONIC) - start;
 
     CHECK(g_xcpu);
-    /* the soft limit counts the CPU time of the process so far (about 0.3 s are used already): SIGXCPU is due after about 0.7 s more */
-    CHECK(at > 400000000L && at < 1500000000L);
-    (void)used;
+    CHECK(at > due - 100000000L && at < due + 1000000000L);     /* SIGXCPU when the soft limit is reached: not seconds late, not early */
     REPORT("cpu_clock");
 }

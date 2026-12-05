@@ -45,8 +45,14 @@ int main(void) {
         if (p == 0) {
             long a = g_page[0], b;
 
-            for (int i = 0; i < 50; i++) sched_yield();         /* the writer keeps going meanwhile */
-            b = g_page[0];
+            struct timespec c0, c1;                             /* the writer keeps going meanwhile: watch the page for 0.3 ms of guest time */
+
+            b = a;
+            clock_gettime(CLOCK_MONOTONIC, &c0);
+            do {
+                if (g_page[0] != a) b = g_page[0];
+                clock_gettime(CLOCK_MONOTONIC, &c1);
+            } while ((c1.tv_sec - c0.tv_sec) * 1000000000L + (c1.tv_nsec - c0.tv_nsec) < 300000L);
             _exit(a >= before && a == b ? 0 : 1);
         }
         if (p < 0) { bad++; break; }
@@ -63,7 +69,7 @@ int main(void) {
     g_stop = 1;
     pthread_join(w, 0);
     CHECK(bad == 0);
-    CHECK(round >= 200);                                        /* enough forks to mean something, even on a slow guest */
+    CHECK(round >= 100);                                        /* enough forks to mean something, even on the debug kernel (about 190 in 40 s there) */
     if (round < ROUNDS) printf("tlb_cow: stopped after %d of %d rounds\n", round, ROUNDS);
     REPORT("tlb_cow");
 }
