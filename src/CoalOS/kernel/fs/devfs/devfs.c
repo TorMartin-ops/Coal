@@ -56,6 +56,10 @@ static int devfs_open(void *fs, const char *path, int flags, mode_t mode, vnode_
     for (int i = 0; i < node_count; i++) {
         if (strcmp(nodes[i].name, path) != 0) continue;
         if ((flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
+        if (nodes[i].ops->open) {
+            int rc = nodes[i].ops->open(nodes[i].ops->priv);
+            if (rc < 0) return rc;
+        }
         v->data = &nodes[i];
         v->type = S_IFCHR;
         return 0;
@@ -63,7 +67,12 @@ static int devfs_open(void *fs, const char *path, int flags, mode_t mode, vnode_
     return (flags & O_CREAT) ? -EACCES : -ENOENT;
 }
 
-static int devfs_close(vnode_t *v) { return 0; }
+static int devfs_close(vnode_t *v) {
+    struct devfs_node *n = v->data;
+
+    if (n && n->ops && n->ops->close) n->ops->close(n->ops->priv);
+    return 0;
+}
 
 static const devfs_char_ops_t *ops_of(vnode_t *v) {
     return v->data ? ((struct devfs_node *)v->data)->ops : NULL;

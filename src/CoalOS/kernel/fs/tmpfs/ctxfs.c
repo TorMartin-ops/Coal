@@ -9,7 +9,7 @@
  * Commands written by the agent (a byte stream: a text line, then for fill the payload; write(2) may deliver it in pieces):
  *   lazy <fd> <size> <token>\n          mark the tmpfs file open on <fd> as lazy with this size
  *   fill <token> <offset> <len>\n<len bytes>   store data in the file (size untouched)
- *   done <token> <status>\n             status 0: the file is complete; else the open fails with EIO
+ *   done <token> <errno>\n             0: the file is complete; else the open fails with that error (EIO, ESTALE ...)
  * Reading gives "<token>\n" lines, one per file somebody is waiting for.
  *
  * Root only (the device is 0666 in devfs, so the check is here). Tokens are chosen by the agent and index a table.
@@ -29,6 +29,7 @@
 #define RING 1024u
 
 static spinlock_t lock;
+static int agents;                              /* open /dev/ctxfs descriptions (root only) */
 static bool lock_ready;
 static struct inode **slot;                     /* token -> inode (no reference; tmpfs_evict clears it) */
 static uint32_t ring[RING], rhead, rtail;
@@ -55,9 +56,10 @@ void ctxfs_forget(uint32_t token) {
 }
 
 /** Called by tmpfs_open for a lazy file. Returns 0 when the data is there, -EIO when the agent failed, -EINTR on a signal. */
-int ctxfs_fetch(struct inode *i, uint32_t token, volatile uint8_t *state) {
+int ctxfs_fetch(struct inode *i, uint32_t token, volatile uint8_t *state, volatile int *err) {
     ensure();
     uintptr_t fl = spinlock_acquire_irqsave(&lock);
+    if (*state == 1 && !agents) { spinlock_release_irqrestore(&lock, fl); return -EIO; }     /* no agent to ask: fail, do not sleep */
     if (*state == 1) {                          /* nobody asked yet */
         if (((rhead + 1) % RING) == rtail) { spinlock_release_irqrestore(&lock, fl); return -EAGAIN; }
         *state = 2;
@@ -69,7 +71,7 @@ int ctxfs_fetch(struct inode *i, uint32_t token, volatile uint8_t *state) {
     while (*state == 2) {
         if (drv_wait_locked(&done_q, &lock)) { spinlock_release_irqrestore(&lock, fl); return -EINTR; }
     }
-    int rc = *state == 3 ? 0 : -EIO;
+    int rc = *state == 3 ? 0 : -(*err ? *err : EIO);
     if (*state == 4) *state = 1;                /* failed: the next open asks again */
     spinlock_release_irqrestore(&lock, fl);
     return rc;
@@ -165,7 +167,7 @@ static int command(void) {
             return 0;
         }
         uintptr_t fl = spinlock_acquire_irqsave(&lock);
-        tmpfs_lazy_finish(i, a == 0);
+        tmpfs_lazy_finish(i, (int)a);
         drv_wake_all(&done_q);
         spinlock_release_irqrestore(&lock, fl);
         iput(i);
@@ -207,6 +209,31 @@ static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
     return rc ? rc : (ssize_t)len;
 }
 
-static const devfs_char_ops_t ctx_ops = { ctx_read, ctx_write, NULL, NULL, (10 << 8) | 251, ctx_poll, ctx_poll_seq };
+static int ctx_open(void *priv) {
+    if (!cred_is_root(get_current_process())) return -EPERM;
+    ensure();
+    uintptr_t fl = spinlock_acquire_irqsave(&lock);
+    agents++;
+    spinlock_release_irqrestore(&lock, fl);
+    return 0;
+}
+
+/* The last agent went away (it exited, crashed or was killed): nobody will answer. Every open that waits fails with EIO and
+ * the requests nobody read are dropped, so no task sleeps in open() for ever. */
+static void ctx_close(void *priv) {
+    uintptr_t fl = spinlock_acquire_irqsave(&lock);
+    if (--agents <= 0) {
+        agents = 0;
+        rhead = rtail = 0;
+        if (slot)
+            for (uint32_t t = 1; t < CTX_SLOTS; t++)
+                if (slot[t] && tmpfs_lazy_waiting(slot[t])) tmpfs_lazy_finish(slot[t], EIO);
+        drv_wake_all(&done_q);
+    }
+    spinlock_release_irqrestore(&lock, fl);
+    reset_write();
+}
+
+static const devfs_char_ops_t ctx_ops = { ctx_read, ctx_write, NULL, NULL, (10 << 8) | 251, ctx_poll, ctx_poll_seq, ctx_open, ctx_close };
 
 int ctxfs_init(void) { ensure(); return devfs_register_char("ctxfs", &ctx_ops); }

@@ -41,6 +41,7 @@ struct tmp_file {                               /* priv of a regular file */
     uint64_t high;                              /* one past the highest page index ever allocated */
     uint32_t lazy_token;                        /* context mount file (ctxfs.c): the agent's token, 0 when not lazy */
     volatile uint8_t lazy;                      /* 0 not lazy, 1 stub, 2 data requested, 3 filled, 4 the agent failed */
+    volatile int lazy_err;                      /* errno of the failure (state 4) */
 };
 
 static const struct inode_ops tmpfs_iops;
@@ -313,7 +314,7 @@ static int tmpfs_open(struct dentry *d, int flags, vnode_t *v) {
             if ((flags & O_TRUNC) && (flags & O_ACCMODE) != O_RDONLY) {
                 f->lazy = 3;
             } else {
-                int rc = ctxfs_fetch(i, f->lazy_token, &f->lazy);
+                int rc = ctxfs_fetch(i, f->lazy_token, &f->lazy, &f->lazy_err);
 
                 if (rc) return rc;
             }
@@ -373,10 +374,18 @@ int tmpfs_lazy_fill(struct inode *i, uint64_t off, const void *data, size_t len)
     return 0;
 }
 
-void tmpfs_lazy_finish(struct inode *i, bool ok) {
+void tmpfs_lazy_finish(struct inode *i, int err) {
     struct tmp_file *f = i->priv;
 
-    if (f->lazy == 2) f->lazy = ok ? 3 : 4;
+    if (f->lazy == 2) {
+        f->lazy_err = err;
+        f->lazy = err ? 4 : 3;
+    }
+}
+
+/* Every file somebody waits for fails with err (the agent went away). */
+bool tmpfs_lazy_waiting(struct inode *i) {
+    return S_ISREG(i->mode) && i->ops == &tmpfs_iops && ((struct tmp_file *)i->priv)->lazy == 2;
 }
 
 static const struct inode_ops tmpfs_iops = {

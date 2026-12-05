@@ -155,6 +155,9 @@ class FakeGuest:
             d = base64.b64decode(f["data"])
             self.got[hashlib.sha256(d).hexdigest()] = d
             return {}
+        if op == "ctx.refuse":
+            self.refused = f
+            return {}
         raise AssertionError(op)
 
 
@@ -165,7 +168,8 @@ class MountsTest(Base):
         cm = context.ContextMounts(g, roots=[self.root], cas=self.cas)
         r = cm.mount(self.root, "proj")
         self.assertEqual(r["root_id"], g and context.root_id(context.scan(self.root, roots=[self.root])["entries"]))
-        self.assertIn(b"f\t644\t26\tmain.c\t\t", g.text)
+        self.assertIn(b"\tmain.c\t\t", g.text)
+        self.assertIn(b"f\t644\t26\t", g.text)
         big = next(e for e in cm.mounts["proj"].manifest["entries"] if e["path"] == "big.bin")
         for sha in big["chunks"][:2]:
             for fn in g.listeners:
@@ -183,6 +187,16 @@ class MountsTest(Base):
             time.sleep(0.02)
         self.assertEqual(len(g.got), 2)
         self.assertIn("not in the manifest", cm.errors[0])
+        put(self.root, "main.c", b"changed after the mount\n")       # the host refuses what changed since the scan, at once
+        msha = next(e for e in cm.mounts["proj"].manifest["entries"] if e["path"] == "main.c")["chunks"][0]
+        g.refused = None
+        for fn in g.listeners:
+            fn({"event": "ctx.need", "mount": "proj", "sha": msha})
+        for _ in range(100):
+            if getattr(g, "refused", None):
+                break
+            time.sleep(0.02)
+        self.assertEqual((g.refused["path"], g.refused["stream"], g.refused["mode"]), (msha, "changed", 116))
         cm.close()
         with self.assertRaises(ToolError):
             context.ContextMounts(g, roots=[self.t + "/nowhere"], cas=self.cas).mount(self.root, "x")

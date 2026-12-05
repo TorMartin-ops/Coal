@@ -17,6 +17,8 @@ typedef struct devfs_char_ops {
     uint32_t rdev;                      /* (major << 8) | minor, shown by stat */
     uint32_t (*poll)(void *priv);       /* POLLIN/POLLOUT bits; NULL = always ready */
     uint64_t (*poll_seq)(void *priv);   /* changes whenever the device may have become newly ready (edge-triggered epoll) */
+    int      (*open)(void *priv);       /* an open of the node; a negative value refuses it */
+    void     (*close)(void *priv);      /* the last close of an open file description */
 } devfs_char_ops_t;
 
 /**

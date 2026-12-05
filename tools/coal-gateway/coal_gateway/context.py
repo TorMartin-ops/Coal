@@ -96,9 +96,9 @@ TYPE_CODE = {"dir": "d", "file": "f", "symlink": "l"}
 
 
 def entry_line(e):
-    """One manifest line, the text the guest parses and hashes: type, octal mode, size, path, symlink target, chunk hashes."""
-    return "%s\t%o\t%d\t%s\t%s\t%s\n" % (TYPE_CODE[e["type"]], e["mode"], e["size"] if e["type"] != "symlink" else 0, e["path"],
-                                          e.get("target", ""), ",".join(e.get("chunks", [])))
+    """One manifest line, the text the guest parses and hashes: type, octal mode, size, mtime (s), path, symlink target, chunk hashes."""
+    return "%s\t%o\t%d\t%d\t%s\t%s\t%s\n" % (TYPE_CODE[e["type"]], e["mode"], e["size"] if e["type"] != "symlink" else 0,
+                                                 e.get("mtime", 0), e["path"], e.get("target", ""), ",".join(e.get("chunks", [])))
 
 
 def manifest_text(entries):
@@ -163,7 +163,7 @@ def scan(root, allow=(), exclude=(), roots=None):
                     continue
                 entries.append({"path": r, "type": "symlink", "target": target, "mode": 0o777, "size": len(target)})
             elif is_dir:
-                entries.append({"path": r, "type": "dir", "mode": stat.S_IMODE(st.st_mode), "size": 0})
+                entries.append({"path": r, "type": "dir", "mode": stat.S_IMODE(st.st_mode), "size": 0, "mtime": int(st.st_mtime)})
                 walk(p, r)
             elif stat.S_ISREG(st.st_mode):
                 if st.st_size > MAX_FILE:
@@ -176,7 +176,7 @@ def scan(root, allow=(), exclude=(), roots=None):
                     continue
                 total += st.st_size
                 entries.append({"path": r, "type": "file", "mode": 0o755 if st.st_mode & 0o111 else 0o644,
-                                "size": st.st_size, "chunks": chunks, "sha256": whole})
+                                "size": st.st_size, "mtime": int(st.st_mtime), "chunks": chunks, "sha256": whole})
             else:
                 skip("special file")
 
@@ -262,6 +262,7 @@ class ContextMounts:
         self.q = queue.Queue()
         self.errors = []
         self.fetched_events = 0
+        self.hold = None                                 # test hook: an Event the worker waits for before answering
         client.add_listener(self._event)
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -274,15 +275,25 @@ class ContextMounts:
             msg = self.q.get()
             if msg is None:
                 return
+            sha = str(msg.get("sha"))
             try:
+                if self.hold is not None:
+                    self.hold.wait()
                 m = self.mounts.get(msg.get("mount"))
                 if m is None:
                     raise ToolError("the guest asked for a chunk of unknown mount %r" % msg.get("mount"))
-                data = m.chunk(str(msg.get("sha")))
+                data = m.chunk(sha)
                 self.client.request("ctx.data", timeout=60, data=base64.b64encode(data).decode())
                 self.fetched_events += 1
-            except Exception as e:                       # noqa: BLE001 - the guest times the file out; keep the reason
+            except Exception as e:                       # noqa: BLE001 - tell the guest at once; keep the reason
                 self.errors.append(str(e))
+                text = str(e)
+                why, code = ("changed", 116) if "changed" in text else ("denied", 13) if "allowlist" in text or "no longer lies" in text \
+                    else ("unknown", 5) if "not in the manifest" in text or "unknown mount" in text else ("unreadable", 5)
+                try:
+                    self.client.request("ctx.refuse", timeout=30, path=sha, stream=why, mode=code)
+                except Exception as e2:                  # noqa: BLE001 - the guest's own timeout still ends the wait
+                    self.errors.append("refusal not delivered: %s" % e2)
 
     def close(self):
         self.q.put(None)
@@ -309,6 +320,11 @@ class ContextMounts:
         if r.get("root_id") != manifest["root_id"]:
             raise ToolError("the guest computed root %s, the host %s" % (r.get("root_id"), manifest["root_id"]))
         self.mounts[name] = mt
+        if any(e["path"] == ".git" for e in manifest["entries"]):
+            # git compares what a stat says with its index; the stubs carry the host's mtime and size, so "minimal" (mtime, size) is
+            # what keeps `git status` from opening every file. System-wide in the guest, so the mount's .git/config can stay private.
+            conf = "[core]\n\tcheckStat = minimal\n\ttrustctime = false\n\tfileMode = true\n[safe]\n\tdirectory = *\n"
+            self.client.request("fs.write", timeout=30, path="/etc/gitconfig", data=base64.b64encode(conf.encode()).decode(), mode=0o644)
         out = mt.summary()
         out["guest_path"] = r.get("root", "/ctx/" + name)
         return out

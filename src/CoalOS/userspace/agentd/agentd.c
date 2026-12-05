@@ -1988,7 +1988,7 @@ static void sha_field(char *x, size_t cap, const char *name, const void *p, size
 
 struct cmount { int used, ended; char name[40], root[64]; struct sha run; unsigned long long bytes; u32 files, first, last, bad; char root_hex[65]; };
 struct cent { u32 path_off, size, chunk0, nchunks; u8 mount, state; };      /* state: 0 dir/link, 1 stub, 2 filled */
-struct cpend { int used, failed; u32 ent, next, remaining; long deadline; u32 flight[CTX_WINDOW]; int nflight; };
+struct cpend { int used, failed, err; const char *why; u32 ent, next, remaining; long deadline; u32 flight[CTX_WINDOW]; int nflight; };
 
 static struct cmount cmounts[CTX_MOUNTS];
 static struct cent *cents;
@@ -2052,17 +2052,25 @@ static long ctx_cmd(const char *verb, unsigned long a, unsigned long b, unsigned
     return SYS3(SYS_WRITE, ctx_fd, ctx_wbuf, k + n);
 }
 
+/* The file's modification time is the host's: git and make compare it (a stub with the time of its creation would look changed). */
+static void ctx_utime(const char *path, long sec) {
+    long ts[4] = { sec, 0, sec, 0 };                    /* atime, mtime as struct timespec */
+    SYS4(SYS_UTIMENSAT, -100, path, ts, 0);
+}
+
 /* One manifest line (NUL-terminated, tabs kept) -> an object in the tree. Returns 0 or an error text. */
 static const char *ctx_line(struct cmount *m, int mi, char *line) {
-    char *f[6]; int nf = 0;
+    char *f[7]; int nf = 0;
     f[nf++] = line;
-    for (char *p = line; *p && nf < 6; p++) if (*p == '\t') { *p = 0; f[nf++] = p + 1; }
-    if (nf != 6 || !f[0][0] || f[0][1]) return "malformed manifest line";
+    for (char *p = line; *p && nf < 7; p++) if (*p == '\t') { *p = 0; f[nf++] = p + 1; }
+    if (nf != 7 || !f[0][0] || f[0][1]) return "malformed manifest line";
     char t = f[0][0];
     u32 mode = 0, size = 0;
+    long mtime = 0;
     for (char *p = f[1]; *p; p++) { if (*p < '0' || *p > '7') return "bad mode"; mode = mode * 8 + (u32)(*p - '0'); }
     for (char *p = f[2]; *p; p++) { if (*p < '0' || *p > '9') return "bad size"; size = size * 10 + (u32)(*p - '0'); }
-    char *path = f[3];
+    for (char *p = f[3]; *p; p++) { if (*p < '0' || *p > '9') return "bad time"; mtime = mtime * 10 + (*p - '0'); }
+    char *path = f[4];
     size_t pl = slen(path);
     if (!pl || path[0] == '/' || pl > 300) return "bad path";
     for (size_t i = 0; i < pl; i++)
@@ -2079,11 +2087,11 @@ static const char *ctx_line(struct cmount *m, int mi, char *line) {
         if (rc < 0 && rc != -17) return "mkdir failed";
         SYS2(SYS_CHMOD, full, mode);
     } else if (t == 'l') {
-        long rc = SYS2(SYS_SYMLINK, f[4], full);
+        long rc = SYS2(SYS_SYMLINK, f[5], full);
         if (rc < 0) return "symlink failed";
     } else if (t == 'f') {
         u32 want = (size + CTX_CHUNK - 1) / CTX_CHUNK, got = 0;
-        const char *c = f[5];
+        const char *c = f[6];
         if (n_chunks + want > CTX_CHUNKS) return "too many chunks";
         e->chunk0 = n_chunks;
         while (*c) {
@@ -2104,6 +2112,7 @@ static const char *ctx_line(struct cmount *m, int mi, char *line) {
         } else e->state = 2;
         SYS1(SYS_CLOSE, fd);
         SYS2(SYS_CHMOD, full, mode);
+        ctx_utime(full, mtime);
         m->files++;
     } else return "unknown entry type";
     n_ents++; m->last = n_ents;
@@ -2201,13 +2210,14 @@ static void ctx_refill(struct cpend *p) {
 
 static void ctx_finish(struct cpend *p, int ok) {
     struct cent *e = &cents[p->ent];
-    ctx_cmd("done", p->ent + 1, ok ? 0 : 1, (unsigned long)-1, NULL, 0);
+    ctx_cmd("done", p->ent + 1, ok ? 0 : (unsigned long)p->err, (unsigned long)-1, NULL, 0);
     if (ok) e->state = 2; else cmounts[e->mount].bad++;
     char x[160] = "", nb[24];
     sha_field(x, sizeof x, "path", ctx_path(p->ent), slen(ctx_path(p->ent)));
     cat(x, sizeof x, " size="); fmt_u64(nb, e->size); cat(x, sizeof x, nb);
     char id[24]; fmt_u(id, p->ent + 1);
-    audit_x(ok ? "ctx.fetch" : "ctx.fetch.bad", id, NULL, 0, NULL, 0, x);
+    if (!ok) { cat(x, sizeof x, " reason="); cat(x, sizeof x, p->why ? p->why : "timeout"); }
+    audit_x(ok ? "ctx.fetch" : p->why ? "ctx.refused" : "ctx.fetch.bad", id, NULL, 0, NULL, 0, x);
     p->used = 0;
 }
 
@@ -2223,8 +2233,9 @@ static void ctx_service(void) {
         struct cent *e = &cents[tok - 1];
         struct cpend *p = NULL;
         for (int k = 0; k < CTX_PENDING; k++) if (!cpend[k].used) { p = &cpend[k]; break; }
-        if (!p || e->state != 1) { ctx_cmd("done", tok, e->state == 2 ? 0 : 1, (unsigned long)-1, NULL, 0); continue; }
+        if (!p || e->state != 1) { ctx_cmd("done", tok, e->state == 2 ? 0 : 11, (unsigned long)-1, NULL, 0); continue; }
         mzero(p, sizeof *p);
+        p->err = 5;                                      /* EIO unless the host says why */
         p->used = 1; p->ent = tok - 1; p->remaining = e->nchunks; p->deadline = now_ms() + CTX_TIMEOUT_MS;
         ctx_refill(p);
     }
@@ -2280,6 +2291,28 @@ static void op_ctx_data(const struct req *r) {
     }
 }
 
+/* ctx.refuse: the host will not send a chunk (the file changed since the mount, it is not served, it cannot be read). The files
+ * waiting for it fail at once with the error the host names (mode: errno; stream: a one-word reason for the audit line). */
+static void op_ctx_refuse(const struct req *r) {
+    static const char *const reasons[] = { "changed", "denied", "unreadable", "unknown" };
+    if (!cents || !r->path || slen(r->path) != 64) return bad(r, "path must be the sha256 of the chunk");
+    u8 want[32];
+    for (int i = 0; i < 32; i++) { int b = hex2(r->path + 2 * i); if (b < 0) return bad(r, "bad sha256"); want[i] = (u8)b; }
+    const char *why = "unreadable";
+    for (size_t k = 0; r->stream && k < sizeof reasons / sizeof reasons[0]; k++) if (seq(r->stream, reasons[k])) why = reasons[k];
+    long err = r->mode > 0 && r->mode < 200 ? r->mode : 5;
+    int n = 0;
+    for (int k = 0; k < CTX_PENDING; k++) {
+        struct cpend *p = &cpend[k];
+        if (!p->used) continue;
+        struct cent *e = &cents[p->ent];
+        for (int f = 0; f < p->nflight; f++)
+            if (!mcmp(chash + (size_t)(e->chunk0 + p->flight[f]) * 32, want, 32)) { p->err = (int)err; p->why = why; ctx_finish(p, 0); n++; break; }
+    }
+    ok_begin(r); put_kv_num("refused", n); put('}');
+    send_out();
+}
+
 static void op_ctx_status(const struct req *r) {
     struct cmount *m = r->cmd ? ctx_find(r->cmd) : NULL;
     if (!m) return bad(r, "no such mount");
@@ -2306,7 +2339,7 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
     { "fs.list", op_fs_list }, { "fs.mkdir", op_fs_mkdir }, { "fs.remove", op_fs_remove },
     { "sys.ps", op_sys_ps }, { "sys.info", op_sys_info },
     { "ctx.begin", op_ctx_begin }, { "ctx.add", op_ctx_add }, { "ctx.end", op_ctx_end },
-    { "ctx.data", op_ctx_data }, { "ctx.status", op_ctx_status },
+    { "ctx.data", op_ctx_data }, { "ctx.refuse", op_ctx_refuse }, { "ctx.status", op_ctx_status },
 };
 
 /* What a replay needs to check a request that changes guest state, without the host: the request line carries sha256 of the
@@ -2316,7 +2349,7 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
 static int mutating_op(const char *op) {
     return seq(op, "exec") || seq(op, "spawn") || seq(op, "cancel") || seq(op, "job.signal") || seq(op, "job.release") ||
            seq(op, "fs.write") || seq(op, "fs.mkdir") || seq(op, "fs.remove") || seq(op, "ctx.begin") ||
-           seq(op, "ctx.add") || seq(op, "ctx.end") || seq(op, "ctx.data");
+           seq(op, "ctx.add") || seq(op, "ctx.end") || seq(op, "ctx.data") || seq(op, "ctx.refuse");
 }
 
 static void sha_field(char *x, size_t cap, const char *name, const void *p, size_t n) {
