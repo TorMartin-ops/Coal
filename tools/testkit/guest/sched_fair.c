@@ -1,0 +1,77 @@
+/* Fair share against a fork/exit storm: one CPU-bound thread first runs alone (so it is the one with the most CPU time behind it), then three
+ * threads fork and reap children without pause. In every window of 100 ms of the storm the CPU-bound thread must get a fair part of the CPU:
+ * with 4 runnable threads on one CPU 25 ms, the test asks for 10 ms. A thread that stays ineligible in the run queue (its virtual runtime
+ * never passed by the average, because exiting children take their time with them) would fail it. */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "check.h"
+
+#define WINDOW_NS  100000000L
+#define ALONE_S    2
+#define STORM_S    6
+#define MIN_NS     10000000L
+
+static volatile int g_stop;
+static volatile long g_forks;
+
+static long ns_of(clockid_t c) {
+    struct timespec ts;
+
+    clock_gettime(c, &ts);
+    return ts.tv_sec * 1000000000L + ts.tv_nsec;
+}
+
+static void *forker(void *arg) {
+    (void)arg;
+    while (!g_stop) {
+        pid_t p = fork();
+
+        if (p == 0) _exit(0);
+        if (p > 0) { waitpid(p, 0, 0); __atomic_fetch_add(&g_forks, 1, __ATOMIC_RELAXED); }
+        else sched_yield();
+    }
+    return 0;
+}
+
+/* Spins for `seconds`; returns the number of windows in which it got less than MIN_NS of CPU (-1 if `check` is 0), the worst one in *worst. */
+static int spin(int seconds, int check, long *worst) {
+    long wall0 = ns_of(CLOCK_MONOTONIC), cpu0 = ns_of(CLOCK_THREAD_CPUTIME_ID), end = wall0 + seconds * 1000000000L;
+    int bad = 0;
+
+    *worst = WINDOW_NS;
+    while (wall0 < end) {
+        long wall = ns_of(CLOCK_MONOTONIC);
+
+        if (wall - wall0 >= WINDOW_NS) {
+            long cpu = ns_of(CLOCK_THREAD_CPUTIME_ID);
+
+            if (check && cpu - cpu0 < *worst) *worst = cpu - cpu0;
+            if (check && cpu - cpu0 < MIN_NS) bad++;
+            wall0 = wall;
+            cpu0 = cpu;
+        }
+    }
+    return bad;
+}
+
+int main(void) {
+    pthread_t f[3];
+    long worst;
+    int bad;
+
+    spin(ALONE_S, 0, &worst);
+    for (int i = 0; i < 3; i++) CHECK(pthread_create(&f[i], 0, forker, 0) == 0);
+    bad = spin(STORM_S, 1, &worst);
+    g_stop = 1;
+    for (int i = 0; i < 3; i++) pthread_join(f[i], 0);
+    if (bad) printf("sched_fair: %d windows of 100 ms with less than 10 ms of CPU for the CPU-bound thread (worst %ld us)\n", bad, worst / 1000);
+    CHECK(bad == 0);
+    CHECK(g_forks > 0);
+    REPORT("sched_fair");
+}

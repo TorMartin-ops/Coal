@@ -305,6 +305,40 @@ static void unplace(struct runq *q, tcb_t *t) {
 
 uint64_t g_switch_count;
 
+
+#ifdef COAL_DEBUG_KERNEL
+/* The run queue's counters against its trees (debug kernel): every runnable task of this CPU but the running one is in a tree, and nr, load and lag_sum
+ * are the sums over the trees plus the running task (which is in the sums from its placement until schedule() unplaces it). A task counted in one
+ * and not the other makes V, and with it eligibility, wrong: a task can then stay ineligible, or run too long. */
+static void check_queue(struct runq *q, const tcb_t *cur, const char *where) {
+    uint32_t n = 0, load = 0;
+    int64_t sum = 0;
+
+    for (int k = 0; k < 2; k++) {
+        for (struct rb_node *x = rb_tree_first(k ? &q->pending : &q->ready); x; x = rb_node_next(x)) {
+            const tcb_t *t = rb_entry(x, tcb_t, rb);
+
+            n++;
+            load += t->weight;
+            sum += (int64_t)t->weight * offset(q, t);
+            if (t->queue != (k ? RQ_PENDING : RQ_READY)) KERNEL_PANIC_HALT("sched: a task in a tree has the wrong queue mark");
+        }
+    }
+    if (cur && !IS_IDLE(cur)) {
+        load += cur->weight;
+        sum += (int64_t)cur->weight * offset(q, cur);
+    }
+    if (n != q->nr || load != q->load || sum != q->lag_sum) {
+        LOG_ERROR("run queue corrupt at %s: nr %u/%u load %u/%u lag_sum %ld/%ld (counters/trees+running), running tid %u state %d", where, q->nr, n,
+                  q->load, load, (long)q->lag_sum, (long)sum, cur ? (unsigned)cur->process->pid : 0, cur ? (int)cur->state : -1);
+        KERNEL_PANIC_HALT("sched: run queue sums do not match its trees");
+    }
+}
+#define CHECK_QUEUE(q, cur, where) check_queue(q, cur, where)
+#else
+#define CHECK_QUEUE(q, cur, where) ((void)0)
+#endif
+
 void scheduler_log_state(void) {
     tcb_t *r = first(&rq.ready), *p = first(&rq.pending);
     uint32_t n = 0, load = 0;
@@ -390,6 +424,7 @@ void schedule(void) {
         KERNEL_PANIC_HALT("sched: picked a task that is still on another CPU");
 
     start_running(&rq, next, now);
+    CHECK_QUEUE(&rq, next, "schedule");
     if (next != prev) {
         next->exec_start = now;
         switch_to(prev, next);                       /* returns with the lock released (finish_switch) */
@@ -527,6 +562,7 @@ static void enqueue_task(tcb_t *t, bool is_new) {
     place(q, t, is_new);
     t->state = TASK_READY;
     queue_add(q, t);
+    if (t->cpu == this_cpu()->id) CHECK_QUEUE(q, g_current, "enqueue");
     rq_unlock_irqrestore(q, flags);
     if (t->cpu == this_cpu()->id) {
         check_preempt();
