@@ -754,6 +754,8 @@ def fork_session(build_dir, parent_dir, after_step=None, timeout=600):
     m = load(parent_dir)
     if m.get("kind") != "session" or "console_sha256" not in m:
         raise ToolError("%s is not a finished session bundle" % parent_dir)
+    if m.get("context") and any(st["op"] == "ctx.mount" for st in (m["steps"] if after_step is None else m["steps"][:after_step])):
+        raise ToolError("this session mounted host context; forking it needs the mount re-run from the stored manifest (not built yet)")
     steps = m["steps"] if after_step is None else m["steps"][:after_step]
     if after_step is not None and not 0 <= after_step <= len(m["steps"]):
         raise ToolError("the session has %d steps, cannot fork after step %s" % (len(m["steps"]), after_step))
