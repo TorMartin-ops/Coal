@@ -8,6 +8,7 @@ import fcntl
 import os
 import select
 import socket
+import termios
 import threading
 import time
 
@@ -143,6 +144,7 @@ class PipeTransport(SocketTransport):
     def __init__(self, base, fds=None):
         super().__init__(None, base)
         self.fds = fds
+        self.backlog = 0             # largest number of unread guest output bytes seen in the FIFO
         self.alive = None            # callable: False once the guest is gone (a FIFO we hold never reaches end of file)
 
     def connect(self, timeout=5.0):
@@ -171,6 +173,11 @@ class PipeTransport(SocketTransport):
                 raise AttributeError("closed")
             r, _, _ = select.select([fd], [], [], 0.2)
             if r:
+                try:
+                    pend = fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0")
+                    self.backlog = max(self.backlog, int.from_bytes(pend, "little"))
+                except OSError:
+                    pass
                 try:
                     return os.read(fd, n)
                 except BlockingIOError:

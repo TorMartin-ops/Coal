@@ -244,6 +244,7 @@ def replay(build_dir, d):
 
 # --- sessions: several steps over the agent link, in one recording --------------------------------------------------
 
+PIPE_BACKLOG_WARN = 512 << 10
 SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
 
 
@@ -666,6 +667,9 @@ class Session:
         v = replay_session(self.build_dir, self.dir)
         if not v["identical"]:
             m["error"] = "the recording does not replay: " + "; ".join(v["differences"])
+            backlog = getattr(getattr(self.client, "transport", None), "backlog", 0)
+            if backlog > PIPE_BACKLOG_WARN:        # the host fell far behind reading the guest's output: the FIFO may have filled
+                m["error"] += " (the host reader was %d bytes behind on the link FIFO; a full FIFO makes QEMU retry the write at a host-dependent time)" % backlog
             _write(self.dir, m)
             raise ToolError("%s; bundle kept in %s" % (m["error"], self.dir))
         m["dir"] = self.dir
