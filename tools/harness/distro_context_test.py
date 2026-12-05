@@ -157,6 +157,27 @@ def main():
             hostcalc = fh.read()
         check("a guest write is visible to git in the guest and does not reach the host", "calc.c" in out and "guest-only" not in hostcalc, out + err)
 
+
+        # --- write-back on the real tree: decided by content, the diff reviewed, then applied with a backup ---
+        orig_test = open(os.path.join(proj, "tests", "test_calc.py"), "rb").read()
+        rc, out, err = sh("printf 'Z' | dd of=/ctx/proj/tests/test_calc.py bs=1 seek=0 conv=notrunc 2>/dev/null; touch -d @1700000000 /ctx/proj/tests/test_calc.py; "
+                          "stat -c '%s %Y' /ctx/proj/tests/test_calc.py")
+        check("the edit keeps the size and the mtime", out.split() == [str(len(orig_test)), "1700000000"], out + err)
+        d = cm.diff("proj")
+        got = {c["path"]: c["status"] for c in d["changes"]}
+        check("the diff finds the same-size edit with a restored mtime and the guest-only edit",
+              got.get("tests/test_calc.py") == "modified" and got.get("csrc/calc.c") == "modified", str(sorted(got.items())[:12]))
+        check("the build products are new files, untouched stubs are not in the diff", got.get("csrc/app") == "added" and not any(p.startswith("docs/") for p in got), str(sorted(got)[:12]))
+        check("the diff shows the byte that changed", "Zmport sys" in d["diff"] or "+Z" in d["diff"], d["diff"][:400])
+        rec = cm.apply("proj", d["diff_sha256"], paths=["tests/test_calc.py", "csrc/calc.c"], who="distro/context test")
+        with open(os.path.join(proj, "tests", "test_calc.py"), "rb") as fh:
+            applied = fh.read()
+        with open(os.path.join(proj, "tests", "test_calc.py.coal-orig"), "rb") as fh:
+            kept = fh.read()
+        check("the host has the guest's bytes and the replaced file is kept", applied[:1] == b"Z" and applied[1:] == orig_test[1:] and kept == orig_test, "%r" % applied[:20])
+        with open(os.path.join(proj, "csrc", "calc.c")) as fh:
+            check("the guest-only line reached the host only through the apply", "guest-only" in fh.read() and len(rec["applied"]) == 2)
+
         put(proj, "docs/doc007.txt", ("doCumentation line 7\n") * 80)       # same size, other bytes: changed after the scan
         t0 = time.time()
         rc, out, err = sh("cat /ctx/proj/docs/doc007.txt | head -c 20; echo rc=$?", 60)
