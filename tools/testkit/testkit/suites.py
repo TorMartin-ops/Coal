@@ -182,6 +182,9 @@ def replay_tests():
             # fork a recorded session after step 2: two children with different steps, each replayed alone five times
             host("replay", "branches", ["tools/harness/branch_test.py", "--build-dir", "{build}"], 300, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
+            # a session forked and its child replayed, through tools/call of the stdio server
+            host("replay", "mcp_fork", ["tools/harness/mcp_fork_test.py", "--build-dir", "{build}"], 120, tags=("replay",),
+                 qemu=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             # the same recordings with three busy-loop processes on the host: they must replay all the same
             host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/session_load_test.py",
                                              "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),
@@ -268,7 +271,7 @@ def all_suites():
                fork_tests()),
          Suite("replay", "replay bundles: a command, or a session of steps over the agent link, recorded in a fresh guest replays with identical bytes and instruction count",
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",
-                "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py",
+                "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py", "tools/harness/mcp_fork_test.py",
                 "tools/coal-gateway/coal_gateway/transport.py", "tools/harness/context_test.py", "tools/coal-gateway/coal_gateway/context.py",
                 SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
                replay_tests()),

@@ -60,9 +60,9 @@ curl -s http://127.0.0.1:7077/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
 ```
 
-### Connect Claude Code
+### Connect an MCP client
 
-stdio, in the project's `.mcp.json` (or `claude mcp add coal -- python3 /path/to/repo/tools/coal-gateway/gateway.py stdio`):
+stdio, in the project's `.mcp.json` (or the equivalent command registration of your client: `python3 /path/to/repo/tools/coal-gateway/gateway.py stdio`):
 
 ```json
 {
@@ -92,7 +92,7 @@ lands in a file you commit):
 
 ```sh
 export COAL_GATEWAY_TOKEN=$(cat ~/.config/coal-gateway/token)
-claude
+# then start your MCP client
 ```
 
 ## Tools

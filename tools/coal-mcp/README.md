@@ -1,12 +1,12 @@
 # coal-mcp
 
-An [MCP](https://modelcontextprotocol.io) server over stdio that lets Claude build, boot and
+An [MCP](https://modelcontextprotocol.io) server over stdio that lets an MCP client build, boot and
 drive Coal OS. `server.py` is a thin entry point: the tools, the MCP protocol and the VM management
 live in the gateway package (`tools/coal-gateway`, see [docs/agent-vm/gateway.md](../../docs/agent-vm/gateway.md)),
 which also serves the same tools over Streamable HTTP. Standard library only (Python 3.9+).
 
 ```
-Claude  <-- MCP / stdio -->  server.py  <-- COM2, framed JSON -->  /sbin/agentd  (inside Coal)
+client  <-- MCP / stdio -->  server.py  <-- COM2, framed JSON -->  /sbin/agentd  (inside Coal)
                                   |
                                   +-- QEMU (headless): COM1 = kernel log file, monitor = screen dump
 ```
@@ -16,15 +16,10 @@ Claude  <-- MCP / stdio -->  server.py  <-- COM2, framed JSON -->  /sbin/agentd 
 `cmake`, a C toolchain that builds Coal OS, `nasm`, `mtools`, `grub-mkrescue`
 (see the top-level README) and `qemu-system-x86_64`.
 
-## Add it to Claude Code
+## Register it
 
-```sh
-claude mcp add coal -- python3 /path/to/repo/tools/coal-mcp/server.py
-```
-
-## Add it to Claude Desktop
-
-In `claude_desktop_config.json`:
+Register the command `python3 /path/to/repo/tools/coal-mcp/server.py` as a stdio server in your
+MCP client. Most clients take a JSON entry of this form:
 
 ```json
 {

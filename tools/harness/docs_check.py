@@ -106,12 +106,35 @@ def agent_ops():
     return ["op %s is not in protocol.md" % o for o in ops if "`%s`" % o not in doc]
 
 
+def works_rows():
+    """Every status-table row marked "works" in README.md names a suite or test of the CI profile."""
+    text = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+    out = subprocess.run([sys.executable, "-m", "testkit", "--list", "--ci"], cwd=os.path.join(ROOT, "tools", "testkit"),
+                         capture_output=True, text=True).stdout
+    known, suite = set(), None
+    for ln in out.splitlines():
+        m = re.match(r"^([a-z_0-9]+)\s+\d+ tests", ln)
+        if m:
+            suite = m.group(1)
+        elif suite and re.match(r"^\s+([a-z_0-9]+)\s", ln):
+            known.add("%s/%s" % (suite, ln.split()[0]))
+    bad = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 3 and cells[1].startswith("works"):
+            named = re.findall(r"`([a-z0-9_]+/[a-z0-9_]+)`", cells[-1])
+            if not any(n in known for n in named):
+                bad.append("row %r names no CI-profile test (write it as `suite/test`)" % cells[0])
+    return bad
+
+
 def main():
     check("agentd ops are documented", agent_ops())
     check("documented tool names are registered tools", tool_names())
     check("every suite is documented", suites_documented())
     check("relative links in the documentation resolve", links())
     check("README commands use existing scripts and kit names", readme_commands())
+    check("README rows marked works name a CI-profile test", works_rows())
     return 1 if failures else 0
 
 
