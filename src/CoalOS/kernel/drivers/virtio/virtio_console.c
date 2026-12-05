@@ -180,7 +180,7 @@ static int console_probe(virtio_device_t *d) {
 
     strcpy(c->name, "hvc0");
     c->name[3] = (char)('0' + g_ncons);
-    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq };
+    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq, NULL, NULL };
     if (devfs_register_char(c->name, &c->ops) != 0) return -1;
     g_cons[g_ncons++] = c;
     d->priv = c;
