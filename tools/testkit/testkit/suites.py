@@ -173,13 +173,13 @@ def replay_tests():
             host("replay", "branches", ["tools/harness/branch_test.py", "--build-dir", "{build}"], 300, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             # the same recordings with three busy-loop processes on the host: they must replay all the same
-            host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "tools/harness/session_load_test.py",
+            host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/session_load_test.py",
                                              "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),
                  qemu=True, needs=("qemu",), count=re.compile(r"^(ok) session", re.M)),
-            host("replay", "load_run_bundles", ["tools/harness/under_load.py", "--burners", "3", "--repeat", "2", "--",
+            host("replay", "load_run_bundles", ["tools/harness/under_load.py", "--burners", "3", "--repeat", "2", "--", "{py}",
                                                  "tools/harness/replay_test.py", "--build-dir", "{build}"], 200, tags=("replay", "load"),
                  qemu=True, needs=("qemu",), count=re.compile(r"^(ok) under", re.M)),
-            host("replay", "load_branches", ["tools/harness/under_load.py", "--burners", "3", "--", "tools/harness/branch_test.py",
+            host("replay", "load_branches", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/branch_test.py",
                                               "--build-dir", "{build}"], 400, tags=("replay", "load"),
                  qemu=True, needs=("qemu",), count=re.compile(r"^(ok) under", re.M))]
 
