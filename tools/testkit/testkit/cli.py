@@ -1,6 +1,7 @@
 """coaltest command line."""
 import argparse
 import concurrent.futures
+import fcntl
 import fnmatch
 import json
 import os
@@ -142,7 +143,35 @@ def done_path(out_dir, test_id):
     return os.path.join(out_dir, "done", test_id.replace("/", "__") + ".json")
 
 
+_LOCKS = []                     # open lock files: held until this process ends, however it ends (the kernel drops the lock with the process)
+
+
+def lock_dir(path, what):
+    """One coaltest per build directory and per results directory: two of them rebuild the same disk image and kernel under each other (a guest
+    that cannot mount its root) and write the same verdicts. A lock file that dies with its holder; the second one says who holds it."""
+    os.makedirs(path, exist_ok=True)
+    f = open(os.path.join(path, ".coaltest.lock"), "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        print("coaltest: the %s %s is in use by coaltest pid %s (still running? a wrapper killed by `timeout` leaves its child behind: kill that pid)" % (
+            what, path, f.read().strip() or "?"), file=sys.stderr)
+        sys.exit(2)
+    f.seek(0)
+    f.truncate()
+    f.write("%d\n" % os.getpid())
+    f.flush()
+    _LOCKS.append(f)
+
+
+
 def main(argv=None):
+    try:                        # die with the parent (a shell or `timeout` that is killed): no orphan keeps the build directory
+        import ctypes, signal
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)       # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
     args = parse(argv)
     sweep_stale_tmp()
     repo = suites.REPO
@@ -190,12 +219,13 @@ def main(argv=None):
         print("nothing selected; try --all, a suite name or --list", file=sys.stderr)
         return 2
     out_dir = os.path.abspath(args.out or os.path.join(repo, "build", "testkit-results"))
-    os.makedirs(out_dir, exist_ok=True)
+    lock_dir(out_dir, "results directory")
     build_dir = os.path.abspath(args.build_dir or os.path.join(repo, "build", "testkit"))
     needs_build = any(t.guest or t.qemu or t.cmd and any("{build}" in a for a in t.cmd) for t in tests)
     b = None
     t_start = time.monotonic()
     if needs_build:
+        lock_dir(build_dir, "build directory")
         try:
             if args.no_build:
                 k, d, f = (os.path.join(build_dir, n) for n in ("kernel.bin", "disk.pristine.img", "disk-fat.pristine.img"))

@@ -60,17 +60,24 @@ static int spin(int seconds, int check, long *worst) {
     return bad;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     pthread_t f[3];
     long worst;
     int bad;
 
     spin(ALONE_S, 0, &worst);
     for (int i = 0; i < 3; i++) CHECK(pthread_create(&f[i], 0, forker, 0) == 0);
+    long cpu0 = ns_of(CLOCK_THREAD_CPUTIME_ID), wall0 = ns_of(CLOCK_MONOTONIC);
+
     bad = spin(STORM_S, 1, &worst);
+    long share_permille = (ns_of(CLOCK_THREAD_CPUTIME_ID) - cpu0) * 1000 / (ns_of(CLOCK_MONOTONIC) - wall0);
+
     g_stop = 1;
     for (int i = 0; i < 3; i++) pthread_join(f[i], 0);
     if (bad) printf("sched_fair: %d windows of 100 ms with less than 10 ms of CPU for the CPU-bound thread (worst %ld us)\n", bad, worst / 1000);
+    if (argc > 1) printf("sched_fair: the CPU-bound thread got %ld.%ld %% of the CPU (fair share 25 %%), worst window %ld us of 100000\n", share_permille / 10, share_permille % 10, worst / 1000);
+    CHECK(share_permille >= 150);                              /* the average, not only the worst window: 15 % where 25 % is fair */
     CHECK(bad == 0);
     CHECK(g_forks > 0);
     REPORT("sched_fair");

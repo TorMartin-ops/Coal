@@ -12,10 +12,28 @@ import xml.dom.minidom
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from testkit import qemu, report, runner, slots, suites  # noqa: E402
+from testkit import cli, qemu, report, runner, slots, suites  # noqa: E402
 from testkit.model import FAIL, NONDET, PASS, Test  # noqa: E402
 
 FAKE_BUILD = types.SimpleNamespace(dir="/tmp", reset_disk=lambda: None)
+
+
+class DirLock(unittest.TestCase):
+    """A build or results directory belongs to one coaltest at a time, and the lock goes with its holder."""
+
+    def test_second_holder_is_refused_and_a_dead_one_releases(self):
+        d = tempfile.mkdtemp()
+        probe = ("import sys; sys.path.insert(0, %r); from testkit import cli; cli.lock_dir(%r, 'build directory')" % (os.path.dirname(HERE), d))
+        holder = subprocess.Popen([sys.executable, "-c", probe + "; import time; print('held', flush=True); time.sleep(60)"], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            second = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+            self.assertEqual(second.returncode, 2)
+            self.assertIn("in use by coaltest pid %d" % holder.pid, second.stderr)
+        finally:
+            holder.kill()
+            holder.wait()
+        self.assertEqual(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True).returncode, 0)
 
 
 class SlotDir(unittest.TestCase):

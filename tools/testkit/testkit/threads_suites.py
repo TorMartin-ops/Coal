@@ -43,6 +43,11 @@ def tests():
         out.append(Test("threads", "fork_cost_time_%s" % libc, guest=GuestSpec(argv=[path, "time"], files=files, budget_s=300),
                         deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", LIBCS[libc][0]),
                         expect=r"fork_cost: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    path = "/thr/sched_fair_musl"       # the share the CPU-bound thread gets, printed (timing: not deterministic, bench tag)
+    files = Files(lambda g=path: {g: _build("sched_fair", "musl")})
+    out.append(Test("threads", "sched_fair_share_musl", guest=GuestSpec(argv=[path, "share"], files=files, budget_s=300),
+                    deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", "musl-gcc"),
+                    expect=r"sched_fair: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     for fs in ("ext2", "fat"):          # the same file mappings on the root file systems (an ext2 volume must pass e2fsck afterwards)
         for libc in LIBCS:
             path = "/thr/mmap_file_%s" % libc
