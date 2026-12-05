@@ -2,7 +2,7 @@
 
 Coal OS is a small x86_64 kernel that speaks the Linux system call ABI, and a set of host tools that
 let an agent drive it. The goal is an execution VM for agents that have to run code and check the
-result: boot a machine in a fraction of a second, run commands in it, copy it, record what happened
+result: boot a machine in about a second, run commands in it, copy it, record what happened
 and replay it exactly, and give it files from the host without giving it the host.
 
 Unmodified Linux binaries run on it: static musl and glibc programs, and dynamically linked Ubuntu 24.04
