@@ -19,11 +19,20 @@ LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPS = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
+META_CLIENT = "io.modelcontextprotocol/clientInfo"
 METHODS = ("initialize", "server/discover", "ping", "resources/list", "resources/read", "tools/list",
            "tools/call", "tasks/get", "tasks/update", "tasks/cancel")
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
 UNSUPPORTED_VERSION = -32022
+
+
+def _client_name(info):
+    """'name version' of an MCP clientInfo object, or None."""
+    if not isinstance(info, dict) or not isinstance(info.get("name"), str):
+        return None
+    v = info.get("version")
+    return ("%s %s" % (info["name"], v) if isinstance(v, str) else info["name"])[:120]
 
 
 class RpcError(Exception):
@@ -93,6 +102,7 @@ class Gateway:
 
     def dispatch(self, method, params, meta):
         if method == "initialize":
+            self.client_name = _client_name(params.get("clientInfo"))        # legacy handshake: remembered for the audit records
             wanted = params.get("protocolVersion")
             return {"protocolVersion": wanted if wanted in LEGACY_VERSIONS else LEGACY_VERSIONS[0],
                     "capabilities": self.caps, "serverInfo": self.server_info, "instructions": INSTRUCTIONS}
@@ -133,8 +143,10 @@ class Gateway:
         t = toolset.BY_NAME[name]
         started = time.time()
 
+        who = "%s, run %s" % (_client_name(meta.get(META_CLIENT)) or getattr(self, "client_name", None) or "unknown client", run_id)
+
         def execute(cancel, task_id=None):
-            return self.run_tool(t, args, run_id, workspace_id, started, cancel, task_id)
+            return self.run_tool(t, args, run_id, workspace_id, started, cancel, task_id, who)
 
         wants_task = tasks_ext.EXTENSION in ((meta.get(META_CAPS) or {}).get("extensions") or {})
         if wants_task and t.runs_as_task(args):
@@ -146,7 +158,7 @@ class Gateway:
             return created
         return execute(threading.Event())
 
-    def run_tool(self, t, args, run_id, workspace_id, started, cancel, task_id):
+    def run_tool(self, t, args, run_id, workspace_id, started, cancel, task_id, who=None):
         """Runs one tool call to a result dict and appends it to the run log. Never raises ToolError."""
         try:
             machine = self.machine
@@ -155,7 +167,7 @@ class Gateway:
                 if machine is None:
                     raise ToolError("unknown workspace_id %r; this gateway serves %s%s" % (
                         workspace_id, self.machine.workspace_id, "".join(", " + w for w in self.machine.children)))
-            out = t.fn(toolset.Call(machine, run_id, cancel), args)
+            out = t.fn(toolset.Call(machine, run_id, cancel, who), args)
             text, data = out if isinstance(out, tuple) else (out, None)
             result = tool_result(text, data)
         except ToolError as e:

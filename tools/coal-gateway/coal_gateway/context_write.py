@@ -3,9 +3,9 @@
     diff(mounts, name)  -> what the guest changed under /ctx/<name>, as a unified diff with a sha256 and a list of paths
     apply(mounts, name, expected_diff_sha256, paths=None, who=...)  -> writes exactly that diff to the host, or refuses
 
-Nothing is written implicitly. The diff is computed on the host from what the guest holds (fs.list / fs.read) against the manifest the
-mount was made with: a file is looked at only when its size or mtime differ from the manifest (an edit that keeps both is not seen),
-and a changed file is compared by chunk hash, so untouched files cost nothing. apply() writes the stored bytes of the diff the caller
+Nothing is written implicitly. The diff is computed on the host from what the guest holds (fs.list / fs.hash / fs.read) against the manifest
+the mount was made with, by content: a lazy stub nobody opened (size, no blocks) is unchanged by construction; every other file is compared by
+the chunk hashes agentd computes (cached there by inode, size, mtime and ctime), and only files whose hashes differ are read. apply() writes the stored bytes of the diff the caller
 reviewed (its sha256 must be quoted), never what the guest holds by then, and only when the host file still has the hash it was
 mounted with.
 
@@ -53,6 +53,23 @@ def _list_guest(client, root):
             if not r.get("truncated") or not ents:
                 break
     return out
+
+
+def _guest_chunks(client, path):
+    """The chunk hashes of a guest file as agentd computes them (fs.hash, cached there by inode, size, mtime and ctime)."""
+    out, offset = [], 0
+    while True:
+        r = client.request("fs.hash", timeout=120, path=path, offset=offset)
+        out += r.get("chunks", [])
+        offset += len(r.get("chunks", []))
+        if not r.get("more") or not r.get("chunks"):
+            return out
+
+
+def _materialised(g):
+    """A lazy stub that was never opened has a size and no blocks: it holds the manifest's bytes by construction. Anything the guest wrote
+    or read has data (a file that was truncated is empty and differs by size)."""
+    return g.get("size", 0) == 0 or g.get("blocks", 1) > 0
 
 
 def _read_guest(client, path, size_hint):
@@ -132,14 +149,16 @@ def diff(mounts, name):
         if b is not None and b["type"] != "file":
             unsupported.append("%s: a file where the mount has a %s" % (rel, b["type"]))
             continue
-        if b is not None and rel not in m.base and g.get("size") == b["size"] and g.get("mtime") == b["mtime"]:
-            continue                                            # untouched: the stub still carries the manifest's size and mtime
+        if b is not None and rel not in m.base and g.get("size") == b["size"] and not _materialised(g):
+            continue                                            # a stub nobody opened: unchanged by construction, nothing to read
+        if b is not None and g.get("size") == b["size"] and _guest_chunks(client, "/ctx/%s/%s" % (name, rel)) == b.get("chunks", []):
+            continue                                            # decided by content (agentd's chunk hashes), not by mtime
         data = _read_guest(client, "/ctx/%s/%s" % (name, rel), g.get("size", 0))
         total += len(data)
         if total > MAX_DIFF_BYTES:
             raise ToolError("the guest's changes exceed %d MiB; apply them in parts or copy files out another way" % (MAX_DIFF_BYTES >> 20))
         if b is not None and _chunks(data) == b.get("chunks", []):
-            continue                                            # written but identical
+            continue                                            # the file changed between the hash and the read, back to the base
         changes[rel] = {"status": "added" if b is None else "modified", "data": data, "mode": g.get("mode", 0o644) & 0o777,
                         "old": None if b is None else _base_content(m, b)}
     for rel, e in sorted(m.by_path.items()):
@@ -242,7 +261,127 @@ def _validate(m, rel, c):
         _refuse(rel, "changed on host since it was mounted")
 
 
-def apply(mounts, name, expected, paths=None, who="gateway"):
+def _ident(st):
+    return {"dev": st.st_dev, "ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
+
+
+def _same(a, b, ctime=True):
+    keys = ("dev", "ino", "size", "mtime_ns") + (("ctime_ns",) if ctime else ())
+    return all(a[k] == b[k] for k in keys)
+
+
+def _backup_name(dfd, fname):
+    for n in range(1000):
+        cand = fname + ".coal-orig" + ("" if n == 0 else ".%d" % n)
+        try:
+            os.stat(cand, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return cand
+    raise ToolError("too many backups of %s" % fname)
+
+
+def _write_tmp(dfd, fname, data, mode):
+    tmp = ".%s.coal-%d.tmp" % (fname, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dfd)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode, dir_fd=dfd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        raise
+    return tmp
+
+
+def _apply_one(m, rel, c, backup):
+    """Writes one file. Returns {"path", "status", and for replaced files "replaced": identity of the host file that was there,
+    "replaced_sha256", "backup"}. The original stays open from the hash check to the end: its identity (device, inode, size, mtime,
+    ctime) must still be what the path shows right before the change. There is no portable compare-and-rename, so a writer that
+    replaces the file inside the last window (between that check and the rename) is overwritten; with backup the replaced file is kept
+    as a hard link made before the change, so what was there at the link is never lost."""
+    parts = rel.split("/")
+    status = c["status"]
+    dfd, fname = _open_parent(m, rel, parts, create=status == "added")
+    out = {"path": rel, "status": status}
+    ofd = None
+    tmp = bname = None
+    try:
+        if status == "added":
+            tmp = _write_tmp(dfd, fname, c["data"], c["mode"] & 0o755 or 0o644)
+            try:
+                os.link(tmp, fname, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)     # exclusive: fails if anything appeared
+            except FileExistsError:
+                _refuse(rel, "exists on host")
+            os.unlink(tmp, dir_fd=dfd)
+            tmp = None
+            base_mode = c["mode"] & 0o755 or 0o644
+        else:
+            try:
+                ofd = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+            except OSError as e:
+                _refuse(rel, "changed on host (%s)" % e.strerror)
+            st0 = os.fstat(ofd)
+            if not stat.S_ISREG(st0.st_mode):
+                _refuse(rel, "not a regular file on the host")
+            with os.fdopen(os.dup(ofd), "rb") as f:
+                orig = f.read()
+            b = base_entry(m, rel)
+            if b is None or b["type"] != "file" or _chunks(orig) != b.get("chunks", []):
+                _refuse(rel, "changed on host since it was mounted")
+            ident0 = _ident(st0)
+            base_mode = st0.st_mode & 0o777
+            if status == "modified":
+                tmp = _write_tmp(dfd, fname, c["data"], base_mode)
+            if not _same(_ident(os.stat(fname, dir_fd=dfd, follow_symlinks=False)), ident0):
+                _refuse(rel, "changed on host while it was being applied")
+            if backup:
+                bname = _backup_name(dfd, fname)
+                os.link(fname, bname, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                if not _same(_ident(os.stat(bname, dir_fd=dfd, follow_symlinks=False)), ident0, ctime=False):
+                    os.unlink(bname, dir_fd=dfd)                                              # linked something else: not ours to keep
+                    bname = None
+                    _refuse(rel, "changed on host while it was being applied")
+            if status == "modified":
+                os.replace(tmp, fname, src_dir_fd=dfd, dst_dir_fd=dfd)
+                tmp = None
+            else:
+                os.unlink(fname, dir_fd=dfd)
+            out["replaced"] = ident0
+            out["replaced_sha256"] = sha256_bytes(orig)
+            out["backup"] = bname
+        if status == "deleted":
+            m.base[rel] = None
+        else:
+            chunks = _chunks(c["data"])
+            for i, h in enumerate(chunks):                              # the applied bytes become the mount's base: a later diff is against them
+                cp = m._cas_path(h)
+                if not os.path.exists(cp):
+                    os.makedirs(os.path.dirname(cp), exist_ok=True)
+                    with open(cp + ".tmp", "wb") as f:
+                        f.write(c["data"][i * CHUNK:(i + 1) * CHUNK])
+                    os.replace(cp + ".tmp", cp)
+                m.index.setdefault(h, ({"path": rel}, i))
+            m.base[rel] = {"type": "file", "mode": base_mode, "size": len(c["data"]), "mtime": int(time.time()), "path": rel, "chunks": chunks}
+            out["sha256"] = sha256_bytes(c["data"])
+        return out
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        if ofd is not None:
+            os.close(ofd)
+        if dfd is not None:
+            os.close(dfd)
+
+
+def apply(mounts, name, expected, paths=None, who="gateway", backup=True):
     m = mounts.mounts.get(name)
     if m is None:
         raise ToolError("no context mount named %s" % name)
@@ -257,57 +396,23 @@ def apply(mounts, name, expected, paths=None, who="gateway"):
             _refuse(rel, "not in the diff")
     for rel in sel:
         _validate(m, rel, pend["changes"][rel])
-    done = []
+    done, failure = [], None
     for rel in sel:
-        c = pend["changes"][rel]
-        parts = rel.split("/")
-        dfd, fname = _open_parent(m, rel, parts, create=c["status"] == "added")
         try:
-            _validate(m, rel, c)                                    # again, with the directory descriptor in hand
-            if c["status"] == "deleted":
-                os.unlink(fname, dir_fd=dfd)
-                m.base[rel] = None
-            else:
-                b = base_entry(m, rel)
-                try:                                                    # the host file's own mode (the manifest rounds it to 644/755)
-                    mode = os.stat(fname, dir_fd=dfd, follow_symlinks=False).st_mode & 0o777
-                except FileNotFoundError:
-                    mode = c["mode"] & 0o755 or 0o644
-                tmp = ".%s.coal-%d.tmp" % (fname, os.getpid())
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dfd)
-                try:
-                    with os.fdopen(fd, "wb") as f:
-                        f.write(c["data"])
-                        f.flush()
-                        os.fsync(f.fileno())
-                    os.chmod(tmp, mode, dir_fd=dfd)
-                    os.replace(tmp, fname, src_dir_fd=dfd, dst_dir_fd=dfd)
-                except BaseException:
-                    try:
-                        os.unlink(tmp, dir_fd=dfd)
-                    except OSError:
-                        pass
-                    raise
-                chunks = _chunks(c["data"])
-                for i, h in enumerate(chunks):                          # the applied bytes become the mount's base: a later diff is against them
-                    cp = m._cas_path(h)
-                    if not os.path.exists(cp):
-                        os.makedirs(os.path.dirname(cp), exist_ok=True)
-                        with open(cp + ".tmp", "wb") as f:
-                            f.write(c["data"][i * CHUNK:(i + 1) * CHUNK])
-                        os.replace(cp + ".tmp", cp)
-                    m.index.setdefault(h, ({"path": rel}, i))
-                m.base[rel] = {"type": "file", "mode": mode, "size": len(c["data"]), "mtime": int(time.time()), "path": rel, "chunks": chunks}
-            done.append(rel)
-        finally:
-            if dfd is not None:
-                os.close(dfd)
+            done.append(_apply_one(m, rel, pend["changes"][rel], backup))
+        except ToolError as e:                                          # a race lost after the first file: say what was written
+            failure = str(e)
+            break
     rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "who": who, "mount": name, "root_id": m.manifest["root_id"],
-           "diff_sha256": pend["sha256"], "applied": [{"path": r, "status": pend["changes"][r]["status"]} for r in done]}
+           "diff_sha256": pend["sha256"], "backup": bool(backup), "applied": done}
+    if failure:
+        rec["stopped"] = failure
     mounts.writebacks.append(rec)
     if mounts.audit_path:
         with open(mounts.audit_path, "a") as f:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
-    for rel in done:
-        pend["changes"].pop(rel, None)
+    for r in done:
+        pend["changes"].pop(r["path"], None)
+    if failure:
+        raise ToolError("%s; applied before that: %s" % (failure, ", ".join(r["path"] for r in done) or "nothing"))
     return rec

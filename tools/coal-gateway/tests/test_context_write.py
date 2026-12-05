@@ -22,6 +22,8 @@ class FakeGuest:
     def __init__(self, tree):
         self.tree = tree
         self.reads = []
+        self.hashed = []
+        self.stubs = set()                                               # paths that are lazy stubs nobody has opened
 
     def add_listener(self, f):
         pass
@@ -38,8 +40,17 @@ class FakeGuest:
             for n in names[:3]:                                          # small pages: the pager must be right
                 st = os.lstat(os.path.join(p, n))
                 t = "dir" if stat.S_ISDIR(st.st_mode) else "symlink" if stat.S_ISLNK(st.st_mode) else "file"
-                out.append({"name": n, "type": t, "size": st.st_size, "mode": st.st_mode & 0o7777, "mtime": int(st.st_mtime)})
+                rel = os.path.relpath(os.path.join(p, n), self.tree)
+                out.append({"name": n, "type": t, "size": st.st_size, "mode": st.st_mode & 0o7777, "mtime": int(st.st_mtime),
+                            "blocks": 0 if rel in self.stubs else 8})
             return {"entries": out, "truncated": len(names) > 3}
+        if op == "fs.hash":
+            import hashlib
+            with open(p, "rb") as f:
+                data = f.read()
+            self.hashed.append(kw["path"])
+            ch = [hashlib.sha256(data[i:i + 65536]).hexdigest() for i in range(0, len(data), 65536)]
+            return {"chunks": ch[kw.get("offset", 0):][:2], "more": len(ch) > kw.get("offset", 0) + 2}
         if op == "fs.read":
             self.reads.append(kw["path"])
             with open(p, "rb") as f:
@@ -86,9 +97,28 @@ class WriteBack(unittest.TestCase):
         return d, d["diff_sha256"]
 
     def test_untouched_files_cost_nothing(self):
+        self.client.stubs = {"main.c", "inc/util.h", "inc/more.h", "big.bin", "run.sh", "gone.txt"}
         d = self.mounts.diff("x")
         self.assertEqual(d["changes"], [])
-        self.assertEqual(self.client.reads, [])                          # nothing was read: size and mtime match the manifest
+        self.assertEqual((self.client.reads, self.client.hashed), ([], []))     # stubs nobody opened: nothing hashed, nothing read
+
+    def test_decided_by_content_not_by_mtime(self):
+        # the same size, the mtime put back: only the content differs
+        with open(os.path.join(self.guest, "main.c"), "r+b") as f:
+            f.write(b"int main(void){return 7;}\n")
+        os.utime(os.path.join(self.guest, "main.c"), (1700000000, 1700000000))
+        self.assertEqual(os.stat(os.path.join(self.guest, "main.c")).st_size, os.stat(os.path.join(self.root, "main.c")).st_size)
+        d, sha = self.reviewed()
+        self.assertEqual([(c["path"], c["status"]) for c in d["changes"]], [("main.c", "modified")])
+        self.assertIn("+int main(void){return 7;}", d["diff"])
+        self.mounts.apply("x", sha)
+        self.assertEqual(self.host("main.c"), b"int main(void){return 7;}\n")
+
+    def test_opened_but_unchanged_files_are_hashed_not_read(self):
+        d = self.mounts.diff("x")                                        # every file counts as materialised here
+        self.assertEqual(d["changes"], [])
+        self.assertEqual(self.client.reads, [])
+        self.assertEqual(len(self.client.hashed), 7)           # big.bin takes two pages of two chunks here
 
     def test_diff_edit_add_delete(self):
         self.edit("main.c", b"int main(void){return 42;}\n")
@@ -99,7 +129,7 @@ class WriteBack(unittest.TestCase):
         self.assertEqual(got, {"main.c": "modified", "inc/new.h": "added", "gone.txt": "deleted"})
         self.assertIn("-int main(void){return 0;}", d["diff"])
         self.assertIn("+int main(void){return 42;}", d["diff"])
-        self.assertEqual(self.client.reads, ["/ctx/x/inc/new.h", "/ctx/x/main.c"])    # only the candidates were read
+        self.assertEqual(self.client.reads, ["/ctx/x/inc/new.h", "/ctx/x/main.c"])    # only files whose hashes differ were read
         self.assertEqual(sha, context.sha256_bytes(d["diff"].encode()))
         self.assertEqual(self.mounts.diff("x")["diff_sha256"], sha)       # the diff is a pure function of the two trees
 
@@ -244,6 +274,92 @@ class WriteBack(unittest.TestCase):
         with self.assertRaises(ToolError) as e:
             self.mounts.apply("x", sha)
         self.assertIn("excluded", str(e.exception))
+
+    # --- the last window, backups, identity ---------------------------------------------------------------------
+
+    def test_backup_is_a_hard_link_of_the_replaced_file_and_the_audit_names_it(self):
+        old = self.host("main.c")
+        ino = os.stat(os.path.join(self.root, "main.c")).st_ino
+        self.edit("main.c", b"A\n")
+        os.unlink(os.path.join(self.guest, "gone.txt"))
+        _, sha = self.reviewed()
+        rec = self.mounts.apply("x", sha, who="Client 1.2, run r1")
+        bk = {a["path"]: a for a in rec["applied"]}
+        self.assertEqual(bk["main.c"]["backup"], "main.c.coal-orig")
+        with open(os.path.join(self.root, "main.c.coal-orig"), "rb") as f:
+            self.assertEqual(f.read(), old)
+        self.assertEqual(os.stat(os.path.join(self.root, "main.c.coal-orig")).st_ino, ino)        # the very file that was replaced
+        self.assertEqual(bk["main.c"]["replaced"]["ino"], ino)
+        self.assertEqual(bk["main.c"]["replaced_sha256"], context.sha256_bytes(old))
+        with open(os.path.join(self.root, "gone.txt.coal-orig"), "rb") as f:                        # a delete keeps its file too
+            self.assertEqual(f.read(), b"delete me\n")
+        self.assertEqual(rec["who"], "Client 1.2, run r1")
+        # a second apply of the same path does not overwrite the first backup
+        self.edit("main.c", b"B\n")
+        _, sha = self.reviewed()
+        rec = self.mounts.apply("x", sha)
+        self.assertEqual(rec["applied"][0]["backup"], "main.c.coal-orig.1")
+
+    def test_backup_can_be_turned_off(self):
+        self.edit("main.c", b"A\n")
+        _, sha = self.reviewed()
+        rec = self.mounts.apply("x", sha, backup=False)
+        self.assertIsNone(rec["applied"][0]["backup"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "main.c.coal-orig")))
+
+    def test_a_write_inside_the_apply_is_caught(self):
+        from coal_gateway import context_write
+        self.edit("main.c", b"A\n")
+        self.edit("inc/util.h", b"B\n")
+        _, sha = self.reviewed()
+        real = context_write._write_tmp
+        hits = []
+
+        def racing(dfd, fname, data, mode):                               # a host writer strikes after the hash check, before the rename
+            if fname == "main.c" and not hits:
+                hits.append(1)
+                with open(os.path.join(self.root, "main.c"), "ab") as f:
+                    f.write(b"// somebody else\n")
+            return real(dfd, fname, data, mode)
+        context_write._write_tmp = racing
+        try:
+            with self.assertRaises(ToolError) as e:
+                self.mounts.apply("x", sha)
+        finally:
+            context_write._write_tmp = real
+        self.assertIn("while it was being applied", str(e.exception))
+        self.assertEqual(self.host("main.c"), b"int main(void){return 0;}\n// somebody else\n")     # their write stands
+        self.assertEqual([n for n in os.listdir(self.root) if "main.c." in n or n.endswith(".tmp")], [])   # no temp, no backup left behind
+        self.assertEqual(self.host("inc/util.h"), b"B\n")                                          # the file before it was applied, and the error says so
+        self.assertIn("applied before that: inc/util.h", str(e.exception))
+        self.assertEqual(json.loads(open(self.audit).read().splitlines()[-1])["stopped"][:7], "refused")
+
+    def test_a_new_file_is_created_exclusively(self):
+        from coal_gateway import context_write
+        self.edit("new.txt", b"mine\n")
+        _, sha = self.reviewed()
+        real = context_write._write_tmp
+
+        def racing(dfd, fname, data, mode):                               # somebody creates the path after the check
+            tmp = real(dfd, fname, data, mode)
+            put(self.root, "new.txt", b"theirs\n")
+            return tmp
+        context_write._write_tmp = racing
+        try:
+            with self.assertRaises(ToolError) as e:
+                self.mounts.apply("x", sha)
+        finally:
+            context_write._write_tmp = real
+        self.assertIn("exists on host", str(e.exception))
+        self.assertEqual(self.host("new.txt"), b"theirs\n")
+        self.assertEqual([n for n in os.listdir(self.root) if n.endswith(".tmp")], [])
+
+    def test_client_name_for_the_audit_record(self):
+        from coal_gateway.mcp import _client_name
+        self.assertEqual(_client_name({"name": "claude-code", "version": "2.1"}), "claude-code 2.1")
+        self.assertEqual(_client_name({"name": "x"}), "x")
+        self.assertIsNone(_client_name(None))
+        self.assertIsNone(_client_name({"name": 5}))
 
     def test_unknown_mount(self):
         with self.assertRaises(ToolError):

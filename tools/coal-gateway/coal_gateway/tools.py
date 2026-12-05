@@ -26,9 +26,10 @@ JOB_HANDLE = re.compile(r"j(\d+)-(\d+)")
 class Call:
     """What a tool function may use: the machine, the run it belongs to and a cancellation flag."""
 
-    def __init__(self, machine, run_id, cancel=None):
+    def __init__(self, machine, run_id, cancel=None, who=None):
         self.machine = machine
         self.run_id = run_id
+        self.who = who or "run %s" % run_id             # the MCP client (name, version) and run that made the call, for audit records
         self.cancel = cancel or threading.Event()
 
     def agent(self):
@@ -386,11 +387,12 @@ def coal_context_diff(call, a):
       "This changes the user's files: it needs their approval.",
       {"name": {"type": "string", "description": "Mount name."},
        "expected_diff_sha256": {"type": "string", "description": "The diff_sha256 of the diff that was reviewed."},
-       "paths": {"type": "array", "items": {"type": "string"}, "description": "Only these paths of the diff (default: all)."}},
+       "paths": {"type": "array", "items": {"type": "string"}, "description": "Only these paths of the diff (default: all)."},
+       "backup": {"type": "boolean", "description": "Keep each replaced or deleted host file as <name>.coal-orig (a hard link made before the change). Default true."}},
       ["name", "expected_diff_sha256"], title="Apply a reviewed diff to the host", destructive=True)
 def coal_context_apply(call, a):
     ctx = _ctx_for(call)
-    rec = ctx.apply(_str(a, "name"), _str(a, "expected_diff_sha256"), paths=list(a.get("paths") or []) or None, who="gateway run %s" % call.run_id)
+    rec = ctx.apply(_str(a, "name"), _str(a, "expected_diff_sha256"), paths=list(a.get("paths") or []) or None, who=call.who, backup=a.get("backup", True) is not False)
     return "applied %d file%s to the host: %s" % (len(rec["applied"]), "" if len(rec["applied"]) == 1 else "s",
                                                   ", ".join("%s %s" % (x["status"], x["path"]) for x in rec["applied"])), rec
 

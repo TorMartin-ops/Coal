@@ -112,6 +112,57 @@ class AgentdFuzz(unittest.TestCase):
             with self.subTest(case=case):
                 self.feed(case)
 
+    def test_fs_hash(self):
+        import hashlib
+        d = tempfile.mkdtemp(prefix="coal-hash-")
+        try:
+            p = os.path.join(d, "f.bin")
+            data = os.urandom(150000)
+            with open(p, "wb") as f:
+                f.write(data)
+            os.utime(p, ns=(1700000000 * 10**9, 1700000000 * 10**9))
+            want = [hashlib.sha256(data[i:i + 65536]).hexdigest() for i in range(0, len(data), 65536)]
+
+            def hash_of(path, offset=0):
+                r = self.feed(json.dumps({"id": 1, "op": "fs.hash", "path": path, "offset": offset}).encode())
+                self.assertEqual(len(r), 1, r)
+                return r[0]
+            r = hash_of(p)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual((r["chunks"], r["size"], r["more"], r["chunks_total"]), (want, 150000, False, 3))
+            self.assertEqual(hash_of(p)["chunks"], want)                               # served from the cache
+            # an edit that keeps the size and puts the mtime back changes ctime: the cache must not hide it
+            edited = bytearray(data)
+            edited[100000] ^= 0xFF
+            with open(p, "r+b") as f:
+                f.write(bytes(edited))
+            os.utime(p, ns=(1700000000 * 10**9, 1700000000 * 10**9))
+            r = hash_of(p)
+            self.assertEqual(r["chunks"], [hashlib.sha256(bytes(edited)[i:i + 65536]).hexdigest() for i in range(0, 150000, 65536)])
+            self.assertNotEqual(r["chunks"], want)
+            self.assertEqual(r["mtime"], 1700000000)
+            big = os.path.join(d, "big.bin")                                           # more than one reply of chunks
+            with open(big, "wb") as f:
+                f.write(b"\0" * (65536 * 600 + 5))
+            a, b = hash_of(big), hash_of(big, 512)
+            self.assertTrue(a["more"] and not b["more"], (a["more"], b["more"]))
+            self.assertEqual((len(a["chunks"]), len(b["chunks"]), a["chunks_total"]), (512, 89, 601))
+            z = hashlib.sha256(b"\0" * 65536).hexdigest()
+            self.assertEqual(set(a["chunks"]), {z})
+            self.assertEqual(b["chunks"][-1], hashlib.sha256(b"\0" * 5).hexdigest())
+            self.assertEqual(hash_of(os.path.join(d, "empty"))["ok"], False)
+            os.symlink(p, os.path.join(d, "ln"))
+            self.assertFalse(hash_of(os.path.join(d, "ln"))["ok"])                    # a symlink is not followed
+            self.assertFalse(hash_of(d)["ok"])                                         # nor a directory
+            with open(os.path.join(d, "empty"), "wb"):
+                pass
+            r = hash_of(os.path.join(d, "empty"))
+            self.assertEqual((r["ok"], r["chunks"], r["more"]), (True, [], False))
+            st = self.feed(json.dumps({"id": 2, "op": "fs.stat", "path": p}).encode())[0]
+            self.assertIn("blocks", st)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_unknown_and_missing_op_are_errors(self):
         self.assertEqual(self.rejected(b'{"id":1,"op":"nonsense"}')["error"]["code"], "unknown_op")
         self.assertEqual(self.rejected(b'{"id":1}')["error"]["code"], "bad_request")

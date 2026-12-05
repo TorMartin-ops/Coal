@@ -62,11 +62,13 @@ equals the files the build touched, that secrets are absent, that a three-chunk 
 
 Nothing the guest does reaches the host by itself. Getting edits out is two explicit calls.
 
-`coal_context_diff(name)` lists /ctx/<name> in the guest (`fs.list`) and compares it with the manifest of the mount: a file is read only when its
-size or mtime differ from the manifest (the stubs keep the manifest's values, so untouched files cost nothing; an edit that keeps both is not seen),
-and a read file is compared by chunk hash, so a rewrite with the same bytes is no change. The result is a unified diff (binary files: a summary line with
-both hashes), its sha256, and a list of added, modified and deleted paths. Symlinks, special files and directory changes are listed as not written back.
-It is computed on the host from what the guest returns, not by code in the guest, so the guest cannot present a diff that differs from the bytes it will write.
+`coal_context_diff(name)` lists /ctx/<name> in the guest (`fs.list`) and decides by content. A lazy stub nobody opened has a size and no blocks (`blocks` in
+`fs.list`/`fs.stat`): it holds the manifest's bytes by construction and is not touched. Every other file in the manifest is compared by the chunk hashes agentd
+computes (`fs.hash`: sha256 of each 64 KiB chunk, 512 per reply, cached in agentd by device, inode, size, mtime and ctime with nanoseconds, so a repeated diff
+hashes nothing and an edit that keeps the size and puts the mtime back still shows: its ctime moved), and only files whose hashes differ, and new files, are read
+over the link. The result is a unified diff (binary files: a summary line with both hashes), its sha256, and added, modified and deleted paths. Symlinks, special
+files and directory changes are listed as not written back. The diff is computed on the host from what the guest returns, not by code in the guest, so the guest
+cannot present a diff that differs from the bytes it will write.
 
 `coal_context_apply(name, expected_diff_sha256, paths?)` writes the diff that was reviewed (the stored bytes, not what the guest holds by then); the sha256 must
 be the one the last diff returned. All selected paths are checked first and any refusal writes nothing:
@@ -77,11 +79,17 @@ be the one the last diff returned. All selected paths are checked first and any 
 - no `..`, no absolute path, no symlink on the way: the parent is walked one component at a time with `O_NOFOLLOW`, and new directories are made only below the root;
 - the host file keeps its own mode (the manifest rounds modes to 644/755); new files get the guest's mode without group/other write.
 
-Each file is written to a temp file in its directory, fsynced and renamed over the target (a delete is an unlink); the host re-checks just before. What was
-applied becomes the mount's base, so the next diff is against it. Every apply appends `{time, who, mount, root_id, diff_sha256, applied}` to
-`context-writeback.jsonl` in the session bundle and to `context_writeback` in the manifest. The tool is marked destructive: the client asks the user before it runs.
-Limits: the check and the rename are not one atomic step on the host (a writer that wins that race between them is overwritten; the window is the re-check to the
-rename), and a diff is capped at 64 MiB of changed bytes.
+Each file is written to a temp file in its directory, fsynced and renamed over the target (a delete is an unlink). The original host file stays open from the hash
+check to the end: right before the change its identity (device, inode, size, mtime_ns, ctime_ns) must still be what the path shows, or the apply stops with "changed on
+host while it was being applied" (files already written are named in the error). New files are created with a hard link of the temp file, which fails if anything appeared at
+the path. With `backup` (the default) the replaced or deleted file is first hard-linked as `<name>.coal-orig` (`.1`, `.2` ... if that exists) and the link is checked to be the file
+that was verified, so a file that was there at that moment is never lost. What was applied becomes the mount's base, so the next diff is against it.
+
+Every apply appends `{time, who, mount, root_id, diff_sha256, backup, applied: [{path, status, sha256, replaced: identity, replaced_sha256, backup}]}` to
+`context-writeback.jsonl` in the session bundle and to `context_writeback` in the manifest; `who` is the MCP client (name and version, from the handshake) and the run id.
+The tool is marked destructive: the client asks the user before it runs. Limits: there is no portable compare-and-rename, so a writer that replaces the file in the last
+few microseconds between the identity check and the rename is overwritten (with `backup` what was linked a moment earlier is kept, what was swapped in after is not), and a
+diff is capped at 64 MiB of changed bytes.
 
 ## Not built yet
 

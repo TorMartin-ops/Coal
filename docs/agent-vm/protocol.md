@@ -174,10 +174,11 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 
 | Op | Fields | Result |
 |---|---|---|
-| `fs.stat` | `path` | `type size mode uid gid mtime` (`type`: `file dir symlink chr blk fifo sock other`) |
+| `fs.stat` | `path` | `type size mode uid gid mtime blocks` (`type`: `file dir symlink chr blk fifo sock other`) |
 | `fs.read` | `path`, `offset`, `limit` (at most `fs_chunk`) | `size offset len eof data` (base64) |
 | `fs.write` | `path`, `data` (base64), `mode`, `more`, `append` | `written committed` |
-| `fs.list` | `path` | `entries` (`name type size mode uid gid mtime`), `truncated` |
+| `fs.list` | `path` | `entries` (`name type size mode uid gid mtime blocks`), `truncated` |
+| `fs.hash` | `path` (regular file, no symlink), `offset` (first chunk) | `size chunks_total mtime mtime_nsec ctime ctime_nsec ino blocks chunks more`: sha256 of each 64 KiB chunk, at most 512 per reply; results for files of up to 16 chunks are cached by (dev, ino, size, mtime, ctime) |
 | `fs.mkdir` | `path`, `mode`, `parents` | `created`; with `parents` an existing directory is accepted (`created` false), without it `EEXIST` |
 | `fs.remove` | `path`, `recursive` | refuses `/`; a non-empty directory needs `recursive` |
 | `sys.ps` | | `processes`: `pid ppid name state` |

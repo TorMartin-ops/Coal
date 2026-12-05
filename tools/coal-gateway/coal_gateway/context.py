@@ -344,6 +344,6 @@ class ContextMounts:
         from . import context_write
         return context_write.diff(self, name)
 
-    def apply(self, name, expected, paths=None, who="gateway"):
+    def apply(self, name, expected, paths=None, who="gateway", backup=True):
         from . import context_write
-        return context_write.apply(self, name, expected, paths, who)
+        return context_write.apply(self, name, expected, paths, who, backup)

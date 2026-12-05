@@ -29,7 +29,7 @@ typedef long long s64;
 
 enum {
     O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_NOCTTY = 0x100,
-    O_TRUNC = 0x200, O_APPEND = 0x400, O_NONBLOCK = 0x800, O_DIRECTORY = 0x10000,
+    O_TRUNC = 0x200, O_APPEND = 0x400, O_NONBLOCK = 0x800, O_DIRECTORY = 0x10000, O_NOFOLLOW = 0x20000,
     O_CLOEXEC = 0x80000,
     TCGETS = 0x5401, TCSETS = 0x5402, F_SETFL = 4,
     POLLIN = 1, POLLHUP = 0x10, WNOHANG = 1,
@@ -1665,6 +1665,7 @@ static void put_stat(const struct kstat *st) {
     puts_(",\"uid\":"); put_num(st->st_uid);
     puts_(",\"gid\":"); put_num(st->st_gid);
     puts_(",\"mtime\":"); put_num(st->st_mtime);
+    puts_(",\"blocks\":"); put_num((long)st->st_blocks);        /* a lazy context stub has none until it holds data */
 }
 
 static void op_fs_stat(const struct req *r) {
@@ -1687,6 +1688,90 @@ static void op_fs_read(const struct req *r) {
     put_kv_num("size", size); put_kv_num("offset", offset); put_kv_num("len", got);
     put_kv_bool("eof", size >= 0 && offset + got >= size);
     puts_(",\"data\":\""); put_b64(file_buf, (size_t)got); puts_("\"}");
+    send_out();
+}
+
+/*
+ * fs.hash: the sha256 of every 64 KiB chunk of a regular file (the chunking of the context manifests), starting at chunk `offset`,
+ * at most HASH_PER_REPLY per reply (more:true: ask again with a later offset). Lets the host decide by content whether a file
+ * differs from its manifest without reading it over the link. Results for files of up to HASH_CACHE_CHUNKS chunks are kept,
+ * keyed by (dev, ino, size, mtime, ctime) with nanoseconds, so a second diff of untouched files hashes nothing.
+ */
+#define HASH_CHUNK 65536
+#define HASH_PER_REPLY 512
+#define HASH_CACHE_CHUNKS 16
+#define HASH_CACHE_ENTRIES 64
+static struct hcache {
+    int used, n;
+    unsigned long long dev, ino;
+    long long size, mt, mtn, ct, ctn;
+    char hx[HASH_CACHE_CHUNKS][65];
+} hcache[HASH_CACHE_ENTRIES];
+static int hcache_next;
+
+static int hkey_eq(const struct hcache *h, const struct kstat *st) {
+    return h->used && h->dev == st->st_dev && h->ino == st->st_ino && h->size == st->st_size && h->mt == st->st_mtime &&
+           h->mtn == st->st_mtime_nsec && h->ct == st->st_ctime && h->ctn == st->st_ctime_nsec;
+}
+
+static void op_fs_hash(const struct req *r) {
+    if (!r->path) return bad(r, "missing path");
+    long fd = SYS2(SYS_OPEN, r->path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return fail(r, NULL, "open failed", fd);
+    struct kstat st, st2;
+    if (SYS2(SYS_FSTAT, fd, &st) < 0 || (st.st_mode & 0170000) != 0100000) { SYS1(SYS_CLOSE, fd); return fail(r, "EINVAL", "not a regular file", -22); }
+    long total = (long)((st.st_size + HASH_CHUNK - 1) / HASH_CHUNK);
+    long first = r->offset < 0 ? 0 : r->offset;
+    long last = first + HASH_PER_REPLY < total ? first + HASH_PER_REPLY : total;
+    struct hcache *hc = NULL;
+    if (total <= HASH_CACHE_CHUNKS) {
+        for (int i = 0; i < HASH_CACHE_ENTRIES; i++) if (hkey_eq(&hcache[i], &st)) { hc = &hcache[i]; break; }
+    }
+    char hx[65];
+    int fill = 0;
+    if (!hc) {
+        if (total <= HASH_CACHE_CHUNKS) { hc = &hcache[hcache_next++ % HASH_CACHE_ENTRIES]; fill = 1; }
+    }
+    ok_begin(r);
+    put_kv_num("size", (long)st.st_size); put_kv_num("chunks_total", total);
+    put_kv_num("mtime", (long)st.st_mtime); put_kv_num("mtime_nsec", (long)st.st_mtime_nsec);
+    put_kv_num("ctime", (long)st.st_ctime); put_kv_num("ctime_nsec", (long)st.st_ctime_nsec);
+    put_kv_num("ino", (long)st.st_ino); put_kv_num("blocks", (long)st.st_blocks);
+    puts_(",\"chunks\":[");
+    if (fill) { mzero(hc, sizeof *hc); hc->used = 0; }
+    for (long c = first; c < last; c++) {
+        const char *src;
+        if (hc && !fill && hc->used) {
+            src = hc->hx[c];
+        } else {
+            struct sha shc;
+            mzero(&shc, sizeof shc);
+            long got = 0;
+            SYS3(SYS_LSEEK, fd, c * (long)HASH_CHUNK, 0);
+            while (got < HASH_CHUNK) {
+                long n = SYS3(SYS_READ, fd, file_buf, HASH_CHUNK - got);
+                if (n == -EINTR_) continue;
+                if (n <= 0) break;
+                sha_update(&shc, file_buf, (size_t)n);
+                got += n;
+            }
+            sha_hex(&shc, hx);
+            src = hx;
+            if (fill) { mcopy(hc->hx[c], hx, 65); }
+        }
+        if (c > first) put(',');
+        put('"'); puts_(src); put('"');
+    }
+    puts_("],\"more\":"); put_bool(last < total);
+    if (fill) {
+        long ok = SYS2(SYS_FSTAT, fd, &st2) == 0 && st2.st_size == st.st_size && st2.st_mtime == st.st_mtime && st2.st_mtime_nsec == st.st_mtime_nsec;
+        if (ok && first == 0 && last == total) {
+            hc->used = 1; hc->n = (int)total; hc->dev = st.st_dev; hc->ino = st.st_ino; hc->size = st.st_size;
+            hc->mt = st.st_mtime; hc->mtn = st.st_mtime_nsec; hc->ct = st.st_ctime; hc->ctn = st.st_ctime_nsec;
+        }
+    }
+    put('}');
+    SYS1(SYS_CLOSE, fd);
     send_out();
 }
 
@@ -2336,7 +2421,7 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
     { "job.poll", op_job_poll }, { "job.wait", op_job_wait }, { "job.tail", op_job_tail },
     { "job.signal", op_job_signal }, { "job.list", op_job_list }, { "job.release", op_job_release },
     { "fs.stat", op_fs_stat }, { "fs.read", op_fs_read }, { "fs.write", op_fs_write },
-    { "fs.list", op_fs_list }, { "fs.mkdir", op_fs_mkdir }, { "fs.remove", op_fs_remove },
+    { "fs.list", op_fs_list }, { "fs.hash", op_fs_hash }, { "fs.mkdir", op_fs_mkdir }, { "fs.remove", op_fs_remove },
     { "sys.ps", op_sys_ps }, { "sys.info", op_sys_info },
     { "ctx.begin", op_ctx_begin }, { "ctx.add", op_ctx_add }, { "ctx.end", op_ctx_end },
     { "ctx.data", op_ctx_data }, { "ctx.refuse", op_ctx_refuse }, { "ctx.status", op_ctx_status },
