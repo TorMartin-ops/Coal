@@ -23,7 +23,7 @@ MAX_ENTRIES = 200000
 DENY_DIRS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".password-store", ".config/gcloud", "keyrings"}
 DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_dsa*",
               "id_ecdsa*", "id_ed25519*", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
-              "credentials.*", "secrets", "secrets.*", "*.kdbx", "*.gpg", "*.asc", "token", "token.*", "*.token", "kubeconfig",
+              "credentials.*", "secrets", "secrets.*", "*.kdbx", "*.gpg", "*.asc", "token", "*.token", "kubeconfig",
               ".dockercfg", "terraform.tfstate*", "*.tfvars", "login.keychain*", "cookies.sqlite", "logins.json", "key4.db"]
 DENY_PATHS = [".git/config", ".docker/config.json", ".config/gcloud/*"]
 # A mount may re-admit ordinary patterns with allow=[...] (.env.example); key material is never re-admitted.

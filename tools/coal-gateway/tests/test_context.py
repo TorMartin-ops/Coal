@@ -71,6 +71,8 @@ class ContextTest(Base):
             self.assertNotIn(rel, paths, rel)
         self.assertNotIn(".ssh/config", paths)
         self.assertIn(".git/HEAD", paths)
+        put(self.root, "lib/token.py", b"x")                              # a module named token is not a secret
+        self.assertIn("lib/token.py", {e["path"] for e in context.scan(self.root, roots=[self.root])["entries"]})
         self.assertIn("main.c", paths)
         self.assertGreaterEqual(m["denied"], 9)
         # allow re-admits an ordinary pattern but never key material
