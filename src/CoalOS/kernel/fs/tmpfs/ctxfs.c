@@ -6,7 +6,7 @@
  * and sleeps; the agent reads the request from /dev/ctxfs, fetches and verifies the data, writes it back and says it
  * is done, which wakes the opener. stat and readdir never wait.
  *
- * Commands written by the agent (text line, then payload for fill):
+ * Commands written by the agent (a byte stream: a text line, then for fill the payload; write(2) may deliver it in pieces):
  *   lazy <fd> <size> <token>\n          mark the tmpfs file open on <fd> as lazy with this size
  *   fill <token> <offset> <len>\n<len bytes>   store data in the file (size untouched)
  *   done <token> <status>\n             status 0: the file is complete; else the open fails with EIO
@@ -22,6 +22,7 @@
 #include <kernel/memory/kmalloc.h>
 #include <kernel/process/process.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/sync/mutex.h>
 #include <kernel/lib/string.h>
 
 #define CTX_SLOTS 32768u
@@ -107,20 +108,24 @@ static uint64_t num(const char **p) {
     return v;
 }
 
-static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
-    const char *s = buf;
-    char head[96];
-    size_t hl = 0;
+/* The write path is a byte stream: write(2) reaches the driver in pieces of a page, so a command line and the payload of a fill
+ * may arrive over several calls. State: reading the header line, or consuming `remain` payload bytes of a fill. */
+static mutex_t wmx;
+static char head[96];
+static size_t hl;
+static struct inode *fill_ino;                  /* referenced while a fill's payload is being consumed */
+static uint64_t fill_off, remain;
 
-    if (!cred_is_root(get_current_process())) return -EPERM;
-    ensure();
-    while (hl < len && hl < sizeof head - 1 && s[hl] != '\n') { head[hl] = s[hl]; hl++; }
-    if (hl >= len || s[hl] != '\n') return -EINVAL;
-    head[hl] = 0;
+static void reset_write(void) {
+    if (fill_ino) { iput(fill_ino); fill_ino = NULL; }
+    hl = 0;
+    remain = 0;
+}
+
+static int command(void) {
     const char *p = head;
-    const uint8_t *payload = (const uint8_t *)s + hl + 1;
-    size_t plen = len - hl - 1;
 
+    head[hl] = 0;
     if (!strncmp(p, "lazy ", 5)) {
         p += 5;
         int fd = (int)num(&p);
@@ -138,7 +143,7 @@ static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
             if (rc) tmpfs_lazy_clear(i);
         }
         sys_file_put(sf);
-        return rc ? rc : (ssize_t)len;
+        return rc;
     }
     if (!strncmp(p, "fill ", 5) || !strncmp(p, "done ", 5)) {
         bool fill = p[0] == 'f';
@@ -152,20 +157,54 @@ static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
             spinlock_release_irqrestore(&lock, fl);
         }
         if (!i) return -ENOENT;
-        int rc = 0;
         if (fill) {
-            if (b != plen) rc = -EINVAL;
-            else rc = tmpfs_lazy_fill(i, a, payload, plen);
-        } else {
-            uintptr_t fl = spinlock_acquire_irqsave(&lock);
-            tmpfs_lazy_finish(i, a == 0);
-            drv_wake_all(&done_q);
-            spinlock_release_irqrestore(&lock, fl);
+            fill_ino = i;                       /* the payload follows; the reference is dropped when it is consumed */
+            fill_off = a;
+            remain = b;
+            if (!remain) { iput(fill_ino); fill_ino = NULL; }
+            return 0;
         }
+        uintptr_t fl = spinlock_acquire_irqsave(&lock);
+        tmpfs_lazy_finish(i, a == 0);
+        drv_wake_all(&done_q);
+        spinlock_release_irqrestore(&lock, fl);
         iput(i);
-        return rc ? rc : (ssize_t)len;
+        return 0;
     }
     return -EINVAL;
+}
+
+static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
+    const uint8_t *s = buf;
+    size_t used = 0;
+    int rc = 0;
+
+    if (!cred_is_root(get_current_process())) return -EPERM;
+    ensure();
+    mutex_lock(&wmx);
+    while (used < len && rc == 0) {
+        if (remain) {
+            size_t n = len - used < remain ? len - used : (size_t)remain;
+            rc = tmpfs_lazy_fill(fill_ino, fill_off, s + used, n);
+            if (rc) break;
+            fill_off += n;
+            remain -= n;
+            used += n;
+            if (!remain) { iput(fill_ino); fill_ino = NULL; }
+            continue;
+        }
+        uint8_t c = s[used++];
+        if (c != '\n') {
+            if (hl >= sizeof head - 1) { rc = -EINVAL; break; }
+            head[hl++] = (char)c;
+            continue;
+        }
+        rc = command();
+        hl = 0;
+    }
+    if (rc) reset_write();
+    mutex_unlock(&wmx);
+    return rc ? rc : (ssize_t)len;
 }
 
 static const devfs_char_ops_t ctx_ops = { ctx_read, ctx_write, NULL, NULL, (10 << 8) | 251, ctx_poll, ctx_poll_seq };

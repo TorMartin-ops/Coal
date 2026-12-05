@@ -140,7 +140,15 @@ def main():
         print("context_test: bundles kept in %s" % FAILED, flush=True)
         raise
     else:
-        shutil.rmtree(dest, ignore_errors=True)
+        if failures:                                             # the bundle of a run with a failed check is the evidence
+            for big_ in glob.glob(os.path.join(dest, "bundles", "*", "rr.bin")):
+                if os.path.getsize(big_) > 64 << 20:
+                    os.remove(big_)
+            shutil.rmtree(FAILED, ignore_errors=True)
+            os.rename(dest, FAILED)
+            print("context_test: bundles kept in %s" % FAILED, flush=True)
+        else:
+            shutil.rmtree(dest, ignore_errors=True)
     print("context_test: %s (%d failed)" % ("PASSED" if not failures else "FAILED", len(failures)))
     return 1 if failures else 0
 

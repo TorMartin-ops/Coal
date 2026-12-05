@@ -1988,7 +1988,7 @@ static void sha_field(char *x, size_t cap, const char *name, const void *p, size
 
 struct cmount { int used, ended; char name[40], root[64]; struct sha run; unsigned long long bytes; u32 files, first, last, bad; char root_hex[65]; };
 struct cent { u32 path_off, size, chunk0, nchunks; u8 mount, state; };      /* state: 0 dir/link, 1 stub, 2 filled */
-struct cpend { int used; u32 ent, next, remaining; long deadline; u32 flight[CTX_WINDOW]; int nflight; };
+struct cpend { int used, failed; u32 ent, next, remaining; long deadline; u32 flight[CTX_WINDOW]; int nflight; };
 
 static struct cmount cmounts[CTX_MOUNTS];
 static struct cent *cents;
@@ -2265,7 +2265,7 @@ static void op_ctx_data(const struct req *r) {
             if (mcmp(chash + (size_t)(e->chunk0 + ch) * 32, want, 32)) continue;
             u32 off = ch * CTX_CHUNK, len = e->size - off < CTX_CHUNK ? e->size - off : CTX_CHUNK;
             if (len != (u32)n) continue;
-            ctx_cmd("fill", p->ent + 1, off, (unsigned long)n, r->data, (size_t)n);
+            if (ctx_cmd("fill", p->ent + 1, off, (unsigned long)n, r->data, (size_t)n) < 0) p->failed = 1;
             p->flight[f--] = p->flight[--p->nflight];
             p->remaining--; hits++;
         }
@@ -2276,7 +2276,7 @@ static void op_ctx_data(const struct req *r) {
     for (int k = 0; k < CTX_PENDING; k++) {
         struct cpend *p = &cpend[k];
         if (!p->used) continue;
-        if (!p->remaining) ctx_finish(p, 1); else ctx_refill(p);
+        if (!p->remaining) ctx_finish(p, !p->failed); else if (p->failed) ctx_finish(p, 0); else ctx_refill(p);
     }
 }
 
