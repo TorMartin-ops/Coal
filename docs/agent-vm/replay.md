@@ -73,11 +73,11 @@ another kernel, or recorded with other guest options, is refused.
 - Only exec steps are verified by hash for now; other agent operations (file reads and writes) leave an audit line with
   their id and clock but no result hash.
 - No network, no persistent disk: the root is in RAM and gone afterwards.
-- Not connected to `coal_fork` yet; see the design note below.
+- Branches of a finished session are `coal_session_fork` (below); `coal_fork` forks the running VM (see [fork.md](fork.md)).
 
-## Branches of a recorded session (`coal_fork`)
+## Branches of a recorded session (`coal_session_fork`)
 
-`coal_fork(bundle, after_step)` makes a snapshot of a finished session's guest as it was after a step; `coal_session_start
+`coal_session_fork(bundle, after_step)` makes a snapshot of a finished session's guest as it was after a step; `coal_session_start
 snapshot=<sha256>` starts a child from it, and every child is its own recording. A child's bundle holds `parent`
 (`{bundle, after_step}`), `snapshot_sha256` and only its own steps; it replays alone (QEMU `-incoming` the same snapshot,
 `rr=replay`, no host). The snapshot lives in `<bundle root>/snapshots/<sha256>.bin`, shared by siblings (about 5 MB: the
@@ -97,7 +97,7 @@ What was tried, in order (QEMU 8.2.2):
 
 So the fork path is: re-execute the parent's steps (up to `after_step`) in a base VM, take the snapshot, quit. That is a
 second execution, not the recorded one, so it is checked: the guest's audit lines of the re-execution (every field except the
-request ids and the guest clock) must equal the parent's audit stream up to that step, otherwise `coal_fork` refuses. Uploads
+request ids and the guest clock) must equal the parent's audit stream up to that step, otherwise `coal_session_fork` refuses. Uploads
 are re-run from the content kept in the manifest (`content_b64` of an `fs.write` step; older bundles without it cannot be
 forked). Jobs are re-run too, but a job that ends at a different moment gives a different audit order and is refused: fork
 after the jobs have ended. What a child inherits is the re-execution's state, not the parent's bit for bit; the audit

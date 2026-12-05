@@ -98,6 +98,7 @@ def unit_tests():
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
+        host("unit", "gateway_tools_doc", [gw + "test_tools_doc.py"], 2, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "gateway_context", [gw + "test_context.py"], 5, deterministic=True),
         host("unit", "gateway_context_write", [gw + "test_context_write.py"], 5, deterministic=True),

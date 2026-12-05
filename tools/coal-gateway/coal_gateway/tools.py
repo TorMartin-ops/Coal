@@ -279,7 +279,7 @@ def _session(call):
       "over the real agent link, so a later step can depend on an earlier one (files, state) and on what the agent saw. "
       "The guest boots from the pristine image, has no network, and is separate from this VM. One session at a time.",
       {"seed": {"type": "integer", "description": "Guest random seed (default 1)."},
-       "snapshot": {"type": "string", "description": "Start a child of a fork instead: the snapshot hash coal_fork returned."}}, [],
+       "snapshot": {"type": "string", "description": "Start a child of a fork instead: the snapshot hash coal_session_fork returned."}}, [],
       title="Start a recorded session", task="always")
 def coal_session_start(call, a):
     if getattr(call.machine, "rec_session", None) is not None:
@@ -288,14 +288,14 @@ def coal_session_start(call, a):
     if a.get("snapshot"):
         snap = getattr(call.machine, "rec_snapshots", {}).get(str(a["snapshot"]))
         if snap is None:
-            raise ToolError("unknown snapshot %s: call coal_fork first" % a["snapshot"])
+            raise ToolError("unknown snapshot %s: call coal_session_fork first" % a["snapshot"])
     s = recorder.Session(call.machine.build_dir, seed=_int(a, "seed", 1, 0, 1 << 30), snapshot=snap)
     s.start()
     call.machine.rec_session = s
     return "recorded session open (bundle will be %s)" % s.dir, {"bundle": s.dir}
 
 
-@tool("coal_fork", "Fork a finished recorded session: make a snapshot of its guest as it was after a given step, to start child "
+@tool("coal_session_fork", "Fork a finished recorded session: make a snapshot of its guest as it was after a given step, to start child "
       "sessions from (coal_session_start with the returned snapshot). Each child is recorded on its own: its bundle names the "
       "parent bundle and the snapshot's sha256 and holds only its own steps, and it replays alone. QEMU cannot snapshot a "
       "recording VM, so the parent's steps are executed once more (without a log) to get the snapshot; the guest's audit "
@@ -303,7 +303,7 @@ def coal_session_start(call, a):
       {"bundle": {"type": "string", "description": "Bundle directory of a finished session (coal_session_end)."},
        "after_step": {"type": "integer", "description": "Fork after this step number (default: the last step)."}}, ["bundle"],
       title="Fork a recorded session", task="always")
-def coal_fork(call, a):
+def coal_session_fork(call, a):
     if getattr(call.machine, "rec_session", None) is not None:
         raise ToolError("a recorded session is open; end it first")
     bundle = _str(a, "bundle")
