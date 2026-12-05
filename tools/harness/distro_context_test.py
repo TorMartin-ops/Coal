@@ -60,13 +60,16 @@ def make_project(root):
             break
     if site is None:
         raise SystemExit("this host has no pytest to vendor into the test project")
-    for pkg in ("_pytest", "pytest", "pluggy", "iniconfig", "packaging"):
+    for pkg in ("_pytest", "pytest", "pluggy", "iniconfig", "packaging", "pygments"):
         for d, dirs, names in os.walk(os.path.join(site, pkg)):
             dirs[:] = [x for x in dirs if x != "__pycache__"]
             for n in names:
                 if n.endswith((".py", ".typed")):
                     rel = os.path.relpath(os.path.join(d, n), site)
                     put(root, os.path.join("vendor", rel), open(os.path.join(d, n), "rb").read())
+    for d, dirs, names in os.walk(root):                    # old files: git re-reads a file whose mtime is not older than its index (racily clean)
+        for n in names:
+            os.utime(os.path.join(d, n), (1700000000, 1700000000))
     env = {"PATH": "/usr/bin:/bin", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z", "HOME": root}
     for cmd in (["git", "init", "-q", "."], ["git", "add", "-A"], ["git", "commit", "-q", "-m", "initial"]):
