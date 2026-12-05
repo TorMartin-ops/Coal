@@ -378,7 +378,7 @@ static void switch_to(tcb_t *prev, tcb_t *next) {
     fpu_task_switch(np);
     uint64_t cr3 = np->page_directory_phys ? (uint64_t)np->page_directory_phys : g_kernel_page_directory_phys;
     if (read_cr3() != cr3)               /* a task without an address space must not keep a dead one loaded */
-        write_cr3(cr3);
+        cpu_load_cr3(cr3);
     if (prev) { prev->on_cpu = true; rq.prev = prev; }
     next->on_cpu = true;
     simple_switch(prev ? &prev->context : &boot_context, next->context);

@@ -4,6 +4,7 @@
  * implements execve on top of it.
  */
 #include <kernel/process/exec.h>
+#include <kernel/cpu/ipi.h>
 #include <kernel/process/oom.h>
 #include <kernel/process/elf_loader.h>
 #include <kernel/process/elf.h>
@@ -105,7 +106,7 @@ void exec_release_mm(pcb_t *p) {
     uintptr_t flags = local_irq_save();  /* a switch in between would load the old directory again */
     p->mm = NULL;
     p->page_directory_phys = NULL;
-    write_cr3(g_kernel_page_directory_phys);
+    cpu_load_cr3(g_kernel_page_directory_phys);
     local_irq_restore(flags);
     mm_put(mm);                          /* the last user frees it, others keep running on it */
     oom_teardown_end();
@@ -426,7 +427,7 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     old = p->mm;
     p->mm = img.mm;
     p->page_directory_phys = img.mm->pgd_phys;
-    write_cr3((uint64_t)img.mm->pgd_phys);
+    cpu_load_cr3((uint64_t)img.mm->pgd_phys);
     local_irq_restore(flags);
 
     futex_exit_mm(p, old);

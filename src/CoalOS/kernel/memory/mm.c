@@ -429,7 +429,7 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
                 cow = true;
             }
             *pte = keep | (cow ? prot & ~PAGE_RW : prot);
-            paging_invalidate_page((void *)a);
+            paging_invalidate_page_pd(mm->pgd_phys, (void *)a);
         }
     }
     spinlock_release_irqrestore(&mm->lock, flags);
@@ -545,7 +545,7 @@ void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first) {
             uintptr_t phys = *pte & PAGING_ADDR_MASK;
 
             *pte = 0;
-            paging_invalidate_page((void *)a);
+            paging_invalidate_page_pd(mm->pgd_phys, (void *)a);
             put_frame(phys);
         }
     }
@@ -631,7 +631,7 @@ static int resolve(mm_struct_t *mm, const vma_struct_t *v, uintptr_t page, bool 
         if (v->inode && (v->vm_flags & VM_SHARED) && (v->vm_flags & VM_WRITE)) {      /* first write to a shared file page */
             *pte |= PAGE_RW;
             mc_mark_dirty(v->inode, (v->pgoff + (page - v->vm_start)) >> 12);
-            paging_invalidate_page((void *)page);
+            paging_invalidate_page_pd(mm->pgd_phys, (void *)page);
             return VM_FAULT_OK;
         }
         return VM_FAULT_SEGV;
@@ -649,7 +649,7 @@ static int resolve(mm_struct_t *mm, const vma_struct_t *v, uintptr_t page, bool 
         *pte = copy | flags;
         put_frame(shared);
     }
-    paging_invalidate_page((void *)page);
+    paging_invalidate_page_pd(mm->pgd_phys, (void *)page);
     return VM_FAULT_OK;
 }
 
@@ -975,7 +975,7 @@ intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, 
                     }
                     *to = *from;
                     *from = 0;
-                    paging_invalidate_page((void *)(old + off));
+                    paging_invalidate_page_pd(mm->pgd_phys, (void *)(old + off));
                 }
                 if (!rc) {
                     remove_locked(mm, old, old_end, &spare);   /* only empty page tables are left behind */

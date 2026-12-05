@@ -42,7 +42,7 @@ def guests():
         for libc in threads_suites.LIBCS:
             path = "/thr/%s_%s" % (prog, libc)
             files[path] = threads_suites._build(prog, libc)
-            extra.append(("%s_%s" % (prog, libc), path, 900 if prog in ("thr_stress", "thr_uaccess", "thr_torture") else 300, "0 failed"))   # guest seconds: the debug kernel runs the stack tests slowly
+            extra.append(("%s_%s" % (prog, libc), path, 900 if prog in ("thr_stress", "thr_uaccess", "thr_torture", "tlb_cow") else 300, "0 failed"))   # guest seconds: the debug kernel runs the stack tests slowly
     files["/thr/stall_demo"] = threads_suites._build("stall_demo", "musl")      # deadlocks on purpose: the stall dump must name both owners
     extra.append(("stall_demo", "/thr/stall_demo", 120, "0 failed"))
     only = [n for n in os.environ.get("COAL_KIT_ONLY", "").split(",") if n]      # development aid: run just these (a failure to chase)

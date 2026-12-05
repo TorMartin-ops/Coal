@@ -122,6 +122,8 @@ volatile void *ioremap(uint64_t phys, size_t size);
 /** Drops the TLB entry for one page on every CPU that runs the kernel (a shootdown IPI and wait when there is more than one). */
 void paging_invalidate_page(void *vaddr);
 void paging_flush_tlb(void);                /* reload CR3 on every CPU */
+void paging_invalidate_page_pd(void *pd, void *vaddr);   /* one user page of the address space `pd`, on the CPUs that run it */
+void paging_flush_tlb_pd(void *pd);                      /* all of the address space `pd`, on the CPUs that run it */
 
 #include <kernel/memory/paging_early.h>
 #include <kernel/memory/paging_process.h>

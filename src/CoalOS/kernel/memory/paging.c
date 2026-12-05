@@ -37,6 +37,18 @@ void paging_flush_tlb(void) {
     if (g_ncpus > 1) tlb_flush_remote(0, true);
 }
 
+void paging_flush_tlb_pd(void *pd) {
+    write_cr3(read_cr3());
+    if (g_ncpus > 1) tlb_flush_remote_pd((uintptr_t)pd, 0, true);
+}
+
+void paging_invalidate_page_pd(void *pd, void *vaddr) {
+    asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
+    if (g_ncpus <= 1) return;
+    if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote((uintptr_t)vaddr, false);     /* kernel mappings (stacks) are in every address space */
+    else tlb_flush_remote_pd((uintptr_t)pd, (uintptr_t)vaddr, false);
+}
+
 void paging_invalidate_page(void *vaddr) {
     asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
     if (g_ncpus > 1) tlb_flush_remote((uintptr_t)vaddr, false);
@@ -93,7 +105,7 @@ int paging_map_single_4k(void *pd, uintptr_t vaddr, uintptr_t paddr, uint64_t fl
     pte_t old = *pte;
     *pte = paddr | (flags & PAGING_FLAG_MASK) | PAGE_PRESENT;
     if (old & PAGE_PRESENT) {
-        paging_invalidate_page((void *)vaddr);
+        paging_invalidate_page_pd(pd, (void *)vaddr);
         put_frame(old);
     }
     return 0;
@@ -139,7 +151,7 @@ int paging_unmap_range(void *pd, uintptr_t vaddr, size_t size) {
                 if (*pte & PAGE_PRESENT) {
                     pte_t old = *pte;
                     *pte = 0;
-                    paging_invalidate_page((void *)a);
+                    paging_invalidate_page_pd(pd, (void *)a);
                     put_frame(old);
                 }
             }
@@ -268,17 +280,17 @@ uintptr_t paging_clone_directory(void *src_pd) {
         if (!pdpt) {
             paging_free_user_space((void *)child);
             put_frame(child);
-            paging_flush_tlb();
+            paging_flush_tlb_pd(src_pd);
             return 0;
         }
         dst[i] = pdpt | (src[i] & PAGING_FLAG_MASK);
         if (!clone_table(phys_to_virt(pdpt), table_at(src[i]), 2)) {
             paging_free_user_space((void *)child);
             put_frame(child);
-            paging_flush_tlb();
+            paging_flush_tlb_pd(src_pd);
             return 0;
         }
     }
-    paging_flush_tlb();                         /* the parent's PTEs lost write access */
+    paging_flush_tlb_pd(src_pd);                /* the parent's PTEs lost write access */
     return child;
 }

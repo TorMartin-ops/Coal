@@ -33,6 +33,7 @@ static uint8_t ap_stacks[MAX_CPUS][AP_STACK_SIZE] __attribute__((aligned(16)));
 /* Runs on an application processor, on its static stack, with the boot page tables: nothing here may use a lock or the heap. */
 void ap_main(uint32_t idx) {
     write_cr3(g_kernel_page_directory_phys);
+    g_cpus[idx].cr3 = g_kernel_page_directory_phys;
     cpu_init_ap(idx);
     idt_load();
     lapic_ap_init();

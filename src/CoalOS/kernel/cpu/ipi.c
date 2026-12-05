@@ -59,9 +59,7 @@ void ipi_stop_others(void) {
         if (i != this_cpu()->id && (g_ipi_mask & (1u << i))) lapic_send_ipi(g_cpus[i].apic_id, IPI_STOP);
 }
 
-void tlb_flush_remote(uintptr_t vaddr, bool all) {
-    uint32_t others = g_ipi_mask & ~(1u << this_cpu()->id);
-
+static void tlb_shoot(uint32_t others, uintptr_t vaddr, bool all) {
     if (!others) return;
     g_req_addr = vaddr;
     g_req_all = all;
@@ -70,4 +68,23 @@ void tlb_flush_remote(uintptr_t vaddr, bool all) {
     for (uint32_t i = 0; i < MAX_CPUS; i++)
         if (others & (1u << i)) { lapic_send_ipi(g_cpus[i].apic_id, IPI_TLB); g_ipi_tlb_sent++; }
     while (__atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE)) asm volatile("pause" ::: "memory");
+}
+
+void tlb_flush_remote(uintptr_t vaddr, bool all) {
+    tlb_shoot(g_ipi_mask & ~(1u << this_cpu()->id), vaddr, all);
+}
+
+void cpu_load_cr3(uint64_t cr3) {
+    this_cpu()->cr3 = cr3;                      /* before the load: a shootdown that misses this CPU meanwhile is covered by the flush the load does */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    asm volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+}
+
+void tlb_flush_remote_pd(uintptr_t pd, uintptr_t vaddr, bool all) {
+    uint32_t others = 0, ipis = g_ipi_mask & ~(1u << this_cpu()->id);
+
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* the page table entry was written before: a CPU that loads `pd` from here on reads the new one */
+    for (uint32_t i = 0; i < MAX_CPUS; i++)
+        if ((ipis & (1u << i)) && !((g_cpus[i].cr3 ^ pd) & ~0xFFFul)) others |= 1u << i;
+    tlb_shoot(others, vaddr, all);
 }
