@@ -57,6 +57,12 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | `debug` | the debug kernel (`build/debug`, `COAL_PROFILE=test`): every guest program with UBSan, heap and lock checks in panic mode, and the sanitizer selftest (see `sanitizers.md`). Not in `--ci` | verdict only |
 | `fuzz` | `seeded_5min`: fixed-seed 5 minute fuzz run from `tools/fuzz/corpus`, fails on a finding that is not in `tools/fuzz/known_crashes.txt`. `nightly`: 60 minute campaign, runs only when named (`coaltest fuzz/nightly`). See `fuzzing.md`. Not in `--ci` | verdict only |
 | `bench` | boot timeline, `coalbench` | verdict only |
+| `fork` | whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort ([fork.md](../agent-vm/fork.md)); `bench` measures it | `vm`: verdict and output; `bench`: verdict only |
+| `replay` | recordings: single commands, multi-step sessions, jobs, branches, a session with a context mount, and the same recordings with three busy-loop processes on the host (`load_*`) ([replay.md](../agent-vm/replay.md)) | verdict and output (`session_jobs`, `context`, `load_*`: verdict) |
+| `threads` | pthreads, futex, epoll and friends: static musl and glibc programs in a guest, also with `--smp N` | verdict and output |
+| `dynamic` | dynamically linked musl and glibc programs: interpreter, relocations, TLS, dlopen, fork+exec through the loader | verdict and output |
+| `python` | CPython 3.12 (python-build-standalone, musl) in a guest: threads, subprocess, json, os, sockets, unittest, pytest | verdict and output |
+| `distro` | real Ubuntu 24.04 binaries with their shared libraries in a guest, output equal to the host's: bash, coreutils, git, gcc and make, python3, node 22, cargo, and a context mount (`distro/context`) ([workloads](../compat/workloads.md)) | verdict only |
 
 "Verdict only" suites are driven from the host over a socket (COM2 or the network). Which guest instruction a
 host byte arrives at depends on host timing, so output cannot be bit-identical and the suites are tagged `host-io`

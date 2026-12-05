@@ -1,168 +1,89 @@
 # Coal OS
 
-A small x86_64 kernel that speaks the **Linux x86_64 system call ABI**. Static ELF64 binaries
-built for Linux (musl, or glibc with `-static`) run on it unchanged. It boots to a shell in about half a second, the kernel image
-is 173 KB stripped, and it ships with an MCP server so an AI assistant can build it, boot it and
-drive it like a remote machine.
+Coal OS is a small x86_64 kernel that speaks the Linux system call ABI, and a set of host tools that
+let an agent drive it. The goal is an execution VM for agents that have to run code and check the
+result: boot a machine in a fraction of a second, run commands in it, copy it, record what happened
+and replay it exactly, and give it files from the host without giving it the host.
 
-Coal started as a group project in IKT218 Advanced Operating Systems at the University of Agder
-(spring 2025) and is now a one-person project. It is a hobby kernel: single CPU, no users, no
-security boundary. See [SECURITY.md](SECURITY.md) and [Limitations](#limitations).
+Unmodified Linux binaries run on it: static musl and glibc programs, and dynamically linked Ubuntu 24.04
+programs such as bash, git, gcc, make, python3, node 22 and cargo. It is written and tested on QEMU (TCG).
+It started as a student project (IKT218, University of Agder, 2025) and is now maintained by one person.
+It is not a security boundary: see [SECURITY.md](SECURITY.md).
 
-## Features
+## Try it
 
-- **Kernel**: Multiboot2 boot through GRUB or direct PVH boot (`qemu -kernel`), 4-level paging with a direct map, SMEP/SMAP, SYSCALL/SYSRET, EEVDF preemptive scheduler with nice levels, tickless timer wheel, wait queues,
-  paging with copy-on-write `fork`, demand-paged VMAs, frame/buddy/slab allocators, signals with
-  user handlers, `poll`, `arch_prctl` TLS, a vDSO, a 16 KiB kernel log ring (`dmesg`).
-- **File systems**: VFS with an ext2 root on virtio-blk (or ATA), FAT16/32 (long file names, `rootfstype=fat`), tmpfs, devfs, procfs, pipes. Linux
-  layout: `/bin /sbin /etc /home /root /tmp /dev /proc /usr /var`.
-- **Network**: Intel e1000 driver, ARP, IPv4, ICMP, UDP, TCP, loopback, DHCP, DNS, and the Linux socket
-  calls. `ping`, `nslookup`, `wget` (http), `nc` and `ifconfig` are applets.
-- **System calls**: Linux x86_64 calls with Linux numbers and struct layouts, one table
-  ([docs/syscalls.md](src/CoalOS/docs/syscalls.md)). Unimplemented calls return `-ENOSYS`.
-- **User space**: a small libc, `coalbox` (BusyBox-style multi-call binary with 65 applets, including `edit`, `top`, `find`, `diff`, `tr`, `printf`, `expr`),
-  `sh` (POSIX-style: `if`/`while`/`for`/`case`, functions, `$(...)`, subshells, here-documents, `set -e`/`-x`, `trap`, `#!` scripts, history and Tab completion), `init`, and `agentd`.
-  `tools/coal-cc` compiles C programs for Coal on the host with Coal's libc.
-- **MCP integration**: `tools/coal-mcp` lets Claude boot Coal in QEMU and run commands, transfer
-  files, read the kernel log, take disk snapshots and roll back mistakes.
-- **Quality gates**: the kernel builds with `-O2 -Werror` and zero warnings; CI runs the build,
-  the syscall-number check against Linux headers, the coal-mcp tests and a QEMU smoke test.
-
-## Numbers
-
-Measured on one development machine (QEMU/TCG, no KVM, 512 MiB guest, the default of
-`coal_boot`), at the commit of this README:
-
-| | |
-|---|---|
-| Boot, QEMU start to `agentd` answering | 0.4 - 0.5 s |
-| `kernel.bin` text (code and read-only data) / data / bss | 151.5 KB / 8.8 KB / 100.9 KB |
-| `kernel.bin` file size | 173 KB stripped, 747 KB with debug info |
-| `coalbox` / `sh` / `init` / `agentd` | 64.1 KB / 42.8 KB (38.4 KB of code and data) / 10.3 KB / 14.9 KB |
-| Boot ISO (GRUB + kernel) / disk image | 5.9 MB / 256 MiB sparse ext2 image (`COAL_ROOT_SIZE_MB`) |
-| RAM in use after boot | 1.7 MB of 509 MiB (`/proc/meminfo`: MemTotal 521296 kB, MemFree 519620 kB) |
-| Source size | about 11,100 lines of kernel C (15,300 with headers and assembly), 6,200 of user space |
-
-1 KB is 1000 bytes. The boot time is what `coal_boot` reports: QEMU launch, GRUB, kernel,
-`init` and `agentd` up and answering a ping.
-
-## Quick start
-
-Needs CMake 3.22+, NASM, an x86_64 GCC (`x86_64-linux-gnu-gcc` or `x86_64-elf-gcc`), `grub-mkrescue`
-with `xorriso` and `grub-pc-bin`, `mtools`, `dosfstools` and `qemu-system-x86_64`
-(`.devcontainer/Dockerfile` installs them all).
+Needs CMake 3.22+, NASM, an x86_64 GCC, `grub-mkrescue` with `xorriso` and `grub-pc-bin`, `mtools`,
+`dosfstools`, QEMU and Python 3.9+ (`.devcontainer/Dockerfile` installs them).
 
 ```sh
-cmake -S src/CoalOS -B build
-cmake --build build                 # kernel, user programs, disk.img, kernel.iso
-cmake --build build --target run    # QEMU window, serial log on the terminal
+cmake -S src/CoalOS -B build && cmake --build build
+cmake --build build --target run
+python3 tools/coal-gateway/examples/quickstart.py
 ```
 
-## Talk to it with Claude
+1. Builds the kernel, the user programs, `disk.img` and `kernel.iso`.
+2. Boots it in a QEMU window with the serial log on the terminal.
+3. Starts the MCP server, boots a headless VM, runs `uname -a` in it over the agent link and shuts it down.
 
-`tools/coal-gateway` is an [MCP](https://modelcontextprotocol.io) gateway (Python 3.9+, standard
-library only). It builds Coal, boots it headless in QEMU and talks to `/sbin/agentd` inside the VM
-over the second serial port with a framed, multiplexed protocol ([docs/agent-vm/protocol.md](docs/agent-vm/protocol.md)).
-Claude gets 27 tools: boot, run a command (structured result, head and tail of long output),
-background jobs with resource limits, read and write files atomically, list directories and
-processes, kernel log, read the screen, type on the keyboard, snapshot and restore. It serves MCP over
-stdio (`tools/coal-mcp/server.py`, as before) or over Streamable HTTP with a bearer token, and logs every
-call to a per-run JSONL file ([docs/agent-vm/gateway.md](docs/agent-vm/gateway.md)).
+To use it from an MCP client such as Claude Code: `claude mcp add coal -- python3 tools/coal-mcp/server.py`.
+The tools are listed in [docs/agent-vm/gateway.md](docs/agent-vm/gateway.md).
 
-```sh
-claude mcp add coal -- python3 tools/coal-mcp/server.py
-```
+## What works today
 
-For Claude Desktop, add the same command to `claude_desktop_config.json`
-([details](tools/coal-mcp/README.md)). Then ask in plain language:
+Status words: **works** means a test in the CI profile covers it. **Experimental** means it runs and has tests, but has
+known gaps. **Not yet** means it is not built or does not work.
 
-- "Boot Coal OS, show me `uname -a` and how much memory is in use."
-- "Take a snapshot, write a C program that prints its pid, build it on the host with
-  `gcc -static`, upload it with `coal_write_file` (host_path) and run it in Coal."
-- "Run `/usr/bin/syscall_test` and tell me if anything fails."
-- "Start a web server on the host, fetch a page from it inside Coal with `wget` and show me the
-  kernel log."
-- "Download https://example.com/data.txt into /tmp with `coal_download` and count its lines in Coal."
-- "I broke something: restore the snapshot."
-- "Start `snake` on the console and play it." Claude reads the board with `coal_screen` and steers
-  with `coal_keys`; in testing it reached 150 points before boxing itself in.
+| Area | Status | What it is, and what is measured |
+|---|---|---|
+| Linux ABI | works | Over 200 entries in the system call table, with Linux numbers and struct layouts ([table](src/CoalOS/docs/syscalls.md)); some entries accept only some arguments. Threads (`clone`, futex), signals, `fork` with copy-on-write, file-backed `mmap` through a page cache, `epoll`, `AF_UNIX` sockets, user ids with the Linux permission checks. Missing calls that real programs use are listed in [syscall-gap.md](docs/compat/syscall-gap.md) (for example `rseq`, `io_uring`, `pidfd_open`, `waitid`). |
+| Real programs | works | Each of these runs on the kernel and its output equals the host's: bash, coreutils, git, gcc with make -j2, python3 (unittest, sqlite3, multiprocessing, sockets), node 22 (http, child_process, worker_threads), cargo build and test ([workloads](docs/compat/workloads.md)). Tests: `coaltest distro`. |
+| File systems | works | ext2 root on virtio-blk or ATA, FAT16/32, tmpfs, devfs, procfs, pipes. No journal: after a power cut an ext2 root may need `e2fsck`. |
+| Network | works, small | One Intel e1000 NIC behind QEMU user networking (NAT), IPv4, TCP, UDP, ICMP, DHCP, DNS. No TLS in the guest (`coal_download` fetches HTTPS on the host). virtio-net is not implemented. |
+| virtio | works | virtio-blk, console, rng and vsock on PCI; virtio-blk also on `microvm` (MMIO). The agent link can run over COM2, the virtio console or vsock. |
+| Agent gateway | works | `tools/coal-gateway`: 45 MCP tools over stdio or Streamable HTTP (bearer token, optional OAuth). Run commands and background jobs with limits, read and write files, kernel log, screen and keyboard, snapshots. |
+| Whole-VM snapshot and fork | works | Copy a running VM into 1 to 64 children, nested. Measured once, QEMU TCG on a shared host: one child starts in 0.11 s, each further child costs about 18 MB, restoring a warm snapshot to a working agent takes 0.12 s against 1.26 s for a cold boot ([fork.md](docs/agent-vm/fork.md)). These are single runs, not averages. |
+| Record and replay | works | A command or a multi-step session is recorded in a fresh guest and replays with the same console bytes and instruction count, with no host involved. A session can be forked after any step into recorded branches. The recorder verifies every recording by replaying it once. Recordings made while three busy loops compete for two host CPUs replayed 16 of 16 times (12 of 16 failed before the link moved to FIFOs). [replay.md](docs/agent-vm/replay.md) |
+| Context from the host | works | `coal_context_mount` shows a host directory in the guest as `/ctx/<name>`. The tree appears at once; a file's data is fetched from the host when something opens it and verified against a manifest hash. Secrets (`.env`, keys, `.ssh`, credential files) are never shared. One run on a 1229-file project (8.7 MB): `git status` fetched 6 files (57 KB), `make` with the distro gcc fetched 12 files, `pytest` fetched 123 files (1.8 MB). Changes come back only through `coal_context_diff` (a unified diff to review) and `coal_context_apply` (writes exactly that diff, refuses if the host file changed, keeps a `.coal-orig` backup). [context.md](docs/agent-vm/context.md) |
+| Testing | works | `coaltest` runs 97 tests in its CI profile, each twice with identical results required, plus fuzzers, a debug kernel with UBSan, heap and lock checks, and an LTP syscall subset: 236 of its 764 test programs are on the known-failure list ([baseline](tools/testkit/baselines/ltp_known_failures.txt), not re-measured for this text). [testing](docs/testing/README.md) |
+| SMP | experimental | `coal.smp=N` starts more CPUs. One big kernel lock: user code runs in parallel, kernel code does not. Off by default. SMP guests cannot be recorded, replayed or forked. |
+| Firecracker | not yet | The guest hooks for fork are written for it; nothing has been run on it. All testing is QEMU. |
+| KVM | not yet | The CI profile and record/replay use TCG. `coaltest --accel kvm` is accepted and runs each test once; it is not part of the gates. |
+| Forking a session that has context mounts | not yet | The recorder refuses it. |
+| Per-chunk fetch of context | not yet | A lazily mounted file is fetched whole when it is opened. |
+| TLS, virtio-net, IPv6 | not yet | |
 
-A session:
+## Known limits
 
-```
-> coal_boot
-built OS; booted in 0.5s; agentd is ready
-> coal_run command="uname -a; ls /bin; cat /proc/meminfo | head -2"
-exit code: 0
---- stdout ---
-Coal coal 0.2.0 #1 x86_64
-coalbox
-sh
-MemTotal:      521296 kB
-MemFree:       519576 kB
-> coal_snapshot name="clean"
-> coal_run command="/usr/bin/syscall_test"
-syscall_test: 43 checks, 0 failed
-> coal_restore name="clean"          # undo everything since the snapshot
-```
-
-Commands are non-interactive, run in their own process group and are killed as a group on timeout
-(120 s by default); long-running work goes to `coal_spawn`. Large files move in checked chunks over a
-flow-controlled serial line. Trust model and details: [tools/coal-mcp/README.md](tools/coal-mcp/README.md).
-
-## Networking
-
-Coal has its own IPv4 stack: Ethernet, ARP, ICMP echo, UDP, TCP (in-order receive, retransmission
-with backoff, 32 connections), a DHCP client that falls back to 10.0.2.15/24, and a resolver. The
-guest gets an Intel e1000 on QEMU user networking, so it is behind NAT:
-
-- Coal reaches the host at `10.0.2.2` and the internet if the host has it. The smoke test pings
-  the gateway and fetches a file with `wget` from a web server on the host.
-- Nothing reaches Coal unless QEMU forwards a port. Example: with
-  `COAL_NIC="user,model=e1000,hostfwd=tcp:127.0.0.1:18080-:8080"` a host connection to port 18080
-  reaches `nc -l 8080` inside Coal.
-- Applets: `ifconfig`, `ping -c N host`, `nslookup name`, `wget [-O file] http://host/path`,
-  `nc host port`, `nc -l port`.
-- There is no TLS in the guest and `wget` refuses `https://`. For HTTPS use `coal_download`: the
-  host fetches the URL and writes the file into Coal.
+- Every number above is from one machine and one run unless it says otherwise. Boot and fork times depend on the host.
+- Recording uses QEMU 8.2's record/replay: TCG with `-icount`, so guest time is instruction count, not wall time, and a recorded guest is slow.
+  QEMU 8.2 cannot migrate out of a recording or a replay, so a branch of a recorded session is made by re-running its steps in a plain VM.
+- A recorded session lives in a RAM root with no disk and no network.
+- The big kernel lock limits SMP scaling; `tools/bench/smp_scaling.sh` measures it.
+- An unmodified program can still hit a system call that is missing or incomplete (see the syscall-gap list). The LTP baseline lists the cases known to differ from Linux.
+- `coal_context_apply` checks the host file's identity right before it replaces it. There is no portable compare-and-rename, so a writer that wins the last few microseconds is
+  overwritten (the backup keeps the file that was verified).
+- File data and metadata reach the disk on `sync`, `fsync`, unmount and by a flush thread every 5 s; a hard reset can lose the last seconds.
+- Not hardened: no seccomp, namespaces or capability set. Do not run hostile code and rely on the VM alone.
 
 ## Layout
 
 ```
-src/CoalOS/boot, kernel, include     the kernel (core cpu drivers fs memory net process sync)
-src/CoalOS/userspace                 libc, coalbox, sh, init, agentd, tests
-src/CoalOS/docs                      ARCHITECTURE.md, syscalls.md
-src/CoalOS/rootfs                    files copied into the disk image
-tools/coal-gateway                   MCP gateway (stdio, HTTP), agent protocol client
+src/CoalOS/boot, kernel, include     the kernel (core cpu drivers fs memory net process sync debug)
+src/CoalOS/userspace                 libc, coalbox (BusyBox-style applets), sh, init, agentd, tests
+src/CoalOS/docs                      ARCHITECTURE.md, syscalls.md, benchmarks.md
+tools/coal-gateway                   MCP gateway: tools, agent protocol client, fork, record/replay, context
 tools/coal-mcp                       stdio entry point and its tests
-docs/agent-vm                        agent protocol and gateway documentation
-.github/workflows/ci.yml             CI
+tools/testkit                        coaltest: the test runner (admission control, --resume, --ci)
+tools/harness, difftest, fuzz        host-driven tests, syscall differential tests against Linux, system call fuzzer
+docs/agent-vm                        agent protocol, gateway, fork, replay, context, virtio
+docs/compat, docs/testing, docs/security
 ```
 
-Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md).
-
-## Limitations
-
-- One CPU (no SMP), no threads (`clone` is not implemented), no users or permissions: every
-  process is root.
-- Signals are delivered when a task returns to user mode, from a system call or an interrupt. There
-  is no job control (`SIGSTOP` has no effect).
-- The root is an ext2 image without a journal: after a power cut `e2fsck -fy` may be needed (see `docs/testing/README.md`). The FAT16 root (`rootfstype=fat`) has no permissions and no symbolic links.
-- `mmap` supports anonymous private mappings only, no file-backed mappings. Programs must be
-  static ELF64 executables (`ET_EXEC` or static PIE); there is no dynamic loader.
-- Network: IPv4 only, no TLS, no IP fragment reassembly, at most four out-of-order TCP ranges
-  per connection; the loopback queue holds 16 packets.
-- The shell has no subshells, `$!` or command substitution.
-- File data and metadata are written to disk on `sync`, `fsync`, unmount and by a flush thread every
-  5 s; a hard reset can lose the last few seconds of changes.
-- `mount` attaches extra FAT disks (`mount -t fat /dev/hdb /mnt`); the root disk is `vda` (`hda` on ATA).
-- `poll`, `select` and `nanosleep` always return `EINTR` when a handler runs (as on Linux); `connect` too.
-- `select` only handles descriptors below 32; `socketpair` is `AF_UNIX` stream only.
-- Hobby quality: not audited and not a security boundary.
+Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md). Roughly 32,000 lines of kernel C and 15,600 lines of user-space C (counted with `wc`).
 
 ## Credits
 
-- Tor Martin Kohle: kernel, memory management, processes, file system, libc, shell, MCP integration
+- Tor Martin Kohle: kernel, memory management, processes, file systems, libc, shell, host tools
 - Bjarte Wik: group member in IKT218
 - Per-Arne Andersen: course template and build setup for IKT218 at UiA
 - The [OSDev wiki](https://wiki.osdev.org) community

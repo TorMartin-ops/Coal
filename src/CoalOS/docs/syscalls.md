@@ -21,7 +21,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 6 | lstat | `sc_stat` | does not follow a final symbolic link |
 | 7 | poll | `sc_poll` |  |
 | 8 | lseek | `sc_lseek` |  |
-| 9 | mmap | `sc_mmap` | anonymous private mappings only |
+| 9 | mmap | `sc_mmap` | anonymous, and regular files through the page cache (`MAP_SHARED` and `MAP_PRIVATE`); other descriptors with a read operation are copied in |
 | 10 | mprotect | `sc_mprotect` | splits VMAs; PROT_NONE pages fault |
 | 11 | munmap | `sc_munmap` |  |
 | 12 | brk | `sc_brk` |  |
@@ -142,8 +142,8 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 200 | tkill | `sc_tkill` | signal to one thread |
 | 201 | time | `sc_time` | served by the vDSO without a system call |
 | 202 | futex | `do_futex` | `WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, `PRIVATE`, `CLOCK_REALTIME`; other operations `ENOSYS` |
-| 203 | sched_setaffinity | `sc_sched_setaffinity` | one CPU: the mask must contain CPU 0 |
-| 204 | sched_getaffinity | `sc_sched_getaffinity` | returns 8 bytes, CPU 0 |
+| 203 | sched_setaffinity | `sc_sched_setaffinity` | accepted when the mask contains CPU 0; the mask is not enforced |
+| 204 | sched_getaffinity | `sc_sched_getaffinity` | returns 8 bytes: one bit per CPU that runs tasks (CPU 0 only unless `coal.smp=N`) |
 | 213 | epoll_create | `sc_epoll_create` |  |
 | 217 | getdents64 | `sc_getdents64` |  |
 | 218 | set_tid_address | `sc_set_tid_address` | per thread |
@@ -251,7 +251,7 @@ Behaviour worth knowing:
   after an ICMP port unreachable.
 - `poll` asks each driver (tty, pipe, serial) for readiness and sleeps until an
   event or the timeout. Regular files are always ready.
-- `mmap` supports anonymous private mappings only (`MAP_FIXED` included); `brk` grows the heap. `mprotect`
+- `mmap` maps anonymous memory and regular files (shared and private, through the per-inode page cache described in ARCHITECTURE.md; `MAP_FIXED` included); `brk` grows the heap. `mprotect`
   changes protections page-exactly, `PROT_NONE` pages fault, copy-on-write pages stay read-only until written.
 - The kernel has no restorer of its own (the vDSO has none either): `rt_sigaction` accepts a handler without
   `SA_RESTORER` like Linux, but delivering that signal ends the process with `SIGSEGV`. libc supplies one.

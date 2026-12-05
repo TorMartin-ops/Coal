@@ -1,8 +1,8 @@
 # Architecture
 
-Coal OS is a small monolithic kernel for x86_64 that runs static Linux x86_64
-binaries (ELF64, `ET_EXEC` and static PIE). One CPU, no SMP. About 11,000 lines of kernel C (15,000 with headers and assembly),
-including an IPv4 stack.
+Coal OS is a small monolithic kernel for x86_64 that runs Linux x86_64 binaries: static ELF64 (`ET_EXEC` and static PIE) and
+dynamically linked programs, whose interpreter is mapped like the program. One CPU by default; SMP is experimental (see below).
+About 32,000 lines of kernel C (40,000 with headers and assembly), including an IPv4 stack.
 
 ## Boot
 
