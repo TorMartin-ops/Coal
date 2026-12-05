@@ -122,9 +122,6 @@ def _pystd():
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in PYSTD_SKIP)
         out += [os.path.join(d, n) for n in sorted(names) if n.endswith((".py", ".pyc", ".so", ".json", ".txt"))]
-    out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
-                    tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
-                    needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))
     return out
 
 
@@ -134,10 +131,7 @@ def _listed(group):
     path = os.path.join(GUEST, group + ".files")
     out = _rust_files() if group == "rust" and os.path.isdir(RUST_ROOT) else []
     if not os.path.exists(path):
-        out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
-                    tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
-                    needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))
-    return out
+        return out
     with open(path) as f:
         return out + [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
