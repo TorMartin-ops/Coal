@@ -115,11 +115,54 @@ def main():
         put(proj, "tests/test_a.txt", "t\n")
         r = s.run("echo trunc > /ctx/proj/src/unused.txt; cat /ctx/proj/src/unused.txt")
         check("truncating a stub does not fetch it", r["stdout"].strip() == "trunc", r["stdout"])
+        # --- write-back: edit two files and add one in the guest, review the diff, apply, refuse a concurrent host edit ---
+        r = s.run("echo '#define CONFIG 2' > /ctx/proj/include/config.h; echo 'a new file' > /ctx/proj/src/new.txt; mkdir -p /ctx/proj/gen; echo g > /ctx/proj/gen/x.txt; "
+                  "echo leaked > /ctx/proj/.env; echo k > /ctx/proj/id_rsa")
+        check("edits in the guest", r["exit_code"] == 0, r["stderr"])
+        before = {rel: open(os.path.join(proj, rel), "rb").read() for rel in ("src/main.txt", "include/config.h", "src/unused.txt", "docs/manual.txt")}
+        d = s.ctx.diff("proj")
+        paths = {c["path"]: c["status"] for c in d["changes"]}
+        check("the diff lists exactly what the guest changed", paths == {"src/main.txt": "modified", "include/config.h": "modified", "src/unused.txt": "modified",
+                                                                        "src/new.txt": "added", "gen/x.txt": "added", ".env": "added", "id_rsa": "added"}, str(paths))
+        check("the diff is a unified diff", "+#define CONFIG 2" in d["diff"] and "-#define CONFIG 1" in d["diff"], d["diff"][:300])
+        try:
+            s.ctx.apply("proj", d["diff_sha256"])
+            check("a diff with withheld secrets is refused whole", False)
+        except ToolError as e:
+            check("a diff with withheld secrets is refused whole", "withheld" in str(e), str(e))
+        check("nothing was written", all(open(os.path.join(proj, rel), "rb").read() == v for rel, v in before.items()) and not os.path.exists(os.path.join(proj, "src/new.txt")))
+        try:
+            s.ctx.apply("proj", d["diff_sha256"], paths=["src/main.txt", "include/config.h", "src/unused.txt", "src/new.txt", "gen/x.txt"])
+            applied_ok = True
+        except ToolError as e:
+            applied_ok = False
+            check("apply the reviewed paths", False, str(e))
+        if applied_ok:
+            r = s.run("cat /ctx/proj/src/main.txt /ctx/proj/include/config.h /ctx/proj/src/unused.txt /ctx/proj/src/new.txt /ctx/proj/gen/x.txt")
+            host = "".join(open(os.path.join(proj, rel)).read() for rel in ("src/main.txt", "include/config.h", "src/unused.txt", "src/new.txt", "gen/x.txt"))
+            check("the host tree matches the guest after the apply", host == r["stdout"], "%r vs %r" % (host, r["stdout"]))
+            check("withheld files stayed out of the host", not os.path.exists(os.path.join(proj, ".env.new")) and open(os.path.join(proj, ".env")).read() == "TOKEN=hunter2\n"
+                  and not os.path.exists(os.path.join(proj, "id_rsa")))
+        r = s.run("echo 'second edit' > /ctx/proj/src/new.txt; echo 'edit' >> /ctx/proj/include/config.h")
+        d2 = s.ctx.diff("proj")
+        check("the second diff is against what was applied", {c["path"] for c in d2["changes"] if c["path"] not in (".env", "id_rsa")} == {"src/new.txt", "include/config.h"},
+              str([c["path"] for c in d2["changes"]]))
+        put(proj, "include/config.h", "#define CONFIG 99 /* edited on the host meanwhile */\n")
+        try:
+            s.ctx.apply("proj", d2["diff_sha256"], paths=["src/new.txt", "include/config.h"])
+            check("a concurrent host edit is refused", False)
+        except ToolError as e:
+            check("a concurrent host edit is refused", "changed on host" in str(e), str(e))
+        check("the refusal wrote nothing", open(os.path.join(proj, "src/new.txt")).read() == "a new file\n"
+              and open(os.path.join(proj, "include/config.h")).read().startswith("#define CONFIG 99"))
         m = s.end()                                             # replays once inside
         check("recorded and replayed once at the end", "error" not in m, m.get("error", ""))
         c = m["context"][0]
         check("the bundle names the mount, its root hash and what was fetched",
               c["root_id"] == host_before and "src/util.txt" in c["fetched"] and "docs/manual.txt" not in c["fetched"], str(c.get("fetched")))
+        wb = m.get("context_writeback", [])
+        check("the apply is recorded in the bundle (who, diff hash, paths)", len(wb) == 1 and wb[0]["diff_sha256"] == d["diff_sha256"] and len(wb[0]["applied"]) == 5 and wb[0]["who"],
+              str(wb))
         check("the bundle holds the manifest", os.path.exists(os.path.join(m["dir"], "context-proj.json")))
         mounted = [e for e in m["audit"] if e["kind"] == "ctx.mounted"]
         check("the guest's audit stream carries the root hash", len(mounted) == 1 and mounted[0]["root"] == host_before)
