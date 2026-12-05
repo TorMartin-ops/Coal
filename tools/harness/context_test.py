@@ -106,6 +106,13 @@ def main():
             check("a chunk nobody asked for is refused", False)
         except ToolError as e:
             check("a chunk nobody asked for is refused", "waiting" in str(e), str(e))
+        put(proj, "tests/test_a.txt", "T\n")                      # the host file changes after the mount (same size)
+        t0 = time.time()
+        r = s.run("cat /ctx/proj/tests/test_a.txt")
+        check("a chunk that changed on the host is refused at once, not served and not waited for",
+              r["exit_code"] != 0 and time.time() - t0 < 20 and "t" not in r["stdout"].replace("\n", "") and ("stale" in r["stderr"].lower() or "i/o" in r["stderr"].lower() or r["stderr"]),
+              "%r %.1fs" % (r, time.time() - t0))
+        put(proj, "tests/test_a.txt", "t\n")
         r = s.run("echo trunc > /ctx/proj/src/unused.txt; cat /ctx/proj/src/unused.txt")
         check("truncating a stub does not fetch it", r["stdout"].strip() == "trunc", r["stdout"])
         m = s.end()                                             # replays once inside
@@ -116,6 +123,8 @@ def main():
         check("the bundle holds the manifest", os.path.exists(os.path.join(m["dir"], "context-proj.json")))
         mounted = [e for e in m["audit"] if e["kind"] == "ctx.mounted"]
         check("the guest's audit stream carries the root hash", len(mounted) == 1 and mounted[0]["root"] == host_before)
+        refused = [e for e in m["audit"] if e["kind"] == "ctx.refused"]
+        check("the refusal is an audit line with its reason", len(refused) == 1 and refused[0].get("reason") == "changed", str(refused))
         fetches = [e for e in m["audit"] if e["kind"] == "ctx.fetch"]
         check("every fetched file is an audited line", len(fetches) >= 5, str(len(fetches)))
         shutil.rmtree(os.path.join(dest, "host"))                # the host is gone: a replay needs nothing from it
