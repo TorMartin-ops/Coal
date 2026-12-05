@@ -306,8 +306,24 @@ static void unplace(struct runq *q, tcb_t *t) {
 uint64_t g_switch_count;
 
 void scheduler_log_state(void) {
-    LOG_WARN("sched: queued %u load %u lag_sum %ld origin %lu, ready first %p, pending first %p", rq.nr, rq.load, (long)rq.lag_sum,
-             (unsigned long)rq.origin, (void *)first(&rq.ready), (void *)first(&rq.pending));
+    tcb_t *r = first(&rq.ready), *p = first(&rq.pending);
+    uint32_t n = 0, load = 0;
+    int64_t sum = 0;
+
+    for (int k = 0; k < 2; k++) {                  /* the trees against the counters: a task in the sums but not queued is the one running */
+        for (struct rb_node *x = rb_tree_first(k ? &rq.pending : &rq.ready); x; x = rb_node_next(x)) {
+            tcb_t *t = rb_entry(x, tcb_t, rb);
+
+            n++;
+            load += t->weight;
+            sum += (int64_t)t->weight * offset(&rq, t);
+            LOG_WARN("sched:   in %s tree: tid %u state %d queue %d vruntime off %ld", k ? "pending" : "ready", (unsigned)t->process->pid, (int)t->state,
+                     (int)t->queue, (long)offset(&rq, t));
+        }
+    }
+    LOG_WARN("sched: queued %u load %u lag_sum %ld origin %lu, trees hold %u tasks load %u sum %ld (the running task is the difference), ready first %p (tid %u state %d), pending first %p (tid %u state %d)",
+             rq.nr, rq.load, (long)rq.lag_sum, (unsigned long)rq.origin, n, load, (long)sum, (void *)r, r ? (unsigned)r->process->pid : 0,
+             r ? (int)r->state : -1, (void *)p, p ? (unsigned)p->process->pid : 0, p ? (int)p->state : -1);
 }
 
 static void switch_to(tcb_t *prev, tcb_t *next) {
@@ -344,6 +360,8 @@ static void start_running(struct runq *q, tcb_t *next, uint64_t now) {
     if (next->process->tg && next->process->tg->cpu_next != RLIMIT_CPU_NEVER)
         clockevent_request(now + rlimit_cpu_left_ns(next->process->tg));
 }
+
+
 
 void schedule(void) {
     BKL_ASSERT("schedule");                              /* every switch happens with the big kernel lock, which stays held across it */

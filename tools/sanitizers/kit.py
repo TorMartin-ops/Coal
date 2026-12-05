@@ -45,7 +45,8 @@ def guests():
             extra.append(("%s_%s" % (prog, libc), path, 900 if prog in ("thr_stress", "thr_uaccess", "thr_torture") else 300, "0 failed"))   # guest seconds: the debug kernel runs the stack tests slowly
     files["/thr/stall_demo"] = threads_suites._build("stall_demo", "musl")      # deadlocks on purpose: the stall dump must name both owners
     extra.append(("stall_demo", "/thr/stall_demo", 120, "0 failed"))
-    res = suite.run_suite(ensure_build(), cmdline=PANIC, extra=extra, files=files)
+    only = [n for n in os.environ.get("COAL_KIT_ONLY", "").split(",") if n]      # development aid: run just these (a failure to chase)
+    res = suite.run_suite(ensure_build(), cmdline=PANIC, extra=extra, files=files, only=only or None)
     for t in res["tests"]:
         print("%s %s (%.1f s)" % ("ok  " if t["ok"] else "FAIL", t["name"], t["seconds"]))
         if not t["ok"]:

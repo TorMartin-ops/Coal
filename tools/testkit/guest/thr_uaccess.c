@@ -11,15 +11,22 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "check.h"
 
 #define ROUNDS 300
+#define READ_ROUNDS 20000
+#define READ_SECONDS 60
 
 static volatile int g_stop;
 static volatile long g_errors;
+
+static void fail(const char *what, long rc) {
+    if (__atomic_fetch_add(&g_errors, 1, __ATOMIC_RELAXED) < 8) printf("thr_uaccess: %s failed: rc %ld errno %d\n", what, rc, errno);
+}
 
 static void *forker(void *arg) {
     (void)arg;
@@ -28,13 +35,11 @@ static void *forker(void *arg) {
 
         if (p == 0) _exit(0);
         if (p > 0) waitpid(p, 0, 0);
+        else { fail("fork", p); sched_yield(); }
     }
     return 0;
 }
 
-static void fail(const char *what, long rc) {
-    if (__atomic_fetch_add(&g_errors, 1, __ATOMIC_RELAXED) < 8) printf("thr_uaccess: %s failed: rc %ld errno %d\n", what, rc, errno);
-}
 
 static void *copier(void *arg) {
     int fds[2];
@@ -76,14 +81,30 @@ static void *copier(void *arg) {
 static void *reader(void *arg) {
     static char buf[4096] __attribute__((aligned(4096)));
     int fd = open("/dev/zero", O_RDONLY);
+    struct timespec t0, now;
+    int i;
 
     (void)arg;
-    for (int i = 0; i < 20000 && fd >= 0; i++) {
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (i = 0; i < READ_ROUNDS && fd >= 0; i++) {
+        if ((i % 50) == 0) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec - t0.tv_sec >= READ_SECONDS) break;      /* a slow kernel (the debug one: a 4 KiB read costs 90 times more CPU) does fewer rounds */
+        }
         buf[i & 4095] = 1;                                  /* a write: the page is private to this process again */
         if (read(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) { fail("tight read", -1); break; }
         if (buf[i & 4095] != 0) { fail("tight read data", 0); break; }
     }
+    if (i < READ_ROUNDS) printf("thr_uaccess: tight read loop stopped after %d of %d rounds\n", i, READ_ROUNDS);
     if (fd >= 0) close(fd);
+    return 0;
+}
+
+/* A test that hangs says where: after 200 s of its own time it has the kernel dump every thread (once). */
+static void *watchdog(void *arg) {
+    (void)arg;
+    sleep(200);
+    syscall(SYS_reboot, 0xfee1dead, 0, 0x57A11D0Cu);
     return 0;
 }
 
@@ -95,6 +116,9 @@ int main(void) {
     CPU_ZERO(&set);
     n = sched_getaffinity(0, sizeof(set), &set) ? 1 : CPU_COUNT(&set);
     if (n > 4) n = 4;
+    pthread_t wd;
+    CHECK(pthread_create(&wd, 0, watchdog, 0) == 0);
+    pthread_detach(wd);
     printf("thr_uaccess: %d forkers, %d copiers\n", n, n);
     for (int i = 0; i < n; i++) CHECK(pthread_create(&f[i], 0, forker, 0) == 0);
     for (int i = 0; i < n; i++) CHECK(pthread_create(&c[i], 0, copier, 0) == 0);

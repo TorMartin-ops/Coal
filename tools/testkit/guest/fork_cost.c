@@ -1,4 +1,6 @@
-/* Cost of fork + exit + wait (1000 rounds), printed as microseconds per fork: compare libc variants and CPU counts. Only sanity-checked. */
+/* Cost of fork + exit + wait (1000 rounds). With the argument `time` it prints microseconds per fork (compare libc variants and CPU counts); without,
+ * nothing that depends on guest time: icount runs are not instruction-exact between runs (a host-timed device event moves an interrupt), so a
+ * printed timing differs in its last digits and would make the deterministic run a NONDETERMINISM. */
 #include <stdint.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -12,7 +14,7 @@ static double now(void) {
     return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     enum { N = 1000 };
     double t0 = now();
 
@@ -24,7 +26,7 @@ int main(void) {
     }
     double dt = now() - t0;
 
-    printf("fork_cost: %d forks in %.3f s: %.0f us per fork\n", N, dt, dt * 1e6 / N);
+    if (argc > 1) printf("fork_cost: %d forks in %.3f s: %.0f us per fork\n", N, dt, dt * 1e6 / N);
     CHECK(dt > 0);
     REPORT("fork_cost");
 }

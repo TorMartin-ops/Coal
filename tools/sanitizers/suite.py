@@ -61,7 +61,7 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
                     with contextlib.suppress(OSError):
                         g.monitor("inject-nmi")             # the kernel dumps every thread's state into its log
                     time.sleep(1)
-                    entry["kernel_tail"] = g.tail(60)
+                    entry["kernel_tail"] = g.tail(int(os.environ.get("COAL_KIT_TAIL", "60")))
                 entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), timed_out=bool(r.get("timed_out")), tail=out[-600:])
             except GuestDied as e:
                 entry.update(ok=False, exit_code=None, tail="guest died: %s" % e)

@@ -37,6 +37,12 @@ def tests():
     out.append(Test("threads", "thr_torture_fork_musl", guest=GuestSpec(argv=[path, "fork"], files=files, budget_s=300),
                     deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", "musl-gcc"),
                     expect=r"thr_torture: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    for libc in LIBCS:                  # fork cost per libc: timing in the output, so not deterministic and off in CI (tag bench)
+        path = "/thr/fork_cost_%s" % libc
+        files = Files(lambda l=libc, g=path: {g: _build("fork_cost", l)})
+        out.append(Test("threads", "fork_cost_time_%s" % libc, guest=GuestSpec(argv=[path, "time"], files=files, budget_s=300),
+                        deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", LIBCS[libc][0]),
+                        expect=r"fork_cost: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     for fs in ("ext2", "fat"):          # the same file mappings on the root file systems (an ext2 volume must pass e2fsck afterwards)
         for libc in LIBCS:
             path = "/thr/mmap_file_%s" % libc
