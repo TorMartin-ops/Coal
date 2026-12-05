@@ -58,7 +58,32 @@ link, so a replay needs no host and no CAS. The bundle has `context-<name>.json`
 `replay/context` builds a small project (shell tools; the session guest has no compiler) from a mounted directory and asserts the fetched set
 equals the files the build touched, that secrets are absent, that a three-chunk file arrives byte for byte, and that three replays with the host gone are identical.
 
+## Write-back (`context_write.py`, `coal_context_diff`, `coal_context_apply`)
+
+Nothing the guest does reaches the host by itself. Getting edits out is two explicit calls.
+
+`coal_context_diff(name)` lists /ctx/<name> in the guest (`fs.list`) and compares it with the manifest of the mount: a file is read only when its
+size or mtime differ from the manifest (the stubs keep the manifest's values, so untouched files cost nothing; an edit that keeps both is not seen),
+and a read file is compared by chunk hash, so a rewrite with the same bytes is no change. The result is a unified diff (binary files: a summary line with
+both hashes), its sha256, and a list of added, modified and deleted paths. Symlinks, special files and directory changes are listed as not written back.
+It is computed on the host from what the guest returns, not by code in the guest, so the guest cannot present a diff that differs from the bytes it will write.
+
+`coal_context_apply(name, expected_diff_sha256, paths?)` writes the diff that was reviewed (the stored bytes, not what the guest holds by then); the sha256 must
+be the one the last diff returned. All selected paths are checked first and any refusal writes nothing:
+
+- a modified or deleted file must still be a regular file with the chunk hashes of the manifest ("changed on host" otherwise, also when the file is gone);
+- a new file is refused if anything exists at its path on the host;
+- paths withheld by the secrets filter or excluded by the mount are refused (a guest-created `.env`, `*.pem`, `.ssh/...` stays in the guest);
+- no `..`, no absolute path, no symlink on the way: the parent is walked one component at a time with `O_NOFOLLOW`, and new directories are made only below the root;
+- the host file keeps its own mode (the manifest rounds modes to 644/755); new files get the guest's mode without group/other write.
+
+Each file is written to a temp file in its directory, fsynced and renamed over the target (a delete is an unlink); the host re-checks just before. What was
+applied becomes the mount's base, so the next diff is against it. Every apply appends `{time, who, mount, root_id, diff_sha256, applied}` to
+`context-writeback.jsonl` in the session bundle and to `context_writeback` in the manifest. The tool is marked destructive: the client asks the user before it runs.
+Limits: the check and the rename are not one atomic step on the host (a writer that wins that race between them is overwritten; the window is the re-check to the
+rename), and a diff is capped at 64 MiB of changed bytes.
+
 ## Not built yet
 
-Per-chunk fill on read/mmap (a stub is fetched whole at open), prefetch, `coal_context_diff`/`apply`, fork of sessions with mounts (re-run from the stored
+Per-chunk fill on read/mmap (a stub is fetched whole at open), prefetch, fork of sessions with mounts (re-run from the stored
 manifest), CAS encryption, FastCDC, a real FUSE-like filesystem, a mount in a non-recorded VM through the same tool is wired but untested.

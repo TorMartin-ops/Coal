@@ -194,6 +194,9 @@ class Mount:
         for e in manifest["entries"]:
             for n, c in enumerate(e.get("chunks", [])):
                 self.index.setdefault(c, (e, n))
+        self.by_path = {e["path"]: e for e in manifest["entries"]}
+        self.base = {}                                        # path -> entry (None: deleted) left by write-back applies
+        self.allow, self.exclude = (), ()                     # the mount's own patterns, applied again to write-back
         self.served = {}                                      # chunk sha256 -> count (the host's own account of what left)
         os.makedirs(cas_dir, exist_ok=True)
 
@@ -259,6 +262,9 @@ class ContextMounts:
         self.roots = roots if roots is not None else roots_from_env()
         self.cas = cas or cas_dir()
         self.mounts = {}
+        self.pending = {}                                # mount name -> the diff last shown (write-back applies exactly that)
+        self.writebacks = []                             # audit records of applies
+        self.audit_path = None                           # a JSON-lines file in the session bundle
         self.q = queue.Queue()
         self.errors = []
         self.fetched_events = 0
@@ -304,6 +310,7 @@ class ContextMounts:
             raise ToolError("a mount named %s exists" % name)
         manifest = scan(path, allow, exclude, roots=self.roots)
         mt = Mount(name, allowed_root(path, self.roots), manifest, self.cas)
+        mt.allow, mt.exclude = tuple(allow), tuple(exclude)
         self.client.request("ctx.begin", timeout=30, cmd=name)
         text = manifest_text(manifest["entries"])[len(HEADER):]
         lines = text.splitlines(keepends=True)
@@ -332,3 +339,11 @@ class ContextMounts:
     def status(self, name):
         r = self.client.request("ctx.status", timeout=30, cmd=name)
         return {k: v for k, v in r.items() if k != "id" and k != "ok"}
+
+    def diff(self, name):
+        from . import context_write
+        return context_write.diff(self, name)
+
+    def apply(self, name, expected, paths=None, who="gateway"):
+        from . import context_write
+        return context_write.apply(self, name, expected, paths, who)

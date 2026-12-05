@@ -84,7 +84,7 @@ class Http(Base):
 
     def test_tools_list_has_every_tool_with_the_handles(self):
         tools = self.rpc("tools/list")[2]["result"]["tools"]
-        self.assertEqual(len(tools), 43)
+        self.assertEqual(len(tools), 45)
         for t in tools:
             self.assertIn("run_id", t["inputSchema"]["properties"])
             self.assertIn("workspace_id", t["inputSchema"]["properties"])
@@ -102,7 +102,7 @@ class Http(Base):
     def test_legacy_request_without_version_headers_is_tolerated(self):
         status, _, body = self.post({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
         self.assertEqual(status, 200)
-        self.assertEqual(len(body["result"]["tools"]), 43)
+        self.assertEqual(len(body["result"]["tools"]), 45)
         self.assertNotIn("resultType", body["result"])
 
     def test_notification_gets_202(self):

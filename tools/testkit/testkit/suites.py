@@ -100,6 +100,7 @@ def unit_tests():
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "gateway_context", [gw + "test_context.py"], 5, deterministic=True),
+        host("unit", "gateway_context_write", [gw + "test_context_write.py"], 5, deterministic=True),
         host("unit", "agentd_fuzz", [mcp + "test_agentd_fuzz.py"], 5, needs=("gcc",)),
         host("unit", "mcp_server", [mcp + "test_server.py"], 6, needs=("gcc",)),
         host("unit", "conformance_corpus", ["tools/harness/conformance/run.py", "--target", "host"], 5,

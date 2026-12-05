@@ -497,6 +497,7 @@ class Session:
             raise ToolError("the session is not started")
         if self.ctx is None:
             self.ctx = context.ContextMounts(self.client)
+            self.ctx.audit_path = os.path.join(self.dir, "context-writeback.jsonl")
         info = self.ctx.mount(path, name, allow, exclude)
         mt = self.ctx.mounts[name]
         with open(os.path.join(self.dir, "context-%s.json" % name), "w") as f:
@@ -640,6 +641,8 @@ class Session:
         if self.ctx is not None:
             if self.ctx.errors:
                 self.manifest["context_errors"] = list(self.ctx.errors)
+            if self.ctx.writebacks:                              # what was written to the host, by whom, from which reviewed diff
+                self.manifest["context_writeback"] = list(self.ctx.writebacks)
             self.ctx.close()
         note = self._quit()
         self._abort()

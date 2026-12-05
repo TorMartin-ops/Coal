@@ -10,7 +10,7 @@ tools/coal-gateway/
   coal_gateway/
     frames.py transport.py agent.py     agent protocol: framing, carrier, multiplexed client
     machine.py                          build, QEMU, snapshots, handles (workspace_id)
-    tools.py guide.py                   the 43 tools and the system guide
+    tools.py guide.py                   the 45 tools and the system guide
     mcp.py tasks.py                     JSON-RPC dispatcher, tasks extension
     runlog.py                           per-run JSONL log
     stdio.py streamable_http.py auth.py transports and authentication
@@ -97,7 +97,7 @@ claude
 
 ## Tools
 
-43 tools. Every tool also accepts `workspace_id` and `run_id` (see Handles).
+45 tools. Every tool also accepts `workspace_id` and `run_id` (see Handles).
 
 | Group | Tools |
 |---|---|

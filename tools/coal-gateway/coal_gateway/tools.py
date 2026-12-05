@@ -354,6 +354,47 @@ def coal_context_status(call, a):
         st.get("fetched_files", 0), st.get("fetched_bytes", 0), st.get("files", 0), st.get("bytes", 0), st.get("root_id")), st
 
 
+def _ctx_for(call):
+    s = getattr(call.machine, "rec_session", None)
+    if s is not None:
+        if s.ctx is None:
+            raise ToolError("no context mount in this session")
+        return s.ctx
+    ctx = getattr(call.machine, "ctx", None)
+    if ctx is None:
+        raise ToolError("no context mount")
+    return ctx
+
+
+@tool("coal_context_diff", "What the guest changed under a context mount (/ctx/<name>), as a unified diff with its sha256 and the list of "
+      "added, modified and deleted files, computed against the manifest the mount was made with. Files whose size and mtime still match "
+      "the manifest are not read. Changes nothing, on the host or in the guest. Review the diff, then coal_context_apply writes it.",
+      {"name": {"type": "string", "description": "Mount name."}}, ["name"], title="Diff a context mount", read_only=True, task="always")
+def coal_context_diff(call, a):
+    d = _ctx_for(call).diff(_str(a, "name"))
+    n = len(d["changes"])
+    head = "%d changed file%s; diff sha256 %s" % (n, "" if n == 1 else "s", d["diff_sha256"])
+    if d["unsupported"]:
+        head += "\nnot written back: " + "; ".join(d["unsupported"])
+    return head + ("\n\n" + d["diff"] if n else ""), {"diff_sha256": d["diff_sha256"], "changes": d["changes"], "unsupported": d["unsupported"]}
+
+
+@tool("coal_context_apply", "Write the reviewed changes of a context mount to the host. Requires the sha256 of the diff coal_context_diff showed "
+      "(the bytes written are those of that diff, not what the guest holds now). Refuses, writing nothing, if a host file changed since it "
+      "was mounted, if a new file already exists on the host, if a path is withheld as a secret or excluded, or if a path leaves the mount root "
+      "or runs through a symlink. Each file is replaced atomically. The apply is recorded (who, when, diff hash) in the session bundle. "
+      "This changes the user's files: it needs their approval.",
+      {"name": {"type": "string", "description": "Mount name."},
+       "expected_diff_sha256": {"type": "string", "description": "The diff_sha256 of the diff that was reviewed."},
+       "paths": {"type": "array", "items": {"type": "string"}, "description": "Only these paths of the diff (default: all)."}},
+      ["name", "expected_diff_sha256"], title="Apply a reviewed diff to the host", destructive=True)
+def coal_context_apply(call, a):
+    ctx = _ctx_for(call)
+    rec = ctx.apply(_str(a, "name"), _str(a, "expected_diff_sha256"), paths=list(a.get("paths") or []) or None, who="gateway run %s" % call.run_id)
+    return "applied %d file%s to the host: %s" % (len(rec["applied"]), "" if len(rec["applied"]) == 1 else "s",
+                                                  ", ".join("%s %s" % (x["status"], x["path"]) for x in rec["applied"])), rec
+
+
 @tool("coal_session_run", "Run one shell command as the next step of the open recorded session. Returns the exit code, "
       "stdout and stderr (a non-zero exit code is a result, not an error).",
       {"command": {"type": "string", "description": "Shell text, run by /bin/sh -c."},
