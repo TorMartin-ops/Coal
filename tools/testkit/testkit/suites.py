@@ -283,7 +283,7 @@ def all_suites():
                ("python", "deterministic"), ("tools/testkit/guest", "tools/testkit/testkit/python_suite.py", SRC + "/kernel", SRC + "/include"),
                python_suite.tests()),
          Suite("distro", "real Ubuntu binaries (bash, coreutils, ...) with their shared libraries in a guest; each workload's output must equal the host's",
-               ("distro", "deterministic"), ("tools/testkit/guest/distro", "tools/testkit/testkit/distro_suite.py", SRC + "/kernel", SRC + "/include"),
+               ("distro", "deterministic"), ("tools/testkit/guest/distro", "tools/testkit/testkit/distro_suite.py", "tools/harness/distro_context_test.py", "tools/coal-gateway/coal_gateway/context.py", SRC + "/kernel", SRC + "/include"),
                distro_suite.tests()),
          Suite("debug", "debug kernel (UBSan, heap hardening, lock checker; panic mode): every guest program and the sanitizer selftest",
                ("debug", "host-io"), (SRC + "/kernel", SRC + "/include", SRC + "/CMakeLists.txt", "tools/sanitizers"),

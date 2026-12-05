@@ -38,7 +38,7 @@ PYTHON = ["python3.12"]
 GCC = ["gcc", "make", "size", "as", "ld", "touch"]
 NODE = ["node"]
 RUST_ROOT = os.path.realpath(os.path.expanduser("~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"))
-PROGRAMS = {"bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"]}
+PROGRAMS = {"pystd": [], "bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"]}
 EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
                  "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 
@@ -78,6 +78,8 @@ def _tree(names, extra=None, listed=()):
         files[g] = os.path.realpath(h)
     for g in listed:                            # files named by path (headers, crt files, cc1): the host's own, and what they link against
         files[g] = os.path.realpath(g)
+        if g.endswith((".py", ".pyc", ".h", ".txt", ".json")):
+            continue                            # no shared libraries to find (the stdlib group lists thousands of these)
         for lib in _closure(files[g]):
             if os.path.realpath(lib).startswith(RUST_ROOT):
                 continue                        # the toolchain's own libraries are listed at their host path
@@ -110,11 +112,32 @@ def _rust_files():
     return [p for p in out if os.path.isfile(p)]
 
 
+PYSTD_SKIP = ("test", "tests", "idlelib", "tkinter", "turtledemo", "lib2to3", "ensurepip", "site-packages", "dist-packages")
+
+
+def _pystd():
+    """The whole Python standard library of the host (what pytest and friends import), without tests and GUI parts."""
+    root = "/usr/lib/python3.12"
+    out = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in PYSTD_SKIP)
+        out += [os.path.join(d, n) for n in sorted(names) if n.endswith((".py", ".pyc", ".so", ".json", ".txt"))]
+    out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
+                    tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
+                    needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))
+    return out
+
+
 def _listed(group):
+    if group == "pystd":
+        return _pystd()
     path = os.path.join(GUEST, group + ".files")
     out = _rust_files() if group == "rust" and os.path.isdir(RUST_ROOT) else []
     if not os.path.exists(path):
-        return out
+        out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
+                    tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
+                    needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))
+    return out
     with open(path) as f:
         return out + [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
@@ -208,4 +231,7 @@ def tests():
                                                         files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
                         deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name in ("meas", "scale") else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=(lambda text: "RESULT " + " | ".join(l for l in text.splitlines() if "MEAS" in l)) if name in ("meas", "scale") else _same_as_host(script), count=re.compile(r"@@END (\d+)")))
+    out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
+                    tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
+                    needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))
     return out
