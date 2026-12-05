@@ -96,7 +96,18 @@ def tool_names():
     return sorted(set(bad))
 
 
+def agent_ops():
+    """Every op in agentd's table is in docs/agent-vm/protocol.md."""
+    src = open(os.path.join(ROOT, "src", "CoalOS", "userspace", "agentd", "agentd.c"), encoding="utf-8").read()
+    ops = re.findall(r'\{ "([a-z]+(?:\.[a-z_]+)?)", op_[a-z_0-9]+ \}', src)
+    doc = open(os.path.join(ROOT, "docs", "agent-vm", "protocol.md"), encoding="utf-8").read()
+    if len(ops) < 20:
+        return ["found only %d ops in agentd.c" % len(ops)]
+    return ["op %s is not in protocol.md" % o for o in ops if "`%s`" % o not in doc]
+
+
 def main():
+    check("agentd ops are documented", agent_ops())
     check("documented tool names are registered tools", tool_names())
     check("every suite is documented", suites_documented())
     check("relative links in the documentation resolve", links())

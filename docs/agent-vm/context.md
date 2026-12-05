@@ -22,10 +22,10 @@ Design and reasoning: reports/context_sync.md; this page is what is built.
 
 * Kernel: a tmpfs regular file can be a lazy stub (`/dev/ctxfs`, `kernel/fs/tmpfs/ctxfs.c`): size and mode are final, there is no data. `open()` of a stub
   (except `O_WRONLY|O_TRUNC`) queues a request and sleeps until agentd has filled the file; `stat`, `ls`, `find` never fetch.
-* agentd (`ctx.begin`, `ctx.add`, `ctx.end`, `ctx.data`, `ctx.status`): creates the tree on a tmpfs at `/ctx`, serves the kernel's requests by sending
+* agentd (`ctx.begin`, `ctx.add`, `ctx.end`, `ctx.data`, `ctx.refuse`, `ctx.status`; [protocol.md](protocol.md)): creates the tree on a tmpfs at `/ctx`, serves the kernel's requests by sending
   `ctx.need` events (one per chunk, at most 8 in flight per file), and accepts a `ctx.data` chunk only if its sha256 is one that was asked for.
   60 s without data fails the open with EIO. Every completed file leaves a `ctx.fetch` audit line (sha256 of the path, size); the mount leaves `ctx.mounted root=`.
-* Writes (builds, edits) go to the guest's tmpfs and stay there. Write-back to the host is a separate explicit step (diff/apply: not built yet).
+* Writes (builds, edits) go to the guest's tmpfs and stay there. Write-back to the host is a separate explicit step (`coal_context_diff` and `coal_context_apply`, below).
 
 ## Refusals, vanished agents, signals
 

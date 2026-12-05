@@ -192,6 +192,23 @@ abandons it (the temporary file is removed). With `append:true` the data is appe
 request at a time, which is not atomic. The reply's `written` must equal the chunk length; the
 gateway treats a mismatch as a link error.
 
+
+### Context mounts (`ctx.*`, see [context.md](context.md))
+
+A host directory is mounted as `/ctx/<name>`. The manifest goes in with `ctx.begin`, `ctx.add` and `ctx.end`; agentd then asks for file data with
+`ctx.need` events and the host answers with `ctx.data` or `ctx.refuse`. The ops that change guest state are audited in recorded sessions.
+
+| Op | Fields | Result |
+|---|---|---|
+| `ctx.begin` | `cmd` (mount name) | starts a mount; the tree is built on a tmpfs at `/ctx` |
+| `ctx.add` | `cmd`, `data` (base64 manifest lines) | adds entries; a line is `type`, octal mode, size, mtime, path, link target, chunk hashes, tab separated |
+| `ctx.end` | `cmd`, `path` (the root hash the host computed) | `root_id` of what the guest received; the mount fails if they differ |
+| `ctx.data` | `data` (base64 chunk) | accepted only if its sha256 is one agentd asked for |
+| `ctx.refuse` | `path` (chunk sha256), `stream` (why), `mode` (errno) | the waiting open fails at once with that errno |
+| `ctx.status` | `cmd` | `root_id files bytes fetched fetched_files fetched_bytes bad` |
+
+Event `ctx.need`: `mount`, `sha` (the chunk), `size`.
+
 ## Transport seam
 
 **Host** (`tools/coal-gateway/coal_gateway/transport.py`): the interface is
