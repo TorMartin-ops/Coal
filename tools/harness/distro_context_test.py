@@ -67,6 +67,8 @@ def make_project(root):
                 if n.endswith((".py", ".typed")):
                     rel = os.path.relpath(os.path.join(d, n), site)
                     put(root, os.path.join("vendor", rel), open(os.path.join(d, n), "rb").read())
+    if os.path.exists(os.path.join(site, "py.py")):         # pytest's shim for the old py library
+        put(root, "vendor/py.py", open(os.path.join(site, "py.py"), "rb").read())
     for d, dirs, names in os.walk(root):                    # old files: git re-reads a file whose mtime is not older than its index (racily clean)
         for n in names:
             os.utime(os.path.join(d, n), (1700000000, 1700000000))
