@@ -424,6 +424,7 @@ long sc_getrusage(int who, uintptr_t uru) {
     int64_t ru[RUSAGE_SIZE / 8] = { 0 };
 
     if (who != 0 && who != RUSAGE_CHILDREN && who != RUSAGE_THREAD) return -EINVAL;
+    if (who != RUSAGE_CHILDREN) scheduler_charge_current();
     if (who == RUSAGE_CHILDREN) ns = 0;
     else if (who == RUSAGE_THREAD) ns = p->cpu_ns;
     else ns = (uint64_t)p->tg->cpu_ms * 1000000ull + p->tg->cpu_ns_rem;

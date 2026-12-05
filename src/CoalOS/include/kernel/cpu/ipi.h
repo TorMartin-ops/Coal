@@ -16,6 +16,9 @@
 /** CPUs that take IPIs (bit per CPU index). The boot CPU is always in it. */
 extern volatile uint32_t g_ipi_mask;
 
+/** Counters for /proc/bklstat: TLB shootdown requests, TLB IPIs sent (one per target CPU), reschedule IPIs sent. */
+extern volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;
+
 /** Handles an IPI vector on this CPU (lock-free) and acknowledges it. */
 void ipi_dispatch(uint32_t vector);
 

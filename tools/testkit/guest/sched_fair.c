@@ -40,8 +40,13 @@ static void *forker(void *arg) {
 }
 
 /* Spins for `seconds`; returns the number of windows in which it got less than MIN_NS of CPU (-1 if `check` is 0), the worst one in *worst. */
+#define MAXWIN 128
+static long g_win_cpu[MAXWIN], g_win_all[MAXWIN];
+static int g_win_cpuid[MAXWIN], g_nwin;
+
 static int spin(int seconds, int check, long *worst) {
     long wall0 = ns_of(CLOCK_MONOTONIC), cpu0 = ns_of(CLOCK_THREAD_CPUTIME_ID), end = wall0 + seconds * 1000000000L;
+    long all0 = ns_of(CLOCK_PROCESS_CPUTIME_ID);
     int bad = 0;
 
     *worst = WINDOW_NS;
@@ -51,6 +56,14 @@ static int spin(int seconds, int check, long *worst) {
         if (wall - wall0 >= WINDOW_NS) {
             long cpu = ns_of(CLOCK_THREAD_CPUTIME_ID);
 
+            if (check && g_nwin < MAXWIN) {
+                long all = ns_of(CLOCK_PROCESS_CPUTIME_ID);
+
+                g_win_cpu[g_nwin] = cpu - cpu0;
+                g_win_all[g_nwin] = all - all0;
+                g_win_cpuid[g_nwin++] = sched_getcpu();
+                all0 = all;
+            }
             if (check && cpu - cpu0 < *worst) *worst = cpu - cpu0;
             if (check && cpu - cpu0 < MIN_NS) bad++;
             wall0 = wall;
@@ -66,7 +79,11 @@ int main(int argc, char **argv) {
     long worst;
     int bad;
 
+    long a_cpu = ns_of(CLOCK_THREAD_CPUTIME_ID), a_wall = ns_of(CLOCK_MONOTONIC);
+
     spin(ALONE_S, 0, &worst);
+    /* alone on its CPU nothing interrupts it, and its own CPU clock must still show the whole run (it once read 0 for seconds, then jumped) */
+    CHECK(ns_of(CLOCK_THREAD_CPUTIME_ID) - a_cpu >= (ns_of(CLOCK_MONOTONIC) - a_wall) * 9 / 10);
     for (int i = 0; i < 3; i++) CHECK(pthread_create(&f[i], 0, forker, 0) == 0);
     long cpu0 = ns_of(CLOCK_THREAD_CPUTIME_ID), wall0 = ns_of(CLOCK_MONOTONIC);
 
@@ -76,6 +93,14 @@ int main(int argc, char **argv) {
     g_stop = 1;
     for (int i = 0; i < 3; i++) pthread_join(f[i], 0);
     if (bad) printf("sched_fair: %d windows of 100 ms with less than 10 ms of CPU for the CPU-bound thread (worst %ld us)\n", bad, worst / 1000);
+    if (argc > 1) {
+        for (int i = 0; i < g_nwin; i++) printf("sched_fair: window %d: hog %ld ms of 100 on cpu %d, whole process %ld ms\n", i, g_win_cpu[i] / 1000000, g_win_cpuid[i], g_win_all[i] / 1000000);
+        FILE *f = fopen("/proc/bklstat", "r");
+        char line[256];
+
+        while (f && fgets(line, sizeof line, f)) printf("bklstat: %s", line);
+        if (f) fclose(f);
+    }
     if (argc > 1) printf("sched_fair: the CPU-bound thread got %ld.%ld %% of the CPU (fair share 25 %%), worst window %ld us of 100000\n", share_permille / 10, share_permille % 10, worst / 1000);
     CHECK(share_permille >= 150);                              /* the average, not only the worst window: 15 % where 25 % is fair */
     CHECK(bad == 0);

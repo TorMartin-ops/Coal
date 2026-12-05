@@ -59,6 +59,7 @@ long sc_gettimeofday(uintptr_t tv, uintptr_t tz) {
 static bool clock_read(uint32_t clk, uint64_t *ns) {
     pcb_t *p = get_current_process();
 
+    if (clk == CLOCK_PROCESS_CPUTIME_ID || clk == CLOCK_THREAD_CPUTIME_ID) scheduler_charge_current();
     switch (clk) {
     case CLOCK_REALTIME: case CLOCK_REALTIME_COARSE: *ns = clock_realtime_ns(); return true;
     case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_MONOTONIC_COARSE: case CLOCK_BOOTTIME:

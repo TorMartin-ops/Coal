@@ -11,6 +11,7 @@
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/cpu/idt.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/cpu/ipi.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/paging.h>
@@ -130,8 +131,9 @@ static size_t render(const struct node *n, char *out) {
         struct bkl_totals t;
 
         bkl_stat_get(&t);
-        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\n", g_ncpus,
-                          (unsigned long)t.wall, (unsigned long)t.held, (unsigned long)t.wait, (unsigned long)t.acquires);
+        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\ntlb_shootdowns %lu\ntlb_ipis %lu\nresched_ipis %lu\n",
+                          g_ncpus, (unsigned long)t.wall, (unsigned long)t.held, (unsigned long)t.wait, (unsigned long)t.acquires,
+                          (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent);
     }
     case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
         stall_dump("proc", NULL);

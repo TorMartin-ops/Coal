@@ -684,6 +684,18 @@ void scheduler_timer_event(uint64_t now) {
     if (g_need_reschedule) schedule();
 }
 
+/* The running task's CPU time is charged at scheduling events only, so a thread that runs undisturbed on its CPU (nothing else queued: no slice
+ * timer) has the time of its current run missing when it reads its own CPU clock. Brings the accounting up to now. */
+void scheduler_charge_current(void) {
+    uintptr_t flags;
+    tcb_t *cur = g_current;
+
+    if (!g_started || cur == IDLE) return;
+    flags = rq_lock_irqsave(&rq);
+    if (update_curr(&rq, cur, clock_ns()) && queued(&rq)) g_need_reschedule = true;
+    rq_unlock_irqrestore(&rq, flags);
+}
+
 void scheduler_set_nice(tcb_t *t, int nice) {
     uintptr_t flags = rq_lock_irqsave(&rq);
     uint32_t old = t->weight;

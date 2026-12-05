@@ -4,6 +4,7 @@
 #include <kernel/sync/bkl.h>
 
 volatile uint32_t g_ipi_mask = 1;
+volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;     /* /proc/bklstat */
 
 static volatile uintptr_t g_req_addr;
 static volatile uint32_t g_req_all;
@@ -49,6 +50,7 @@ void ipi_dispatch(uint32_t vector) {
 }
 
 void ipi_resched(uint32_t cpu) {
+    __atomic_fetch_add(&g_ipi_resched_sent, 1, __ATOMIC_RELAXED);
     lapic_send_ipi(g_cpus[cpu].apic_id, IPI_RESCHED);
 }
 
@@ -63,8 +65,9 @@ void tlb_flush_remote(uintptr_t vaddr, bool all) {
     if (!others) return;
     g_req_addr = vaddr;
     g_req_all = all;
+    g_ipi_tlb_requests++;                       /* under the BKL */
     __atomic_store_n(&g_req_pending, others, __ATOMIC_RELEASE);
     for (uint32_t i = 0; i < MAX_CPUS; i++)
-        if (others & (1u << i)) lapic_send_ipi(g_cpus[i].apic_id, IPI_TLB);
+        if (others & (1u << i)) { lapic_send_ipi(g_cpus[i].apic_id, IPI_TLB); g_ipi_tlb_sent++; }
     while (__atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE)) asm volatile("pause" ::: "memory");
 }
