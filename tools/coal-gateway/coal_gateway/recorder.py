@@ -676,6 +676,10 @@ class Session:
                 m["error"] += " (the host reader was %d bytes behind on the link FIFO; a full FIFO makes QEMU retry the write at a host-dependent time)" % backlog
             _write(self.dir, m)
             raise ToolError("%s; bundle kept in %s" % (m["error"], self.dir))
+        if v.get("stalls"):                                    # never hidden: the verifying replay was restarted
+            m["replay_stalls"] = v["stalls"]
+            _write(self.dir, m)
+            print("recorder: the verifying replay of %s was restarted %d time(s) (QEMU idle-replay stall)" % (self.dir, v["stalls"]), file=sys.stderr)
         m["dir"] = self.dir
         _prune(self.root)
         return m

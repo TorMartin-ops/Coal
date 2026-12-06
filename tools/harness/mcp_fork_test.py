@@ -80,6 +80,7 @@ def main():
 
         err, text, d = c.tool("coal_session_replay", bundle=child)
         check("the child's bundle replays alone", not err and d.get("identical") is True, text)
+        print("replay restarts after a stall: %s" % d.get("stalls", 0))
     finally:
         c.close()
     return 1 if failures else 0
