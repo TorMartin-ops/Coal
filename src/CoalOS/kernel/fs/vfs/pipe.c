@@ -91,7 +91,7 @@ static ssize_t pipe_read(vnode_t *v, off_t pos, void *out, size_t len) {
 static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
     struct pipe_end *e = v->data;
     struct pipe *p = e->p;
-    size_t done = 0;
+    size_t done = 0, told = 0;                          /* told: bytes of this write the readers were woken for */
     int rc = 0;
     uintptr_t fl;
 
@@ -103,7 +103,10 @@ static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
         size_t need = len <= PIPE_BUF ? len : 1;        /* a small write waits for room for all of it */
         if (room(p) < need) {
             if (e->nonblock) { rc = -EAGAIN; break; }
-            drv_wake_all(&p->wait);                     /* let readers drain what is already in */
+            if (done > told) {                          /* let readers drain what this write put in; with nothing new, waking */
+                drv_wake_all(&p->wait);                 /* would only wake the other waiting writers, which wake this one in */
+                told = done;                            /* turn: a ping-pong that never leaves the kernel (and so keeps the */
+            }                                           /* big kernel lock from a reader on another CPU) */
             rc = drv_wait_locked(&p->wait, &p->lock);
             continue;
         }
@@ -116,7 +119,7 @@ static ssize_t pipe_write(vnode_t *v, off_t pos, const void *in, size_t len) {
         p->count += n;
         done += n;
     }
-    if (done) drv_wake_all(&p->wait);
+    if (done > told) drv_wake_all(&p->wait);
     spinlock_release_irqrestore(&p->lock, fl);
     if (rc == -EPIPE) signal_send_thread(get_current_process(), SIGPIPE);
     return done ? (ssize_t)done : rc;
