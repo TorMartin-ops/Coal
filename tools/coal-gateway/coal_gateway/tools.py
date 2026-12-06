@@ -261,10 +261,12 @@ def _session_replay_text(r):
     lines = ["session replay %s: %d steps, last step ended at instruction %s" % (
         "identical" if r["identical"] else "DIFFERS", len(r["steps"]), r.get("guest_insn"))]
     lines += r["differences"]
+    if r.get("stalls"):
+        lines.append("(the replay stalled and was restarted %d time(s): a QEMU 8.2 idle-replay stall, see replay.md)" % r["stalls"])
     for st in r["steps"]:
         lines.append("step %d (%s, exit %s): %s" % (st["i"], st.get("op"), st["exit_code"], st["command"]))
     return "\n".join(lines), {"identical": r["identical"], "differences": r["differences"], "guest_insn": r.get("guest_insn"),
-                              "steps": r["steps"]}
+                              "steps": r["steps"], "stalls": r.get("stalls", 0)}
 
 
 def _session(call):

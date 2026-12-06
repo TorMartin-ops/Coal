@@ -278,6 +278,7 @@ python3 tools/coal-gateway/tests/test_frames.py       # codec, addresses, redact
 python3 tools/coal-gateway/tests/test_protocol.py     # protocol cases on agentd (pty) and in QEMU (TCG)
 python3 tools/coal-gateway/tests/test_http.py         # HTTP, auth, tasks, run log
 python3 tools/coal-gateway/tests/test_tools_doc.py    # the tool table above matches the registry (gen_tools_doc.py --write regenerates it)
+python3 tools/coal-gateway/tests/test_replay_stall.py   # the replay watchdog restarts a replay whose instruction count stops moving
 python3 tools/coal-mcp/tests/test_server.py           # stdio server end to end
 python3 tools/coal-mcp/tests/test_agentd_fuzz.py      # hostile frames against agentd
 python3 tools/coal-mcp/tests/smoke_test.py DIR        # builds in DIR, boots in QEMU, runs everything

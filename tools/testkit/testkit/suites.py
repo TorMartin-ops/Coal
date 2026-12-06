@@ -99,6 +99,7 @@ def unit_tests():
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
         host("unit", "gateway_tools_doc", [gw + "test_tools_doc.py"], 2, deterministic=True),
+        host("unit", "gateway_replay_stall", [gw + "test_replay_stall.py"], 15, deterministic=True),
         host("unit", "docs_check", ["tools/harness/docs_check.py"], 5, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "gateway_context", [gw + "test_context.py"], 5, deterministic=True),

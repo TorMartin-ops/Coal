@@ -13,6 +13,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -680,6 +681,63 @@ class Session:
         return m
 
 
+REPLAY_TIMEOUT = 900          # one replay attempt, seconds
+REPLAY_STALL_S = 90           # no instruction executed for this long: QEMU's replay has stopped (see _replay_once)
+REPLAY_ATTEMPTS = 3
+
+
+def _replay_icount(sock):
+    """The replayed instruction count, or None when QEMU does not answer."""
+    from .vmfork import Qmp
+    q = None
+    try:
+        q = Qmp(sock, timeout=5.0)
+        out = q.cmd("human-monitor-command", **{"command-line": "info replay"})
+        m = re.search(r"instruction count = (\d+)", out or "")
+        return int(m.group(1)) if m else None
+    except Exception:                                       # noqa: BLE001
+        return None
+    finally:
+        if q is not None:
+            q.s.close()
+
+
+def _replay_once(args, rep, snap):
+    """One replay of a recording. Returns "done", "snapshot" (did not load), "timeout" or "stalled".
+
+    QEMU 8.2 can stop a replay while the guest is idle: the vCPU sits in HLT, no timer is armed, and the replay waits for
+    an event that is never delivered (seen as 0 % CPU, no system call for seconds, the instruction count not moving). It
+    is a property of the replay run, not of the recording: the same bundle replays to the end on another attempt. The
+    instruction count is watched, and a replay that has not moved for REPLAY_STALL_S seconds is killed so that it can be
+    tried again."""
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(rep, "qemu.out"), "w"),
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    sock = os.path.join(rep, "qmp.sock")
+    try:
+        if snap and not _cont(sock, p):
+            return "snapshot"
+        start = time.monotonic()
+        last, last_move = None, time.monotonic()
+        while p.poll() is None:
+            now = time.monotonic()
+            if now - start > REPLAY_TIMEOUT:
+                return "timeout"
+            n = _replay_icount(sock)
+            if n is not None and n != last:
+                last, last_move = n, now
+            elif now - last_move > REPLAY_STALL_S:
+                return "stalled"
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        return "done"
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+
+
 def replay_session(build_dir, d):
     """Replays a session bundle with no host at all. Compares the console byte for byte and, step by step, the guest's
     audit lines (command hash, exit code, output hashes and sizes, guest clock) with the manifest."""
@@ -709,18 +767,23 @@ def replay_session(build_dir, d):
         except ImportError:
             pass
         try:
-            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(rep, "qemu.out"), "w"),
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                if snap and not _cont(os.path.join(rep, "qmp.sock"), p):
-                    p.kill()
-                    p.wait()
-                    return {"identical": False, "differences": ["the snapshot did not load in the replay: see qemu.out"], "steps": [], "dir": d}
-                p.wait(timeout=900)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
-                return {"identical": False, "differences": ["the replay did not finish in 900 s"], "steps": [], "dir": d}
+            stalls = 0
+            for attempt in range(REPLAY_ATTEMPTS):
+                for n in ("console.log", "qemu.out"):               # a retry starts from the same files as the first try
+                    try:
+                        os.unlink(os.path.join(rep, n))
+                    except OSError:
+                        pass
+                res = _replay_once(args, rep, snap)
+                if res != "stalled":
+                    break
+                stalls += 1
+            if res == "snapshot":
+                return {"identical": False, "differences": ["the snapshot did not load in the replay: see qemu.out"], "steps": [], "dir": d}
+            if res in ("stalled", "timeout"):
+                return {"identical": False, "stalls": stalls, "steps": [], "dir": d,
+                        "differences": ["the replay did not finish in %d s" % REPLAY_TIMEOUT if res == "timeout" else
+                                        "the replay stopped making progress %d times (QEMU 8.2 idle-replay stall; no instructions executed for %d s)" % (stalls, REPLAY_STALL_S)]}
         finally:
             if slot:
                 slot.release()
@@ -732,7 +795,7 @@ def replay_session(build_dir, d):
             diffs.append("console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
         sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"], m.get("audit"))
         diffs += sd
-        return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0,
+        return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0, "stalls": stalls,
                 "steps": [{"i": st["i"], "op": st["op"], "command": st.get("command", st.get("what", "")),
                            "exit_code": st.get("exit_code"), "stdout": st.get("stdout", ""), "stderr": st.get("stderr", ""),
                            "end_insn": st.get("end_insn")} for st in m["steps"]]}
