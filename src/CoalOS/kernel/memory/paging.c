@@ -49,6 +49,13 @@ void paging_invalidate_page_pd(void *pd, void *vaddr) {
     else tlb_flush_remote_pd((uintptr_t)pd, (uintptr_t)vaddr, false);
 }
 
+void paging_invalidate_range_pd(void *pd, void *vaddr, uint32_t pages) {
+    for (uint32_t i = 0; i < pages; i++) asm volatile("invlpg (%0)" : : "r"((uintptr_t)vaddr + (uintptr_t)i * PAGE_SIZE) : "memory");
+    if (g_ncpus <= 1) return;
+    if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote_range((uintptr_t)vaddr, pages);
+    else tlb_flush_remote_pd_range((uintptr_t)pd, (uintptr_t)vaddr, pages);
+}
+
 void paging_invalidate_page(void *vaddr) {
     asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
     if (g_ncpus > 1) tlb_flush_remote((uintptr_t)vaddr, false);
@@ -146,14 +153,29 @@ int paging_unmap_range(void *pd, uintptr_t vaddr, size_t size) {
         pte_t *pde = pde_for(pd, a);
         if (pde && (*pde & PAGE_PRESENT) && !(*pde & PAGE_HUGE)) {
             pte_t *pt = table_at(*pde);
+            /* Runs of consecutive pages are flushed with one shootdown, and their frames are put back only after it: no CPU may still write to
+             * a frame that is free. */
+            pte_t gone[16];
+            uintptr_t run = 0;
+            unsigned n = 0;
+
             for (; a != chunk_end; a += PAGE_SIZE) {
                 pte_t *pte = &pt[PT_INDEX(a)];
-                if (*pte & PAGE_PRESENT) {
-                    pte_t old = *pte;
-                    *pte = 0;
-                    paging_invalidate_page_pd(pd, (void *)a);
-                    put_frame(old);
+                bool present = *pte & PAGE_PRESENT;
+
+                if (n && (!present || n == 16)) {
+                    paging_invalidate_range_pd(pd, (void *)run, n);
+                    while (n) put_frame(gone[--n]);
                 }
+                if (present) {
+                    if (!n) run = a;
+                    gone[n++] = *pte;
+                    *pte = 0;
+                }
+            }
+            if (n) {
+                paging_invalidate_range_pd(pd, (void *)run, n);
+                while (n) put_frame(gone[--n]);
             }
             /* Release a user table that no longer maps anything; kernel tables are shared and stay. */
             if (chunk_end <= USER_SPACE_MAX && table_is_empty(pt)) {

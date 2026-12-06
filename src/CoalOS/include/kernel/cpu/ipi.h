@@ -26,6 +26,10 @@ void cpu_load_cr3(uint64_t cr3);
 /** Shootdown for the user address space with page directory `pd`: one page (or all, `all`) on the CPUs that have `pd` loaded. Waits for them. */
 void tlb_flush_remote_pd(uintptr_t pd, uintptr_t vaddr, bool all);
 
+/** The same for `pages` consecutive pages from `vaddr`: one request, one round of IPIs. */
+void tlb_flush_remote_range(uintptr_t vaddr, uint32_t pages);
+void tlb_flush_remote_pd_range(uintptr_t pd, uintptr_t vaddr, uint32_t pages);
+
 /** Handles an IPI vector on this CPU (lock-free) and acknowledges it. */
 void ipi_dispatch(uint32_t vector);
 

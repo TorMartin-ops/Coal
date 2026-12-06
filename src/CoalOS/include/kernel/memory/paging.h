@@ -123,6 +123,7 @@ volatile void *ioremap(uint64_t phys, size_t size);
 void paging_invalidate_page(void *vaddr);
 void paging_flush_tlb(void);                /* reload CR3 on every CPU */
 void paging_invalidate_page_pd(void *pd, void *vaddr);   /* one user page of the address space `pd`, on the CPUs that run it */
+void paging_invalidate_range_pd(void *pd, void *vaddr, uint32_t pages);   /* `pages` consecutive pages, one shootdown */
 void paging_flush_tlb_pd(void *pd);                      /* all of the address space `pd`, on the CPUs that run it */
 
 #include <kernel/memory/paging_early.h>
