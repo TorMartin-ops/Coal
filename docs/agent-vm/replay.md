@@ -147,13 +147,17 @@ Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first 
    fork base VMs still use the unix socket (nothing is written to a replayed link that matters; the base VM is not recorded).
    Limit: not impossible, only a megabyte away; a host reader that stalls for that much output would fail the same way.
 
-A replay can also stop on its own. Seen once in a `--ci` run, on a child bundle that replayed to the end on every other
-try: QEMU 8.2 sat with the guest in HLT, 0 % CPU, no system call for minutes, and `info replay` showed the same instruction
-count each time (10029482). This is a stop of the replay run, not a flaw of the recording: replaying the same bundle again
-finished with identical output. `replay_session` now reads the instruction count every 5 s; if it has not moved for 90 s it
-kills QEMU and replays again, up to 3 attempts, and reports the number of restarts (`stalls` in the result, a line in the
-tool text). If all attempts stall the replay is reported as failed. The cause inside QEMU (a timer warp that is never armed
-while the vCPU is idle) is not found; `unit/gateway_replay_stall` tests the watchdog only.
+A replay can also stop on its own. Seen in a `--ci` run on one child bundle: QEMU 8.2 sat with the guest in HLT, 0 % CPU,
+no system call for minutes, and `info replay` showed the same instruction count (10029482) every time it was asked. gdb on
+the stopped process: the vCPU thread waits on a condition variable inside QEMU's TCG code, the main loop in `ppoll` with no
+timeout, nothing of the guest or of the gateway involved. Replaying that one bundle 12 times: 8 stopped (some twice), each
+restart then replayed to the end with the recorded output. Other bundles did not stop in the 16 repeats of
+`replay/mcp_fork` or in the rest of the CI profile, so it depends on the recording (this one starts from a snapshot and its
+first host input comes right after the load); the cause is not found. `replay_session` now reads the instruction count every
+5 s; if it has not moved for 90 s it kills QEMU and replays again, up to 3 attempts, and reports the number of restarts
+(`stalls` in the result, a line in the tool text, `replay_stalls` in the manifest of a session it verified, and a line in the
+output of `replay/mcp_fork`). If all attempts stall the replay is reported as failed. `unit/gateway_replay_stall` tests the
+watchdog only. The replay code on main has no watchdog, so a stalled replay there waits for its 900 s limit and fails.
 
 `replay/session_jobs` covers jobs and is part of the CI profile. Bundle size: `~/coal-bundles` keeps at most 50 bundles and
 `COAL_BUNDLE_MAX_MB` (default 1024) of them, newest first.
