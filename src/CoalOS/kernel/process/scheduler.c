@@ -74,6 +74,9 @@ struct runq {
     tgroup_t *charge_tg;         /* CPU time to charge to this group once the lock is dropped: charging can send a signal, which wakes tasks */
     uint64_t charge_ns;
     tcb_t   *prev;               /* the task that just switched away: still `on_cpu` until the next one calls finish_switch */
+#ifdef COAL_DEBUG_KERNEL
+    uint32_t owner;              /* CPU index + 1 that holds `lock` (0: free): an unlock by another CPU is a bug */
+#endif
 };
 
 static struct runq g_rq[MAX_CPUS];
@@ -82,12 +85,22 @@ static struct runq g_rq[MAX_CPUS];
 static void rq_lock(struct runq *q) {
     while (__atomic_test_and_set(&q->lock, __ATOMIC_ACQUIRE))
         while (__atomic_load_n(&q->lock, __ATOMIC_RELAXED)) asm volatile("pause" ::: "memory");
+#ifdef COAL_DEBUG_KERNEL
+    q->owner = this_cpu()->id + 1;
+#endif
 }
 
 static void rq_unlock(struct runq *q) {
     tgroup_t *tg = q->charge_tg;
     uint64_t ns = q->charge_ns;
 
+#ifdef COAL_DEBUG_KERNEL
+    if (q->owner != this_cpu()->id + 1) {      /* the lock would stay held by nobody and the next user of the queue spins forever */
+        LOG_ERROR("cpu %u unlocks run queue %u, held by cpu %d", (unsigned)this_cpu()->id, (unsigned)(q - g_rq), (int)q->owner - 1);
+        KERNEL_PANIC_HALT("sched: run queue unlocked by a CPU that does not hold it");
+    }
+    q->owner = 0;
+#endif
     q->charge_tg = NULL;
     q->charge_ns = 0;
     __atomic_clear(&q->lock, __ATOMIC_RELEASE);
@@ -99,6 +112,18 @@ static uintptr_t rq_lock_irqsave(struct runq *q) {
 
     rq_lock(q);
     return flags;
+}
+
+/* This CPU's run queue, locked. The CPU is read only once interrupts are off: with them on, a clock event can switch the task
+ * out (scheduler_timer_event -> schedule) and it may resume on another CPU, which would then lock the first CPU's queue and
+ * unlock its own, leaving the first one locked forever (seen: debug kernel, 4 CPUs, thr_torture's sched_yield; every CPU spun). */
+static struct runq *this_rq_lock_irqsave(uintptr_t *flags) {
+    struct runq *q;
+
+    *flags = local_irq_save();
+    q = &rq;
+    rq_lock(q);
+    return q;
 }
 
 static void rq_unlock_irqrestore(struct runq *q, uintptr_t flags) {
@@ -400,48 +425,53 @@ static void start_running(struct runq *q, tcb_t *next, uint64_t now) {
 void schedule(void) {
     BKL_ASSERT("schedule");                              /* every switch happens with the big kernel lock, which stays held across it */
     lockdep_schedule();
-    uintptr_t flags = rq_lock_irqsave(&rq);          /* released by finish_switch, in whichever task runs next */
+    uintptr_t flags;
+    struct runq *q = this_rq_lock_irqsave(&flags);  /* released by finish_switch, in whichever task runs next (on this CPU) */
     tcb_t *prev = g_current, *next;
     uint64_t now = clock_ns();
 
     g_need_reschedule = false;
-    if (prev != IDLE) update_curr(&rq, prev, now);
+    if (prev != IDLE) update_curr(q, prev, now);
     if (prev == IDLE) {
-        next = pick(&rq, NULL);
+        next = pick(q, NULL);
     } else if (prev->state == TASK_RUNNING) {
-        next = queued(&rq) ? pick(&rq, prev) : prev;
+        next = queued(q) ? pick(q, prev) : prev;
         if (next != prev) {
             prev->state = TASK_READY;
-            queue_add(&rq, prev);
+            queue_add(q, prev);
         }
     } else {
-        unplace(&rq, prev);
-        next = pick(&rq, NULL);
+        unplace(q, prev);
+        next = pick(q, NULL);
     }
     if (!next) next = IDLE;
-    else if (next->queue != RQ_NONE) queue_del(&rq, next);
+    else if (next->queue != RQ_NONE) queue_del(q, next);
     if (next != prev && __atomic_load_n(&next->on_cpu, __ATOMIC_ACQUIRE))
         KERNEL_PANIC_HALT("sched: picked a task that is still on another CPU");
 
-    start_running(&rq, next, now);
-    CHECK_QUEUE(&rq, next, "schedule");
+    start_running(q, next, now);
+    CHECK_QUEUE(q, next, "schedule");
     if (next != prev) {
         next->exec_start = now;
         switch_to(prev, next);                       /* returns with the lock released (finish_switch) */
         local_irq_restore(flags);
         return;
     }
-    rq_unlock_irqrestore(&rq, flags);
+    rq_unlock_irqrestore(q, flags);
 }
 
 void yield(void) {
     tcb_t *t = g_current;
 
-    if (g_started && t != IDLE && queued(&rq)) {   /* go behind the others: give up the rest of the slice */
-        uintptr_t flags = rq_lock_irqsave(&rq);
-        t->deadline += slice_virtual(t);
-        t->protect = false;
-        rq_unlock_irqrestore(&rq, flags);
+    if (g_started && t != IDLE) {                  /* go behind the others: give up the rest of the slice */
+        uintptr_t flags;
+        struct runq *q = this_rq_lock_irqsave(&flags);
+
+        if (queued(q)) {
+            t->deadline += slice_virtual(t);
+            t->protect = false;
+        }
+        rq_unlock_irqrestore(q, flags);
     }
     schedule();
 }
@@ -691,33 +721,37 @@ void scheduler_charge_current(void) {
     tcb_t *cur = g_current;
 
     if (!g_started || cur == IDLE) return;
-    flags = rq_lock_irqsave(&rq);
-    if (update_curr(&rq, cur, clock_ns()) && queued(&rq)) g_need_reschedule = true;
-    rq_unlock_irqrestore(&rq, flags);
+    struct runq *q = this_rq_lock_irqsave(&flags);
+
+    if (update_curr(q, cur, clock_ns()) && queued(q)) g_need_reschedule = true;
+    rq_unlock_irqrestore(q, flags);
 }
 
 void scheduler_set_nice(tcb_t *t, int nice) {
-    uintptr_t flags = rq_lock_irqsave(&rq);
+    uintptr_t flags = local_irq_save();
+    struct runq *q = t == g_current ? &rq : &g_rq[t->cpu];   /* the queue the task is on (the big kernel lock keeps t->cpu still) */
     uint32_t old = t->weight;
+
+    rq_lock(q);
     bool runnable = t->state == TASK_READY || t->state == TASK_RUNNING;
 
     if (runnable && t != IDLE) {
         bool was_queued = t->queue != RQ_NONE;
         uint64_t left;
 
-        if (t == g_current) update_curr(&rq, t, clock_ns());      /* charge the time so far at the old weight */
+        if (t == g_current) update_curr(q, t, clock_ns());      /* charge the time so far at the old weight */
         left = t->deadline - t->vruntime;                    /* the unused slice keeps its real length */
-        if (was_queued) queue_del(&rq, t);
-        sums_sub(&rq, t);
+        if (was_queued) queue_del(q, t);
+        sums_sub(q, t);
         set_weight(t, nice);
-        sums_add(&rq, t);
+        sums_add(q, t);
         t->deadline = t->vruntime + div64_32(left * old, t->weight);
-        if (was_queued) queue_add(&rq, t);
+        if (was_queued) queue_add(q, t);
     } else {
         set_weight(t, nice);
         t->vlag = div64_s32_floor(t->vlag * (int64_t)old, t->weight);   /* the same real lag */
     }
-    rq_unlock_irqrestore(&rq, flags);
+    rq_unlock_irqrestore(q, flags);
 }
 
 tcb_t *get_current_task(void) {
