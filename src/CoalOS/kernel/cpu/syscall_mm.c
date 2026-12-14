@@ -76,6 +76,15 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
         if (!sf) return -EBADF;
         if (acc != O_RDWR) return -EACCES;
     }
+    bool may_write_shared = write_shared;
+    if (file && (flags & MAP_SHARED) && !write_shared) {          /* the most a later mprotect may grant: write only if the fd may write */
+        sys_file_t *sf = sys_file_get(fd);
+        int acc = sf ? (int)(sf->vfs_file->flags & O_ACCMODE) : -1;
+        if (sf) sys_file_put(sf);
+        if (!sf) return -EBADF;
+        if (acc != O_RDWR) vm |= VM_NOMAYWRITE;
+        else may_write_shared = true;
+    }
     if (flags & MAP_GROWSDOWN) vm |= VM_GROWS_DOWN;
 
     if (!rlimit_vm_allowed(get_current_process(), len)) return -ENOMEM;
@@ -88,7 +97,7 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
         file_t *vf = sf->vfs_file;
         if (S_ISREG(vf->vnode->type) && vf->vnode->inode && vf->path.dentry) {
             char *path = kmalloc(PATH_MAX_SYS);
-            int rc = mc_attach(vf->vnode->inode, &vf->path, write_shared);
+            int rc = mc_attach(vf->vnode->inode, &vf->path, may_write_shared);    /* writable later through mprotect too */
 
             ino = vf->vnode->inode;
             if (rc == 0 && path && d_path(&vf->path, path, PATH_MAX_SYS) > 0) name = mm_intern_name(path);

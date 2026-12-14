@@ -394,6 +394,8 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, a);
         if (!v)
             rc = -ENOMEM;
+        else if ((prot_flags & VM_WRITE) && (v->vm_flags & VM_NOMAYWRITE))
+            rc = -EACCES;                                       /* beyond the rights the mapping was made with */
         else
             a = v->vm_end;
     }
@@ -428,7 +430,9 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
                 keep |= PAGE_COW;
                 cow = true;
             }
-            *pte = keep | (cow ? prot & ~PAGE_RW : prot);
+            /* A shared file page that is not writable yet stays so: the write fault makes it writable and marks it dirty. */
+            bool clean_shared = pv && pv->inode && (pv->vm_flags & VM_SHARED) && !(*pte & PAGE_RW);
+            *pte = keep | (cow || clean_shared ? prot & ~PAGE_RW : prot);
             paging_invalidate_page_pd(mm->pgd_phys, (void *)a);
         }
     }

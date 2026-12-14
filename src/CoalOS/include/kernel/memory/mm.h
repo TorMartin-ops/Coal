@@ -29,6 +29,7 @@
 #define VM_HEAP         0x00000100
 #define VM_STACK        0x00000200
 #define VM_FILEMAP      0x00000400  /* pages come from the page cache of `inode` (pagecache.h) */
+#define VM_NOMAYWRITE   0x00000800  /* the maximum protection excludes write: a shared mapping of a descriptor not open for writing */
 
 #define MM_STACK_MAX    (8ul * 1024 * 1024)     /* a VM_GROWS_DOWN VMA may grow to this size */
 #define MM_BRK_MAX      (256ul * 1024 * 1024)
