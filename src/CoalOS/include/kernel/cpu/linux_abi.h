@@ -105,6 +105,7 @@ struct linux_pollfd { int32_t fd; int16_t events, revents; };
 #define COAL_REBOOT_CMD_STALL_DUMP  0x57A11D0Cu
 #define COAL_REBOOT_CMD_DEADLOCK    0x57A11D0Du   /* debug kernel: magic2 0 or 1 deadlocks the caller against the other */
 #define COAL_REBOOT_CMD_UNLOCK      0x57A11D0Eu   /* not Linux: logs every thread's state (the test kit asks for it on a guest timeout) */
+#define COAL_REBOOT_CMD_PINGPONG    0x57A11D0Fu   /* test hook: two callers wake each other in the kernel for magic2 ms, on one CPU */
 
 /* syslog(2) actions */
 #define SYSLOG_ACTION_CLOSE         0

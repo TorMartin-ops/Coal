@@ -39,6 +39,7 @@
 #include <kernel/cpu/ipi.h>
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/cpu/smp.h>
+#include <kernel/fs/vfs/fs_errno.h>
 
 #define IDLE_STACK_SIZE 4096
 #define NICE_0_WEIGHT   1024
@@ -760,4 +761,54 @@ tcb_t *get_current_task(void) {
 
 bool scheduler_is_ready(void) {
     return g_started;
+}
+
+/* ---- test hook: an in-kernel wake ping-pong (test bkl_pingpong) ---------------------- */
+
+/* Two tasks that wake each other inside the kernel never reach a return to user mode. Each wake puts the peer on the waker's
+ * CPU, so after the first round both run on one CPU, switching back and forth; every other CPU must still get into the kernel. */
+static struct {
+    tcb_t   *t[2];
+    unsigned n, left, turn;
+    bool     done;
+    uint64_t end;
+} g_pp;
+
+static void pp_wake_here(tcb_t *t) {
+    if (t->state != TASK_BLOCKED) return;
+    if (t == g_current) { t->state = TASK_RUNNING; return; }
+    t->cpu = (uint8_t)this_cpu()->id;
+    enqueue_task(t, false);
+}
+
+long scheduler_pingpong_test(uint32_t ms) {
+    uintptr_t flags = local_irq_save();
+    tcb_t *self = g_current;
+    long rounds = 0;
+    unsigned me;
+
+    if (g_pp.n >= 2) { local_irq_restore(flags); return -EBUSY; }
+    me = g_pp.n++;
+    g_pp.t[me] = self;
+    if (me == 0) {
+        g_pp.turn = 1;                          /* the first caller waits for the second */
+        g_pp.done = false;
+    } else {
+        g_pp.end = clock_ns() + (uint64_t)(ms > 10000 ? 10000 : ms) * 1000000ull;
+        g_pp.left = 2;
+    }
+    for (;;) {
+        while (g_pp.turn != me && !g_pp.done) {
+            self->state = TASK_BLOCKED;
+            schedule();
+        }
+        if (g_pp.done) break;
+        rounds++;
+        if (clock_ns() >= g_pp.end) g_pp.done = true;
+        g_pp.turn = 1 - me;
+        pp_wake_here(g_pp.t[1 - me]);
+    }
+    if (--g_pp.left == 0) g_pp.n = 0;           /* both are out: the hook is free again */
+    local_irq_restore(flags);
+    return rounds;
 }

@@ -57,6 +57,11 @@ typedef struct tcb {
 /** Creates the idle task. Call once, before any task is added. */
 void scheduler_init(void);
 
+/** Test hook (reboot COAL_REBOOT_CMD_PINGPONG, test bkl_pingpong): the first two callers wake each other inside the kernel, on the
+ *  CPU of whichever woke last, for `ms` milliseconds (at most 10 s) without returning to user mode. Returns the rounds this caller
+ *  did; -EBUSY for a third caller. */
+long scheduler_pingpong_test(uint32_t ms);
+
 /** Number of task switches so far: the stall watchdog's sign of life. */
 extern uint64_t g_switch_count;
 
