@@ -55,6 +55,23 @@ def default_memory_mb():
         return 512
 
 
+
+NET_MODES = {
+    "restricted": "user,model=e1000,restrict=on",   # default: the guest reaches nothing outside QEMU (no host, no LAN, no internet)
+    "open": "user,model=e1000",                     # opt-in: NAT to the host's loopback (10.0.2.2), its LAN and the internet
+}
+
+
+def nic_arg():
+    """The -nic value: $COAL_NIC as given, else the mode named by $COAL_NET (default restricted)."""
+    nic = os.environ.get("COAL_NIC")
+    if nic:
+        return nic
+    mode = os.environ.get("COAL_NET", "restricted") or "restricted"
+    if mode not in NET_MODES:
+        raise ToolError("COAL_NET must be one of %s, got %r" % (", ".join(sorted(NET_MODES)), mode))
+    return NET_MODES[mode]
+
 class Machine:
     """One guest: QEMU started by us, or an agentd that is already running (--attach)."""
 
@@ -181,7 +198,7 @@ class Machine:
                    "-pidfile", self._p("qemu.pid"),
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
-                   "-nic", os.environ.get("COAL_NIC", "user,model=e1000")]
+                   "-nic", nic_arg()]
             link = "unix:" + com2
             disk_format = "raw"
             if forkable:                                            # RAM in a file, disk as an overlay: see vmfork.py

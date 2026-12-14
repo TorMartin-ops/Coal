@@ -30,7 +30,7 @@ python3 tools/coal-mcp/server.py                             # the same thing, t
 Options (both entry points): `--attach unix:PATH|tcp:HOST:PORT|vsock:CID:PORT|hvsock:PATH:PORT` uses an `agentd` that is
 already running instead of managing QEMU; `--build-dir DIR` (default `build/coal-mcp`); `--memory MIB`
 (default guest RAM, else `$COAL_MEMORY_MB`, else 512); `--log-dir DIR` (default `<build-dir>/runs`).
-`--virtio blk,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`) gives the guest virtio devices and moves the agentd link off COM2 (see `virtio.md`). `COAL_QEMU_ARGS` adds QEMU arguments, `COAL_NIC` replaces the network device.
+`--virtio blk,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`) gives the guest virtio devices and moves the agentd link off COM2 (see `virtio.md`). `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
 ### Streamable HTTP
 

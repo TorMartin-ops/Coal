@@ -136,7 +136,7 @@ class CoalTarget:
 
     def __init__(self, servers, build_dir):
         self.subs = servers.substitutions(COAL_GATEWAY)
-        self.mcp = McpClient(build_dir, name="coal-conformance")
+        self.mcp = McpClient(build_dir, name="coal-conformance", env={"COAL_NET": "open"})    # the servers run on the host
         self.mcp.tool("coal_boot", timeout_s=120)
 
     def run(self, case):

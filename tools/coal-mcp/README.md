@@ -33,9 +33,10 @@ MCP client. Most clients take a JSON entry of this form:
 ```
 
 Options: `--build-dir DIR` (or `COAL_BUILD_DIR`) selects the CMake build directory
-(default `build/coal-mcp`), `COAL_QEMU_ARGS` adds extra QEMU arguments, `COAL_NIC` replaces the
-network device (default `user,model=e1000`; add `hostfwd=tcp::HOSTPORT-:GUESTPORT` to reach a
-guest server), `--memory` / `COAL_MEMORY_MB` sets the default guest RAM (512 MiB), and
+(default `build/coal-mcp`), `COAL_QEMU_ARGS` adds extra QEMU arguments, `COAL_NET` picks the
+network: `restricted` (default, `user,model=e1000,restrict=on`: no host, no LAN, no internet) or `open`
+(NAT: the host's loopback at 10.0.2.2, its LAN and the internet), `COAL_NIC` replaces the network device
+outright (add `hostfwd=tcp::HOSTPORT-:GUESTPORT` to reach a guest server), `--memory` / `COAL_MEMORY_MB` sets the default guest RAM (512 MiB), and
 `--attach unix:PATH|tcp:HOST:PORT|vsock:CID:PORT` talks to an already running agentd instead of
 managing QEMU, and `--log-dir DIR` moves the per-run JSONL logs (default `<build-dir>/runs`).
 
@@ -64,7 +65,7 @@ The server speaks MCP 2026-07-28 (stateless, `server/discover`) and the
 
 ## Trust model and safe use
 
-The MCP client gets full control: commands run as root inside the VM (the VM is the sandbox; it has a NAT'ed network and can reach the host at 10.0.2.2 and whatever the host can reach), and `save_to` / `host_path` can read and write host files, so connect only clients
+The MCP client gets full control: commands run as root inside the VM (the VM is the sandbox; its network is restricted unless `COAL_NET=open`, which lets it reach the host's loopback at 10.0.2.2 and whatever the host can reach), and `save_to` / `host_path` can read and write host files, so connect only clients
 you trust. The runtime directory holding the QEMU monitor and COM2 sockets is created with mode 0700
 so other local users cannot attach to the VM.
 

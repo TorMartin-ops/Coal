@@ -59,8 +59,10 @@ NETWORK
 TCP, UDP, ICMP over IPv4; DHCP at boot (falls back to 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
 Commands: ifconfig, ping -c N host, nslookup name, wget [-O file] http://host/path, nc host port, nc -l port.
 Coal speaks plain HTTP only: wget refuses https://. Use coal_download (the host fetches http and https, then
-writes the file into Coal) for HTTPS. The guest is NAT'ed (QEMU user networking): it reaches the host at
-10.0.2.2 and the internet if the host has it, but nothing connects in unless QEMU forwards a port.
+writes the file into Coal) for HTTPS. By default the network is restricted (QEMU user networking with
+restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
+it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
+connects in unless QEMU forwards a port.
 No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
 
 LIMITS
