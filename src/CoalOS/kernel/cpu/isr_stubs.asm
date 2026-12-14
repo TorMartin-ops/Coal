@@ -77,7 +77,7 @@ irq%1:
 %endrep
 IRQ 16                          ; local APIC timer (vector 0x30)
 IRQ 31                          ; local APIC spurious interrupt (vector 0x3F)
-IRQ 208                         ; IPIs: reschedule (0xF0), TLB shootdown (0xF1), stop (0xF2), call (0xF3)
+IRQ 208                         ; IPIs: reschedule (0xF0), TLB shootdown (0xF1), stop (0xF2), kick (0xF3)
 IRQ 209
 IRQ 210
 IRQ 211

@@ -19,6 +19,7 @@
 #include <kernel/debug/lockdep.h>
 #include <kernel/sync/bkl.h>
 #include <kernel/cpu/ipi.h>
+#include <kernel/drivers/timer/lapic.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #endif
@@ -156,6 +157,10 @@ void isr_common_handler(isr_frame_t *frame) {
     bool took = false;                  /* entered from user mode or from idle's hlt: this handler owns the big kernel lock */
     bool ipi = frame->int_no >= IPI_VECTOR_FIRST && frame->int_no <= IPI_VECTOR_LAST;
 
+    if (frame->int_no == LAPIC_SPURIOUS_VECTOR) {      /* not acknowledged, no work; may arrive while bkl_lock halts (TPR raised) */
+        irq_counts[frame->int_no]++;
+        return;
+    }
     if (ipi) {                          /* inter-processor interrupts never take the big kernel lock: its holder may be waiting for them */
         irq_counts[frame->int_no]++;
         ipi_dispatch(frame->int_no);

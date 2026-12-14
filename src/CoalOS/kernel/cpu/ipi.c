@@ -41,6 +41,8 @@ void ipi_dispatch(uint32_t vector) {
     case IPI_TLB:
         tlb_service();
         break;
+    case IPI_KICK:                      /* only ends the hlt in bkl_lock */
+        break;
     case IPI_STOP:
         lapic_eoi();
         for (;;) asm volatile("cli; hlt");

@@ -30,14 +30,15 @@ PC_USER_RSP   equ 16
 PC_BKL_HELD   equ 36
 PC_NEED_RESCHED equ 37
 
-; Drops the big kernel lock if this CPU holds it (IRQs off, no C call: registers stay). held == 2 means a ticket was taken.
-extern g_bkl_serving
+; Drops the big kernel lock if this CPU holds it (IRQs off). held == 2 means a ticket was taken: bkl_unlock also wakes a CPU that
+; halted for the next ticket and counts the hold time. It may clobber the caller-saved registers: both users pop every register
+; from the frame afterwards, and the stack is aligned as for the other C calls on the frame.
+extern bkl_unlock
 %macro BKL_RELEASE 0
-    cmp     byte [gs:PC_BKL_HELD], 0
-    je      %%none
     cmp     byte [gs:PC_BKL_HELD], 2
     jne     %%flag
-    inc     dword [g_bkl_serving]
+    call    bkl_unlock
+    jmp     %%none
 %%flag:
     mov     byte [gs:PC_BKL_HELD], 0
 %%none:

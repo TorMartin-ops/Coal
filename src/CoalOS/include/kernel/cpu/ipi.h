@@ -11,6 +11,7 @@
 #define IPI_RESCHED       0xF0      /* sets need_resched on the target */
 #define IPI_TLB           0xF1      /* flush request, see tlb_flush_remote() */
 #define IPI_STOP          0xF2      /* halt this CPU for good */
+#define IPI_KICK          0xF3      /* wakes a CPU halted in bkl_lock (its ticket is served): nothing else to do */
 #define IPI_VECTOR_LAST   0xF3
 
 /** CPUs that take IPIs (bit per CPU index). The boot CPU is always in it. */

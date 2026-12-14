@@ -27,6 +27,9 @@ void lapic_ap_init(void);
 /** Acknowledges the interrupt being served. */
 void lapic_eoi(void);
 
+/** Task priority: vectors whose class (vector >> 4) is not above tpr >> 4 are held back. */
+void lapic_set_tpr(uint32_t tpr);
+
 /** Sends a fixed IPI with this vector to the CPU with the given APIC id. */
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
 

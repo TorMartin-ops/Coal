@@ -137,6 +137,8 @@ static void delay_us(uint32_t us) {
 
 void lapic_eoi(void) { wr(REG_EOI, 0); }
 
+void lapic_set_tpr(uint32_t tpr) { wr(REG_TPR, tpr); }
+
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector) { icr_send(apic_id, 0x4000 | vector); }
 
 void lapic_timer_local_init(void) {
