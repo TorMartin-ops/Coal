@@ -89,6 +89,8 @@ static void dump_task(pcb_t *p, const struct isr_frame *cur_frame) {
 
 void stall_dump(const char *why, const struct isr_frame *frame) {
     unsigned n = 0;
+    uintptr_t irq = local_irq_save();    /* a clock event must not switch tasks in the middle: the next task could exit, be freed or
+                                          * move in a run queue while this walks the lists (requested dumps crashed on freed memory) */
 
     LOG_WARN("STALL DUMP (%s): up %lu ms, %lu task switches", why, (unsigned long)(clock_ns() / 1000000ull), (unsigned long)g_switch_count);
     scheduler_log_state();
@@ -96,6 +98,7 @@ void stall_dump(const char *why, const struct isr_frame *frame) {
         dump_task(p, frame);
     futex_dump();
     LOG_WARN("STALL DUMP end: %u threads", n);
+    local_irq_restore(irq);
 }
 
 /* ---- watchdog ---------------------------------------------------------------------------------------------------- */

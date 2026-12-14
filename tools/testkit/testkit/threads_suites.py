@@ -10,7 +10,7 @@ from .qemu import GuestSpec
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), "guest")
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
-PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "pipe_writers", "tlb_cow", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file"]
+PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "pipe_writers", "sleep_spurious", "tlb_cow", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file"]
 LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
 FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]
 
@@ -37,6 +37,12 @@ def tests():
     out.append(Test("threads", "thr_torture_fork_musl", guest=GuestSpec(argv=[path, "fork"], files=files, budget_s=300),
                     deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", "musl-gcc"),
                     expect=r"thr_torture: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    for libc in LIBCS:                  # stall dumps of a running system: the dumps print run queue state, so not deterministic
+        path = "/thr/dump_live_%s" % libc
+        files = Files(lambda l=libc, g=path: {g: _build("dump_live", l)})
+        out.append(Test("threads", "dump_live_%s" % libc, guest=GuestSpec(argv=[path], files=files, budget_s=300),
+                        deterministic=False, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
+                        expect=r"dump_live: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     for libc in LIBCS:                  # fork cost per libc: timing in the output, so not deterministic and off in CI (tag bench)
         path = "/thr/fork_cost_%s" % libc
         files = Files(lambda l=libc, g=path: {g: _build("fork_cost", l)})

@@ -90,25 +90,31 @@ long sc_clock_getres(uint32_t clk, uintptr_t uts) {
 
 static drv_waitq_t sleep_queue;
 
+/* Sleeps until req has passed on the monotonic clock. Only a signal that needs handling ends it early (-EINTR, the time left
+ * in *urem): a wake-up without one (a signal another thread takes, one that is ignored) sleeps again until the deadline. Ending
+ * there instead made sleep(200) return after milliseconds while siblings forked (thr_uaccess's watchdog dumped healthy runs). */
 static long sleep_for(struct linux_timespec req, uintptr_t urem) {
-
-    /* Sleep in chunks: the tick counter is 32 bits. */
-    uint64_t sec = (uint64_t)req.tv_sec;
-    uint32_t ms = ((uint32_t)req.tv_nsec + 999999u) / 1000000u;
+    uint64_t now = clock_monotonic_ns(), deadline, left;
     long rc = 0;
-    if (!sec && !ms) yield();
-    while (!rc && (sec || ms)) {
-        uint32_t s = sec < SLEEP_CHUNK_S ? (uint32_t)sec : SLEEP_CHUNK_S;
+
+    if (!req.tv_sec && !req.tv_nsec) {
+        yield();
+        return 0;
+    }
+    if ((uint64_t)req.tv_sec >= (UINT64_MAX - now) / NSEC_PER_SEC) deadline = UINT64_MAX;         /* "forever" */
+    else deadline = now + (uint64_t)req.tv_sec * NSEC_PER_SEC + (uint64_t)req.tv_nsec;
+    while (!rc && (now = clock_monotonic_ns()) < deadline) {
+        uint64_t ms = (deadline - now + 999999u) / 1000000u;     /* whole milliseconds, rounded up: never short */
         uintptr_t flags = local_irq_save();
-        rc = drv_wait_timeout(&sleep_queue, s * 1000u + (s == sec ? ms : 0));   /* only a signal ends it early */
+
+        rc = drv_wait_timeout(&sleep_queue, ms > (uint64_t)SLEEP_CHUNK_S * 1000u ? SLEEP_CHUNK_S * 1000u : (uint32_t)ms);
         local_irq_restore(flags);
-        if (rc) break;                                  /* interrupted: report the whole chunk as left */
-        if (s == sec) ms = 0;
-        sec -= s;
     }
     if (urem) {
-        struct linux_timespec left = { (int64_t)sec, (int64_t)ms * 1000000 };
-        if (copy_to_user((void *)urem, &left, sizeof(left)) != 0) return -EFAULT;
+        now = clock_monotonic_ns();
+        left = rc && now < deadline ? deadline - now : 0;
+        struct linux_timespec rem = { (int64_t)(left / NSEC_PER_SEC), (int64_t)(left % NSEC_PER_SEC) };
+        if (copy_to_user((void *)urem, &rem, sizeof(rem)) != 0) return -EFAULT;
     }
     return rc;
 }
