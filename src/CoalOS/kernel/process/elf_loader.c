@@ -7,6 +7,7 @@
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/fs/vfs/vfs.h>
 #include <kernel/memory/mapcache.h>
+#include <kernel/memory/kmalloc.h>
 
 #define MAX_PHNUM       64
 #define MAX_IMAGE_BYTES (1ul << 30)      /* sanity cap on the sum of all p_memsz */
@@ -171,8 +172,17 @@ int elf_load(mm_struct_t *mm, const void *file, size_t have, size_t size, struct
             int r;
 
             if (!n && pg >= mapped_end) continue;       /* no file bytes: the anonymous VMA below faults in zero pages */
-            r = load_page(mm->pgd_phys, pg, pg < mapped_end, flags,
-                              base + p->p_offset + (lo - vaddr), n, lo - pg);
+            uint64_t off = p->p_offset + (lo - vaddr);
+            const uint8_t *src = base + off;
+            uint8_t *bounce = NULL;
+            if (n && (off > have || n > have - off)) {  /* beyond the head that was read: from the file itself */
+                if (!backing) return -ENOEXEC;
+                if (!(bounce = kmalloc(PAGE_SIZE))) return -ENOMEM;
+                if (vfs_pread(backing, bounce, n, (off_t)off) != (ssize_t)n) { kfree(bounce); return -ENOEXEC; }
+                src = bounce;
+            }
+            r = load_page(mm->pgd_phys, pg, pg < mapped_end, flags, src, n, lo - pg);
+            kfree(bounce);
             if (r) return r;
         }
 

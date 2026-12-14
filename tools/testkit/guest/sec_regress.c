@@ -1,6 +1,7 @@
 /* Regression checks for the findings of the security audit (reports/security_audit.md). The same source runs on a Linux
  * host; every expectation here is Linux behaviour. */
 #define _GNU_SOURCE
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -78,9 +79,87 @@ static void mprotect_max_rights(void) {
     unlink(path);
 }
 
+/* A program whose second segment lies in the file far past the headers and at an offset that is not page aligned with its
+ * address (so it is copied, not mapped from the page cache). Exec either refuses it (Linux) or loads exactly the file's
+ * bytes there; it never shows anything else. */
+static void elf_segment_bytes(void) {
+    static const unsigned char code[] = {
+        0xb8, 0x01, 0x00, 0x00, 0x00,           /* mov eax, 1 (write) */
+        0xbf, 0x01, 0x00, 0x00, 0x00,           /* mov edi, 1 */
+        0xbe, 0x00, 0x00, 0x50, 0x00,           /* mov esi, 0x500000 */
+        0xba, 0x00, 0x01, 0x00, 0x00,           /* mov edx, 0x100 */
+        0x0f, 0x05,                             /* syscall */
+        0xb8, 0x3c, 0x00, 0x00, 0x00,           /* mov eax, 60 (exit) */
+        0x31, 0xff,                             /* xor edi, edi */
+        0x0f, 0x05,                             /* syscall */
+    };
+    static const unsigned long offsets[] = { 0x1010, 0x8010 };     /* inside the first 8 KiB, and past it */
+    enum { SIZE = 64 * 1024, SEG = 0x100 };
+
+    for (unsigned k = 0; k < sizeof offsets / sizeof offsets[0]; k++) {
+        unsigned char *img = calloc(1, SIZE);
+        Elf64_Ehdr *eh = (Elf64_Ehdr *)img;
+        Elf64_Phdr *ph = (Elf64_Phdr *)(img + sizeof *eh);
+        unsigned long off = offsets[k];
+        char path[96];
+
+        memcpy(eh->e_ident, ELFMAG, SELFMAG);
+        eh->e_ident[EI_CLASS] = ELFCLASS64;
+        eh->e_ident[EI_DATA] = ELFDATA2LSB;
+        eh->e_ident[EI_VERSION] = EV_CURRENT;
+        eh->e_type = ET_EXEC;
+        eh->e_machine = EM_X86_64;
+        eh->e_version = EV_CURRENT;
+        eh->e_entry = 0x400000 + sizeof *eh + 2 * sizeof *ph;
+        eh->e_phoff = sizeof *eh;
+        eh->e_ehsize = sizeof *eh;
+        eh->e_phentsize = sizeof *ph;
+        eh->e_phnum = 2;
+        ph[0] = (Elf64_Phdr){ .p_type = PT_LOAD, .p_flags = PF_R | PF_X, .p_offset = 0, .p_vaddr = 0x400000, .p_paddr = 0x400000,
+                              .p_filesz = 0x100, .p_memsz = 0x100, .p_align = PAGE };
+        ph[1] = (Elf64_Phdr){ .p_type = PT_LOAD, .p_flags = PF_R, .p_offset = off, .p_vaddr = 0x500000, .p_paddr = 0x500000,
+                              .p_filesz = SEG, .p_memsz = SEG, .p_align = PAGE };
+        memcpy(img + eh->e_entry - 0x400000, code, sizeof code);
+        for (int i = 0; i < SEG; i++) img[off + i] = (unsigned char)(0x5a ^ i) | 1;
+
+        snprintf(path, sizeof path, "%s/sec_h2_%u", dir, k);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        CHECK(fd >= 0 && write(fd, img, SIZE) == SIZE);
+        close(fd);
+
+        int pfd[2];
+        CHECK(pipe(pfd) == 0);
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *argv[] = { path, NULL }, *envp[] = { NULL };
+            dup2(pfd[1], 1);
+            close(pfd[0]);
+            execve(path, argv, envp);
+            _exit(127);
+        }
+        close(pfd[1]);
+        unsigned char got[SEG];
+        size_t n = 0;
+        for (ssize_t r; n < sizeof got && (r = read(pfd[0], got + n, sizeof got - n)) > 0;) n += (size_t)r;
+        close(pfd[0]);
+        int status = 0;
+        CHECK(waitpid(pid, &status, 0) == pid);
+        if (n == SEG) {
+            CHECK(memcmp(got, img + off, SEG) == 0);                       /* loaded: exactly the file's bytes */
+            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        } else {
+            CHECK(n == 0);                                                 /* refused: nothing at all */
+            CHECK(!WIFEXITED(status) || WEXITSTATUS(status) != 0);
+        }
+        unlink(path);
+        free(img);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
     RUN(mprotect_max_rights);
+    RUN(elf_segment_bytes);
     REPORT("sec_regress");
 }
