@@ -156,10 +156,32 @@ static void elf_segment_bytes(void) {
     }
 }
 
+/* mmap of an O_PATH descriptor is refused (EBADF), whatever access bits came with O_PATH. */
+static void mmap_opath(void) {
+    char path[96];
+    CHECK(make_file("sec_m4", PAGE, 'M', path, sizeof path) == 0);
+    int fds[2] = { open(path, O_PATH), open(path, O_PATH | O_RDWR) };
+
+    for (int i = 0; i < 2; i++) {
+        CHECK(fds[i] >= 0);
+        errno = 0;
+        void *p = mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, fds[i], 0);
+        CHECK(p == MAP_FAILED && errno == EBADF);
+        if (p != MAP_FAILED) munmap(p, PAGE);
+        errno = 0;
+        p = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fds[i], 0);
+        CHECK(p == MAP_FAILED && errno == EBADF);
+        if (p != MAP_FAILED) munmap(p, PAGE);
+        close(fds[i]);
+    }
+    unlink(path);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
     RUN(mprotect_max_rights);
     RUN(elf_segment_bytes);
+    RUN(mmap_opath);
     REPORT("sec_regress");
 }

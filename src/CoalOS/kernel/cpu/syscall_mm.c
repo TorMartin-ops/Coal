@@ -64,7 +64,9 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
 
         if (!rf) return -EBADF;
         int racc = (int)(rf->vfs_file->flags & O_ACCMODE);
+        bool opath = (rf->vfs_file->flags & O_PATH) != 0;
         sys_file_put(rf);
+        if (opath) return -EBADF;                                   /* an O_PATH descriptor grants no access to the data */
         if (racc == O_WRONLY) return -EACCES;
     }
     bool write_shared = file && (flags & MAP_SHARED) && (prot & PROT_WRITE);
