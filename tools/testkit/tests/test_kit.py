@@ -193,6 +193,13 @@ class Rules(unittest.TestCase):
         t = self.py(code, deterministic=True, volatile=(r"\d+ KiB resident",))
         self.assertEqual(runner.run_test(t, self.ctx()).verdict, PASS)
 
+    def test_hung_guest_reported_by_the_test_is_a_timeout(self):
+        code = "print('dump...'); print('COALTEST-VERDICT: TIMEOUT thr_x: the guest stopped answering (host-side limit)'); raise SystemExit(1)"
+        r = runner.run_test(self.py(code), self.ctx(repeat=1))
+        self.assertEqual((r.verdict, r.detail), ("TIMEOUT", "thr_x: the guest stopped answering (host-side limit)"))
+        r = runner.run_test(self.py("print('COALTEST-VERDICT: TIMEOUT x')"), self.ctx(repeat=1))
+        self.assertEqual(r.verdict, PASS, "only a failed run can be a timeout")
+
     def test_missing_device_skips(self):
         r = runner.run_test(Test("t", "x", cmd=["true"], needs=("vhost-device-vsock-absent",)), self.ctx(1))
         self.assertIn(r.verdict, ("PASS", "SKIP"))      # unknown names are not devices: only known ones can be missing

@@ -28,6 +28,35 @@ class GuestDied(Exception):
     pass
 
 
+class GuestTimeout(GuestDied):
+    """A command got no answer within its host-time limit: the guest is hung. `dump` holds what was collected before QEMU was
+    killed (every vCPU's registers and kernel backtrace from gdb, then the kernel's own NMI dump)."""
+
+    def __init__(self, msg, dump=""):
+        super().__init__(msg)
+        self.dump = dump
+
+
+HOST_MARGIN_S = 60          # boot noise, agentd's own reply time, the dump
+HOST_SCALE_CAP = 4.0        # the same cap as the guest budget of coaltest (qemu.SMP_BUDGET_CAP): more would hide a hang for too long
+
+
+def timeout_scale():
+    try:
+        return max(1.0, float(os.environ.get("COAL_TIMEOUT_SCALE", "1")))
+    except ValueError:
+        return 1.0
+
+
+def host_limit(guest_s):
+    """Host seconds to wait for a command whose limit inside the guest is guest_s: guest time runs slower than host time on a busy
+    host or with more vCPUs than cores (COAL_TIMEOUT_SCALE, set by coaltest), capped, plus a margin. Past it the guest is hung:
+    a hung kernel cannot enforce its own limit, so the host has to."""
+    return guest_s * min(HOST_SCALE_CAP, timeout_scale()) + HOST_MARGIN_S
+
+
+
+
 def _die_with_parent():
     try:
         import ctypes
@@ -123,12 +152,43 @@ class Guest:
         shutil.rmtree(self.workdir, ignore_errors=True)
 
     # -- running things -------------------------------------------------------------------------
-    def run(self, cmd, timeout=60):
-        """exec through agentd; returns the agentd response dict (stdout, exit_code, ...). Raises GuestDied."""
+    def run(self, cmd, timeout=60, host_timeout=None):
+        """exec through agentd; returns the agentd response dict (stdout, exit_code, ...). `timeout` is enforced in the guest
+        (guest seconds); `host_timeout` (default host_limit(timeout)) on the host: past it the guest is dumped and killed and
+        GuestTimeout is raised. Raises GuestDied when the guest dies."""
+        limit = host_timeout if host_timeout is not None else host_limit(timeout)
+        t0 = time.monotonic()
         try:
-            return self.agent.request("exec", timeout=timeout + 15, cmd=cmd, timeout_ms=int(timeout * 1000))
-        except (ToolError, AgentError) as e:
+            return self.agent.request("exec", timeout=limit / timeout_scale(), cmd=cmd, timeout_ms=int(timeout * 1000))
+        except ToolError as e:
+            if not str(e).startswith("no answer from agentd") or not self.alive():
+                raise GuestDied("%s | %s" % (e, self.tail(15)))
+            waited = time.monotonic() - t0
+            dump = self.hang_dump()
+            self.stop()
+            raise GuestTimeout("no answer within %.0f s of host time (limit %.0f s for %s s of guest time): the guest is hung, "
+                               "dumped and killed" % (waited, limit, timeout), dump)
+        except AgentError as e:
             raise GuestDied("%s | %s" % (e, self.tail(15)))
+
+    def hang_dump(self, gdb_timeout=90):
+        """What a hung guest is doing, collected from outside (it cannot be asked): every vCPU's registers and kernel backtrace
+        through QEMU's gdb stub (symbols from kernel.bin, the image that runs), then the kernel's own dump of every thread
+        (inject-nmi). Never raises; whatever could not be collected says why."""
+        sys.path.insert(0, os.path.join(HERE, "..", "testkit"))
+        from testkit.qemu import gdb_dump           # the same dump as a hung guest test of coaltest
+        parts = [gdb_dump(self.monitor_path, os.path.join(self.build_dir, "kernel.bin"))]
+        n = len(self.log())
+        try:
+            self.monitor("cont")                       # a guest stopped from outside must run to take the NMI
+            self.monitor("nmi")                         # HMP: "nmi" (inject-nmi is the QMP name)
+            end = time.monotonic() + 15
+            while time.monotonic() < end and "STALL DUMP end" not in self.log()[n:]:
+                time.sleep(0.25)
+            parts.append("--- kernel log after inject-nmi\n" + (self.log()[n:].strip() or "(nothing: the kernel did not take the NMI)"))
+        except OSError as e:
+            parts.append("--- inject-nmi: not available (%s)" % e)
+        return "\n".join(parts)
 
     def log(self):
         try:

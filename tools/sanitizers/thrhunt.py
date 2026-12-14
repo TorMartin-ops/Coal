@@ -68,7 +68,7 @@ def main():
                 if not ok:
                     print(why)
                     try:
-                        g.monitor("inject-nmi")
+                        g.monitor("nmi")
                     except OSError as e:
                         print("nmi failed", e)
                     time.sleep(3)

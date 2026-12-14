@@ -109,6 +109,7 @@ def unit_tests():
         host("unit", "conformance_corpus", ["tools/harness/conformance/run.py", "--target", "host"], 5,
              count=re.compile(r"^total\s+(\d+)", re.M)),
         host("unit", "syscall_numbers", ["{sh}", SRC + "/scripts/check_syscall_numbers.sh"], 1, count=None),
+        host("unit", "guest_host_timeout", ["tools/sanitizers/test_guest_timeout.py"], 30, tags=("host-io",), qemu=True),
     ]
     for path in sorted(glob.glob(os.path.join(REPO, "tools/*/tests/test_*.py"))):
         rel = os.path.relpath(path, REPO)

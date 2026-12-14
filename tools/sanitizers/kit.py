@@ -51,6 +51,8 @@ def guests():
         print("%s %s (%.1f s)" % ("ok  " if t["ok"] else "FAIL", t["name"], t["seconds"]))
         if not t["ok"]:
             print("     exit %s signal %s%s" % (t.get("exit_code"), t.get("signal"), " (timed out)" if t.get("timed_out") else ""))
+            if t.get("host_timeout"):                 # coaltest reports the run as TIMEOUT, not FAIL
+                print("COALTEST-VERDICT: TIMEOUT %s: the guest stopped answering (host-side limit)" % t["name"])
             print(t.get("tail", ""))
             if t.get("kernel_tail"):
                 print("--- kernel log\n" + t["kernel_tail"])

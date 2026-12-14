@@ -17,7 +17,7 @@ import contextlib
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from coalguest import Guest, GuestDied, bug_lines  # noqa: E402
+from coalguest import Guest, GuestDied, GuestTimeout, bug_lines  # noqa: E402
 
 TESTS = [  # name, command, timeout, success marker (stdout) or None for exit status only
     ("kernel_test", "/usr/bin/kernel_test", 400, "0 failed"),
@@ -59,14 +59,19 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
                 ok = r.get("exit_code") == 0 and not r.get("timed_out") and (marker is None or marker in out)
                 if not ok:
                     with contextlib.suppress(OSError):
-                        g.monitor("inject-nmi")             # the kernel dumps every thread's state into its log
+                        g.monitor("nmi")             # the kernel dumps every thread's state into its log
                     time.sleep(1)
                     entry["kernel_tail"] = g.tail(int(os.environ.get("COAL_KIT_TAIL", "60")))
                 entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), timed_out=bool(r.get("timed_out")), tail=out[-600:])
+            except GuestTimeout as e:                    # hung: dumped from outside (gdb, NMI) and killed by Guest.run
+                entry.update(ok=False, exit_code=None, timed_out=True, host_timeout=True, tail="guest hung: %s" % e, kernel_tail=e.dump)
+                entry["seconds"] = round(time.monotonic() - t0, 1)
+                res["tests"].append(entry)
+                break
             except GuestDied as e:
                 entry.update(ok=False, exit_code=None, tail="guest died: %s" % e)
                 with contextlib.suppress(Exception):         # a guest that stopped answering: have the kernel dump every thread
-                    g.monitor("inject-nmi")
+                    g.monitor("nmi")
                     time.sleep(2)
                     entry["kernel_tail"] = g.tail(120)
                 res["tests"].append(entry)

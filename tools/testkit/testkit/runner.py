@@ -189,6 +189,9 @@ def execute_host(test, ctx, seed):
     verdict, detail = _judge(test, verdict_rc == 0, text)
     if verdict == FAIL and not detail:
         detail = "exit status %d" % verdict_rc
+    hung = re.search(r"^COALTEST-VERDICT: TIMEOUT (.*)$", text, re.M)
+    if verdict == FAIL and hung:                 # the test's own host-side limit found a hung guest (tools/sanitizers/coalguest.py)
+        verdict, detail = "TIMEOUT", hung.group(1)
     skipped = re.search(r"skipped=(\d+)", text)
     if verdict == PASS and skipped and n is not None and int(skipped.group(1)) >= n:
         verdict, detail = SKIP, "every case was skipped"

@@ -271,6 +271,58 @@ def _stop(proc):
             proc.wait()
 
 
+HOST_MARGIN_S = 120          # boot, the result line, the dump
+HOST_SCALE_CAP = 4.0          # the cap of the guest budget's own scaling: more would hide a hang for too long
+
+
+def host_limit_s(spec):
+    """Host seconds after which a guest that has not given its result is hung: its guest budget, stretched by host load and by
+    more vCPUs than cores (at most HOST_SCALE_CAP times), plus a margin. A hung kernel cannot enforce its own budget (init does
+    it, in user mode), so the host does: it dumps the guest (gdb, NMI), kills it and reports TIMEOUT."""
+    smp = max(1.0, SMP / float(os.cpu_count() or 1)) if SMP > 1 else 1.0
+    return spec.budget_s * min(HOST_SCALE_CAP, max(1.0, load.scale(), smp * load.scale())) + HOST_MARGIN_S
+
+
+def monitor_cmd(sock, command, timeout=10.0):
+    """One command on a QEMU human monitor socket; its output."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(timeout)
+        s.connect(sock)
+        buf = b""
+        while not buf.rstrip().endswith(b"(qemu)"):
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        s.sendall(command.encode() + b"\n")
+        out = b""
+        while not out.rstrip().endswith(b"(qemu)"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            out += chunk
+        return out.decode("utf-8", "replace")
+
+
+def gdb_dump(sock, kernel, timeout=90):
+    """Every vCPU of a hung guest from outside: registers and kernel backtrace through QEMU's gdb stub, symbols from `kernel`
+    (the image that runs). Without gdb: the monitor's register dump. Never raises; says why when it cannot."""
+    try:
+        if not shutil.which("gdb"):
+            return "--- QEMU: every vCPU's registers (no gdb on this host)\n" + monitor_cmd(sock, "info registers -a")
+        with socket.socket() as p:
+            p.bind(("127.0.0.1", 0))
+            port = p.getsockname()[1]
+        monitor_cmd(sock, "gdbserver tcp:127.0.0.1:%d" % port)
+        script = ["set pagination off", "set confirm off", "target remote 127.0.0.1:%d" % port, "info threads",
+                  "thread apply all info registers rip rsp eflags", "thread apply all bt 25", "detach"]
+        r = subprocess.run(["gdb", "-q", "-batch", "-nx"] + sum((["-ex", c] for c in script), []) + [kernel],
+                           capture_output=True, text=True, timeout=timeout)
+        return "--- gdb: every vCPU (QEMU gdb stub)\n" + (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return "--- gdb: not available (%s)" % e
+
+
 def _inject_nmi(workdir, serial, wait_s=15.0):
     """Asks QEMU (monitor socket) to raise an NMI: the kernel's handler prints a stall dump. Waits for it to appear."""
     sock = os.path.join(workdir, "mon.sock")
@@ -279,7 +331,7 @@ def _inject_nmi(workdir, serial, wait_s=15.0):
             s.settimeout(5)
             s.connect(sock)
             s.recv(4096)
-            s.sendall(b"inject-nmi\n")
+            s.sendall(b"nmi\n")                  # HMP: "nmi" ("inject-nmi" is QMP and unknown here)
             time.sleep(0.2)
     except OSError:
         return
@@ -341,7 +393,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     serial = os.path.join(workdir, "serial.log")
     open(serial, "w").close()
     t0 = time.monotonic()
-    deadline = t0 + (wall_s or max(120.0, spec.budget_s * 8.0)) * load.scale() * (1 if spec.accel == "tcg" else 0.5)
+    deadline = t0 + (wall_s * load.scale() if wall_s else host_limit_s(spec))
     errlog = open(os.path.join(workdir, "qemu.stderr"), "w")  # noqa: SIM115  closed in the finally below
     proc = subprocess.Popen(prefix + [binary] + args, stdin=subprocess.DEVNULL, stdout=errlog, stderr=errlog,
                             env=env, start_new_session=True)
@@ -374,12 +426,17 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
                 verdict, detail = "WATCHDOG", "QEMU made no progress for %.0f s (no CPU time, no serial output; mode %s)" % (
                     progress.limit_s, mode)
                 break
-            if time.monotonic() > deadline:
+            if time.monotonic() > deadline:              # hung: dump it from outside, then from inside, then kill it
+                dump = gdb_dump(os.path.join(workdir, "mon.sock"), kernel)
+                with open(os.path.join(workdir, "hang.gdb"), "w") as f:
+                    f.write(dump)
                 _inject_nmi(workdir, serial)            # the kernel dumps every thread's state into the serial log
+                with open(serial, "ab") as f:
+                    f.write(("\n" + dump + "\n").encode())
                 with open(serial, "rb") as f:
                     text = f.read().decode("utf-8", "replace")
-                verdict, detail = "WATCHDOG", "no result within %.0f s of host time (watchdog, load scale %.1f)" % (
-                    deadline - t0, load.scale())
+                verdict, detail = "TIMEOUT", "no result within %.0f s of host time: hung (host-side limit for a guest budget of %d s, " \
+                                  "load scale %.1f); gdb and NMI dumps in the log" % (deadline - t0, spec.budget_s, load.scale())
                 break
     finally:
         icount = _query_icount(qmp_sock) if final_icount and mode != "run" and proc.poll() is None else None
