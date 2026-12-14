@@ -361,6 +361,36 @@ class WriteBack(unittest.TestCase):
         self.assertIsNone(_client_name(None))
         self.assertIsNone(_client_name({"name": 5}))
 
+    def test_git_directories_are_never_written_back(self):
+        os.makedirs(os.path.join(self.root, ".git"))                     # the host repository exists, so the hook path is new
+        for rel in (".git/hooks/pre-commit", "sub/.git/hooks/post-checkout", "sub/.GIT/info/attributes"):
+            self.edit(rel, b"#!/bin/sh\necho owned\n")
+            os.chmod(os.path.join(self.guest, rel), 0o755)
+        self.edit("main.c", b"int main(void){return 3;}\n")
+        d, sha = self.reviewed()
+        self.assertEqual([c["path"] for c in d["changes"]], ["main.c"])   # the diff leaves repository state out
+        self.assertTrue(any(".git" in u for u in d["unsupported"]))
+        self.mounts.apply("x", sha)
+        for rel in (".git/hooks/pre-commit", "sub/.git/hooks/post-checkout", "sub/.GIT/info/attributes"):
+            self.assertFalse(os.path.exists(os.path.join(self.root, rel)), rel)
+        self.mounts.pending["x"]["changes"][".git/hooks/pre-commit"] = {"status": "added", "data": b"x", "mode": 0o755, "old": None}
+        with self.assertRaises(ToolError) as e:                          # and apply refuses one even if it got into a diff
+            self.mounts.apply("x", sha, paths=[".git/hooks/pre-commit"])
+        self.assertIn(".git", str(e.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".git/hooks/pre-commit")))
+
+    def test_new_files_are_not_executable_unless_allowed(self):
+        for rel in ("tools/a.sh", "tools/b.sh"):
+            self.edit(rel, b"#!/bin/sh\necho hi\n")
+            os.chmod(os.path.join(self.guest, rel), 0o755)
+        d, sha = self.reviewed()
+        self.assertEqual({c["path"]: c["executable"] for c in d["changes"]}, {"tools/a.sh": True, "tools/b.sh": True})
+        with self.assertRaises(ToolError):                               # only paths that are applied can be named
+            self.mounts.apply("x", sha, paths=["tools/a.sh"], executable=["tools/b.sh"])
+        self.mounts.apply("x", sha, executable=["tools/b.sh"])
+        self.assertEqual(os.stat(os.path.join(self.root, "tools/a.sh")).st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(os.path.join(self.root, "tools/b.sh")).st_mode & 0o777, 0o755)
+
     def test_unknown_mount(self):
         with self.assertRaises(ToolError):
             self.mounts.diff("nope")

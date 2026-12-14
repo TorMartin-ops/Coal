@@ -385,16 +385,18 @@ def coal_context_diff(call, a):
 @tool("coal_context_apply", "Write the reviewed changes of a context mount to the host. Requires the sha256 of the diff coal_context_diff showed "
       "(the bytes written are those of that diff, not what the guest holds now). Refuses, writing nothing, if a host file changed since it "
       "was mounted, if a new file already exists on the host, if a path is withheld as a secret or excluded, or if a path leaves the mount root "
-      "or runs through a symlink. Each file is replaced atomically. The apply is recorded (who, when, diff hash) in the session bundle. "
+      "or runs through a symlink, or lies inside a .git directory. New files are written 0644 unless named in executable. Each file is replaced atomically. The apply is recorded (who, when, diff hash) in the session bundle. "
       "This changes the user's files: it needs their approval.",
       {"name": {"type": "string", "description": "Mount name."},
        "expected_diff_sha256": {"type": "string", "description": "The diff_sha256 of the diff that was reviewed."},
        "paths": {"type": "array", "items": {"type": "string"}, "description": "Only these paths of the diff (default: all)."},
-       "backup": {"type": "boolean", "description": "Keep each replaced or deleted host file as <name>.coal-orig (a hard link made before the change). Default true."}},
+       "backup": {"type": "boolean", "description": "Keep each replaced or deleted host file as <name>.coal-orig (a hard link made before the change). Default true."},
+       "executable": {"type": "array", "items": {"type": "string"}, "description": "Added paths that may keep the executable bit the guest gave them (default: none; new files are written 0644)."}},
       ["name", "expected_diff_sha256"], title="Apply a reviewed diff to the host", destructive=True)
 def coal_context_apply(call, a):
     ctx = _ctx_for(call)
-    rec = ctx.apply(_str(a, "name"), _str(a, "expected_diff_sha256"), paths=list(a.get("paths") or []) or None, who=call.who, backup=a.get("backup", True) is not False)
+    rec = ctx.apply(_str(a, "name"), _str(a, "expected_diff_sha256"), paths=list(a.get("paths") or []) or None, who=call.who,
+                    backup=a.get("backup", True) is not False, executable=list(a.get("executable") or []))
     return "applied %d file%s to the host: %s" % (len(rec["applied"]), "" if len(rec["applied"]) == 1 else "s",
                                                   ", ".join("%s %s" % (x["status"], x["path"]) for x in rec["applied"])), rec
 

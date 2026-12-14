@@ -127,6 +127,10 @@ def _base_content(m, e):
     return b"".join(m.chunk(c) for c in e.get("chunks", []))
 
 
+def _in_git(rel):
+    return any(p.lower() == ".git" for p in rel.split("/"))
+
+
 def diff(mounts, name):
     m = mounts.mounts.get(name)
     if m is None:
@@ -134,10 +138,14 @@ def diff(mounts, name):
     client = mounts.client
     guest = _list_guest(client, "/ctx/" + name)
     changes, unsupported, total = {}, [], 0
+    git_skipped = False
     for rel in sorted(guest):
         g = guest[rel]
         t = g.get("type")
         b = base_entry(m, rel)
+        if _in_git(rel):                                        # repository state stays in the guest (see _check_path)
+            git_skipped = True
+            continue
         if t == "dir":
             if b is not None and b["type"] != "dir":
                 unsupported.append("%s: a directory where the mount has a %s" % (rel, b["type"]))
@@ -162,11 +170,13 @@ def diff(mounts, name):
         changes[rel] = {"status": "added" if b is None else "modified", "data": data, "mode": g.get("mode", 0o644) & 0o777,
                         "old": None if b is None else _base_content(m, b)}
     for rel, e in sorted(m.by_path.items()):
-        if e["type"] != "file" or rel in changes:
+        if e["type"] != "file" or rel in changes or _in_git(rel):
             continue
         b = base_entry(m, rel)
         if b is not None and b["type"] == "file" and rel not in guest:
             changes[rel] = {"status": "deleted", "data": None, "mode": 0, "old": _base_content(m, b)}
+    if git_skipped:
+        unsupported.append(".git: repository state is never written back (commit in the guest and fetch, or copy files out)")
     text = []
     for rel in sorted(changes):
         c = changes[rel]
@@ -178,7 +188,8 @@ def diff(mounts, name):
     mounts.pending[name] = {"sha256": sha, "changes": changes, "text": body}
     listing = [{"path": rel, "status": c["status"], "bytes": 0 if c["data"] is None else len(c["data"]),
                 "sha256": None if c["data"] is None else sha256_bytes(c["data"]),
-                "base_sha256": None if c["old"] is None else sha256_bytes(c["old"])} for rel, c in sorted(changes.items())]
+                "base_sha256": None if c["old"] is None else sha256_bytes(c["old"]),
+                "executable": bool(c["status"] == "added" and c["mode"] & 0o111)} for rel, c in sorted(changes.items())]
     return {"diff": body, "diff_sha256": sha, "changes": listing, "unsupported": unsupported}
 
 
@@ -192,6 +203,8 @@ def _check_path(m, rel):
     parts = rel.split("/")
     if not rel or rel.startswith("/") or "\0" in rel or any(p in ("", ".", "..") for p in parts):
         _refuse(rel, "not a path inside the mount root")
+    if _in_git(rel):
+        _refuse(rel, "inside a .git directory (hooks and repository state are never written back)")
     why = denied(rel, False, m.allow)
     if why:
         _refuse(rel, "withheld by the secrets filter (%s)" % why)
@@ -298,7 +311,12 @@ def _write_tmp(dfd, fname, data, mode):
     return tmp
 
 
-def _apply_one(m, rel, c, backup):
+def _new_mode(c, executable):
+    """The mode of an added file: 0644, or 0755 when the guest made it executable and the caller allowed that path."""
+    return 0o755 if executable and c["mode"] & 0o111 else 0o644
+
+
+def _apply_one(m, rel, c, backup, executable=False):
     """Writes one file. Returns {"path", "status", and for replaced files "replaced": identity of the host file that was there,
     "replaced_sha256", "backup"}. The original stays open from the hash check to the end: its identity (device, inode, size, mtime,
     ctime) must still be what the path shows right before the change. There is no portable compare-and-rename, so a writer that
@@ -312,14 +330,14 @@ def _apply_one(m, rel, c, backup):
     tmp = bname = None
     try:
         if status == "added":
-            tmp = _write_tmp(dfd, fname, c["data"], c["mode"] & 0o755 or 0o644)
+            tmp = _write_tmp(dfd, fname, c["data"], _new_mode(c, executable))
             try:
                 os.link(tmp, fname, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)     # exclusive: fails if anything appeared
             except FileExistsError:
                 _refuse(rel, "exists on host")
             os.unlink(tmp, dir_fd=dfd)
             tmp = None
-            base_mode = c["mode"] & 0o755 or 0o644
+            base_mode = _new_mode(c, executable)
         else:
             try:
                 ofd = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
@@ -381,7 +399,8 @@ def _apply_one(m, rel, c, backup):
             os.close(dfd)
 
 
-def apply(mounts, name, expected, paths=None, who="gateway", backup=True):
+def apply(mounts, name, expected, paths=None, who="gateway", backup=True, executable=()):
+    """`executable`: added paths that may keep the guest's executable bit; every other added file is written 0644."""
     m = mounts.mounts.get(name)
     if m is None:
         raise ToolError("no context mount named %s" % name)
@@ -394,12 +413,16 @@ def apply(mounts, name, expected, paths=None, who="gateway", backup=True):
     for rel in sel:
         if rel not in pend["changes"]:
             _refuse(rel, "not in the diff")
+    executable = set(executable or ())
+    for rel in executable:
+        if rel not in sel:
+            _refuse(rel, "named as executable but not applied")
     for rel in sel:
         _validate(m, rel, pend["changes"][rel])
     done, failure = [], None
     for rel in sel:
         try:
-            done.append(_apply_one(m, rel, pend["changes"][rel], backup))
+            done.append(_apply_one(m, rel, pend["changes"][rel], backup, rel in executable))
         except ToolError as e:                                          # a race lost after the first file: say what was written
             failure = str(e)
             break
