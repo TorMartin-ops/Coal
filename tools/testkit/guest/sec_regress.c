@@ -7,7 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netinet/in.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -177,11 +179,43 @@ static void mmap_opath(void) {
     unlink(path);
 }
 
+/* recvmsg with only empty buffers: either nothing to receive (Linux: EAGAIN) or no data; msg_name is a real sender or left
+ * alone with msg_namelen 0, never other bytes. */
+static void recvmsg_name(void) {
+    for (int round = 0; round < 8; round++) {
+        int s = socket(AF_INET, round & 1 ? SOCK_STREAM : SOCK_DGRAM, 0);
+        CHECK(s >= 0);
+        struct sockaddr_in from;
+        char b;
+        struct iovec iov = { &b, 0 };
+        struct msghdr m;
+
+        memset(&from, 0xAA, sizeof from);
+        memset(&m, 0, sizeof m);
+        m.msg_name = &from;
+        m.msg_namelen = sizeof from;
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        ssize_t r = recvmsg(s, &m, MSG_DONTWAIT);
+        CHECK(r == 0 || (r == -1 && (errno == EAGAIN || errno == ENOTCONN)));
+        if (r == 0 && m.msg_namelen) {
+            CHECK(m.msg_namelen == sizeof from && from.sin_family == AF_INET);
+        } else {
+            unsigned char *u = (unsigned char *)&from;
+            int untouched = 1;
+            for (size_t i = 0; i < sizeof from; i++) untouched &= u[i] == 0xAA;
+            CHECK(untouched);
+        }
+        close(s);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
     RUN(mprotect_max_rights);
     RUN(elf_segment_bytes);
     RUN(mmap_opath);
+    RUN(recvmsg_name);
     REPORT("sec_regress");
 }

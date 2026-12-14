@@ -119,7 +119,7 @@ long sc_socketpair(uint32_t domain, uint32_t type, uint32_t protocol, uintptr_t 
 
 long sc_bind(uint32_t fd, uintptr_t uaddr, uint32_t len) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_bind(us, uaddr, len); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -140,7 +140,7 @@ long sc_bind(uint32_t fd, uintptr_t uaddr, uint32_t len) {
 
 long sc_connect(uint32_t fd, uintptr_t uaddr, uint32_t len) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_connect(us, uaddr, len); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -173,7 +173,7 @@ long sc_listen(uint32_t fd, uint32_t backlog) {
 
 long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_accept(us, uaddr, ulen, flags); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     uint32_t addr;
     uint16_t port;
     sys_file_t *sf;
@@ -200,7 +200,7 @@ long sc_accept4(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, uint32_t flags) {
 
 static long name_of(uint32_t fd, uintptr_t uaddr, uintptr_t ulen, bool peer) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_name(us, uaddr, ulen, peer); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -222,7 +222,7 @@ long sc_getpeername(uint32_t fd, uintptr_t uaddr, uintptr_t ulen) { return name_
 
 long sc_sendto(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uint32_t alen) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_sendto(us, buf, len, flags, uaddr, alen); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -236,7 +236,7 @@ long sc_sendto(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t
 
 long sc_recvfrom(uint32_t fd, uintptr_t buf, size_t len, uint32_t flags, uintptr_t uaddr, uintptr_t ulen) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_recvfrom(us, buf, len, flags, uaddr, ulen); sys_file_put(us); return ur; } }
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -258,7 +258,7 @@ long sc_sendmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_sendmsg(us, umsg, flags); sys_file_put(us); return ur; } }
     struct linux_msghdr m;
     struct linux_iovec iov[IOV_MAX];
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0, total = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -279,7 +279,7 @@ long sc_recvmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
     { sys_file_t *us = ux_file(fd); if (us) { long ur = ux_recvmsg(us, umsg, flags); sys_file_put(us); return ur; } }
     struct linux_msghdr m;
     struct linux_iovec iov[IOV_MAX];
-    struct sockaddr_in sa;
+    struct sockaddr_in sa = { 0 };                 /* copied out even when nothing filled it */
     sys_file_t *sf;
     long r = 0;
     struct sock *s = grab(fd, &sf, &r);
@@ -293,7 +293,11 @@ long sc_recvmsg(uint32_t fd, uintptr_t umsg, uint32_t flags) {
     sys_file_put(sf);
     if (r >= 0) {                                   /* the message ends in the first buffer: no scatter */
         uint32_t zero = 0;
-        if (m.name) put_addr(m.name, umsg + offsetof(struct linux_msghdr, namelen), &sa);
+        if (m.name && sa.sin_family == AF_INET) put_addr(m.name, umsg + offsetof(struct linux_msghdr, namelen), &sa);
+        else if (m.name) {                          /* no sender was recorded: an empty name, as Linux reports for a stream */
+            uint32_t none = 0;
+            if (copy_to_user((char *)umsg + offsetof(struct linux_msghdr, namelen), &none, sizeof(none)) != 0) return -EFAULT;
+        }
         if (copy_to_user((char *)umsg + offsetof(struct linux_msghdr, flags), &zero, sizeof(zero)) != 0) return -EFAULT;
     }
     return r;
