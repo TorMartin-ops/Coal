@@ -19,16 +19,22 @@ CHUNK = 65536                                     # fixed-size chunks in slice 1
 MAX_FILE = 512 << 20
 MAX_ENTRIES = 200000
 
-# Deny by default. Matched against every path component (directories) and the base name (files); lower-cased.
-DENY_DIRS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".password-store", ".config/gcloud", "keyrings"}
+# Deny by default. Matched case-insensitively: directory names against every directory component, file patterns against the
+# base name, path patterns against the path and every tail of it (so a nested repository's .git/config is covered too).
+DENY_DIRS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".password-store", "keyrings"}
 DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_dsa*",
               "id_ecdsa*", "id_ed25519*", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
               "credentials.*", "secrets", "secrets.*", "*.kdbx", "*.gpg", "*.asc", "token", "*.token", "kubeconfig",
-              ".dockercfg", "terraform.tfstate*", "*.tfvars", "login.keychain*", "cookies.sqlite", "logins.json", "key4.db"]
-DENY_PATHS = [".git/config", ".docker/config.json", ".config/gcloud/*"]
-# A mount may re-admit ordinary patterns with allow=[...] (.env.example); key material is never re-admitted.
-NEVER_ALLOW = ["*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.p12", "*.pfx", "*.kdbx", ".ssh", ".gnupg",
-               ".git-credentials", ".netrc", "*.jks", "*.keystore"]
+              ".dockercfg", "terraform.tfstate*", "*.tfvars", "login.keychain*", "cookies.sqlite", "logins.json", "key4.db",
+              ".pgpass", ".htpasswd", "*.ovpn", "*.ppk", ".boto", ".s3cfg", ".vault-token", "service-account*.json"]
+DENY_PATHS = [".git/config", ".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
+# A mount may re-admit ordinary patterns with allow=[...] (.env.example). Key material and cloud credentials are never re-admitted:
+# a path with any component (or tail) matching these stays withheld whatever allow says.
+NEVER_ALLOW = ["*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.p12", "*.pfx", "*.kdbx", "*.ppk", ".ssh", ".gnupg",
+               ".git-credentials", ".netrc", "_netrc", "*.jks", "*.keystore", ".aws", ".azure", ".kube", ".password-store", "keyrings",
+               "credentials", "credentials.*", "kubeconfig", ".dockercfg", ".pgpass", ".vault-token", "service-account*.json",
+               "terraform.tfstate*", "login.keychain*", "key4.db", "logins.json"]
+NEVER_ALLOW_PATHS = [".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
 
 
 def sha256_bytes(b):
@@ -53,12 +59,21 @@ def allowed_root(path, roots):
     raise ToolError("%s is not inside an allowlisted context root" % path)
 
 
+def _path_match(low, pats):
+    return any(fnmatch.fnmatchcase(low, p) or fnmatch.fnmatchcase(low, "*/" + p) for p in pats)
+
+
+def _never(low):
+    return any(fnmatch.fnmatchcase(c, n) for c in low.split("/") for n in NEVER_ALLOW) or _path_match(low, NEVER_ALLOW_PATHS)
+
+
 def denied(rel, is_dir, allow=()):
     """Why a path (relative, '/'-separated) is not shared, or None."""
-    parts = rel.lower().split("/")
+    low = rel.lower()
+    parts = low.split("/")
     base = parts[-1]
     why = None
-    for p in parts[:-1] if not is_dir else parts:
+    for p in parts if is_dir else parts[:-1]:
         if p in DENY_DIRS:
             why = "secret directory " + p
     if why is None and not is_dir:
@@ -66,16 +81,16 @@ def denied(rel, is_dir, allow=()):
             if fnmatch.fnmatchcase(base, pat):
                 why = "secret file pattern " + pat
                 break
-    if why is None and any(fnmatch.fnmatchcase(rel.lower(), p) for p in DENY_PATHS):
+    if why is None and _path_match(low, DENY_PATHS):
         why = "credential file " + rel
     if why is None and not is_dir and base in DENY_DIRS:
         why = "secret name " + base
-    if why is None:
-        return None
+    if why is None or _never(low):
+        return why
     for a in allow:
-        if fnmatch.fnmatchcase(rel, a) or fnmatch.fnmatchcase(base, a):
-            if not any(fnmatch.fnmatchcase(base, n) for n in NEVER_ALLOW):
-                return None
+        a = a.lower()
+        if fnmatch.fnmatchcase(low, a) or fnmatch.fnmatchcase(base, a):
+            return None
     return why
 
 

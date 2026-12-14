@@ -82,6 +82,32 @@ class ContextTest(Base):
         self.assertNotIn("deploy/server.pem", paths)
         self.assertNotIn("id_rsa", paths)
 
+    def test_filter_is_case_insensitive_nested_and_never_allow_wins(self):
+        D = context.denied
+        for rel in ("KEY.PEM", "deploy/Server.Key", "ID_RSA", "home/.SSH/config", "Secrets.yaml", ".ENV"):
+            self.assertIsNotNone(D(rel, False), rel)
+        for rel in ("sub/.git/config", "vendor/lib/.git/config", "home/.docker/config.json", "u/.config/gcloud/credentials.db"):
+            self.assertIsNotNone(D(rel, False), rel)
+        self.assertIsNotNone(D(".config/gcloud", True))
+        self.assertIsNotNone(D("x/.config/gcloud", True))
+        for rel in (".pgpass", "conf/.htpasswd", "vpn/home.ovpn", "ci/service-account-prod.json", ".vault-token"):
+            self.assertIsNotNone(D(rel, False), rel)
+        # allow re-admits ordinary patterns, whatever their case
+        self.assertIsNone(D(".env.local", False, allow=[".ENV.LOCAL"]))
+        self.assertIsNone(D("sub/.git/config", False, allow=["*/.git/config"]))
+        # ... but never key material or cloud credentials, in any case and at any depth
+        everything = ["*", "*/*", "**"]
+        for rel, is_dir in (("KEY.PEM", False), ("Id_Rsa", False), ("deploy/server.Key", False), (".aws", True), (".aws/credentials", False),
+                            ("home/.AWS/config", False), (".kube/config", False), (".azure", True), ("k8s/kubeconfig", False),
+                            ("home/.docker/config.json", False), (".config/gcloud", True), ("x/.config/gcloud/a.json", False),
+                            ("infra/terraform.tfstate", False), (".ssh", True), (".SSH/id_ed25519.pub", False)):
+            self.assertIsNotNone(D(rel, is_dir, allow=everything), rel)
+        for rel in (".aws/credentials", ".kube/config", "Server.PEM"):
+            put(self.root, rel, b"secret")
+        paths = {e["path"] for e in context.scan(self.root, allow=["*"], roots=[self.root])["entries"]}
+        for rel in (".aws", ".aws/credentials", ".kube", ".kube/config", "Server.PEM"):
+            self.assertNotIn(rel, paths, rel)
+
     def test_symlinks_never_leave_the_root(self):
         os.makedirs(os.path.join(self.t, "outside"))
         put(self.t, "outside/secret.txt", b"nope")
