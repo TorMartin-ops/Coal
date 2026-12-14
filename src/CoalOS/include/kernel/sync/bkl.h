@@ -2,10 +2,13 @@
  * @file bkl.h
  * @brief The big kernel lock. Design: reports/smp.md ("BKL design").
  *
- * INVARIANT: ring-0 code outside the allowlist runs with the lock held by this CPU (percpu.bkl_held). The lock belongs to a
- * CPU, not to a task: a context switch (always inside schedule(), always with the lock held) leaves it held and the task
- * that resumes owns it. It is taken on entry from user mode and by an interrupt that finds the CPU unlocked (idle in hlt),
- * and dropped on every return to user mode and before idle halts. All three functions run with interrupts off.
+ * INVARIANT: ring-0 code outside the allowlist runs with the lock held by this CPU (percpu.bkl_held). A context switch (always
+ * inside schedule(), always with the lock held) completes with it held; then the task that runs next gives it to the CPUs that
+ * wait for it, if any, and takes it again in ticket order (bkl_relax, as Linux 2.2 released the kernel lock of a task that
+ * blocks): two tasks that wake each other inside the kernel no longer keep the other CPUs out. tcb.bkl_depth keeps the depth a
+ * task had when it left the CPU (debug kernel: checked when it runs again). The lock is also taken on entry from user mode and
+ * by an interrupt that finds the CPU unlocked (idle in hlt), and dropped on every return to user mode and before idle halts.
+ * All these functions run with interrupts off. Design: reports/bkl_sleep.md.
  */
 #ifndef KERNEL_SYNC_BKL_H
 #define KERNEL_SYNC_BKL_H
@@ -22,6 +25,10 @@ void bkl_lock(void);
 
 /** Drops it (IRQs off, held). */
 void bkl_unlock(void);
+
+/** At the end of a task switch (IRQs off, held, no spinlock and no run queue lock held): if another CPU waits, drops the lock and
+ *  takes it again behind the waiters. */
+void bkl_relax(void);
 
 /** The boot CPU, which holds the lock, switches it to ticket mode and publishes the CPU count (call with interrupts off, before the
  *  other CPUs are told to go). */

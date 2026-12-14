@@ -2,6 +2,7 @@
 #include <kernel/core/log.h>
 #include <kernel/lib/assert.h>
 #include <kernel/cpu/ipi.h>
+#include <kernel/debug/lockdep.h>
 
 uint32_t g_ncpus = 1;
 
@@ -67,6 +68,16 @@ void bkl_unlock(void) {
     cpu->bkl_held = 0;
     if (how == 2) g_bkl_stat[cpu->id].held += tsc() - g_bkl_stat[cpu->id].since;
     if (how == 2) __atomic_store_n(&g_bkl_serving, g_bkl_serving + 1, __ATOMIC_RELEASE);
+}
+
+void bkl_relax(void) {
+    if (this_cpu()->bkl_held != 2) return;          /* one CPU: nobody to let in */
+    if (__atomic_load_n(&g_bkl_next, __ATOMIC_ACQUIRE) == g_bkl_serving + 1) return;     /* no ticket taken after ours */
+    unsigned depth = lockdep_bkl_release();
+
+    bkl_unlock();
+    bkl_lock();
+    lockdep_bkl_reacquire(depth);
 }
 
 #ifdef COAL_DEBUG_KERNEL

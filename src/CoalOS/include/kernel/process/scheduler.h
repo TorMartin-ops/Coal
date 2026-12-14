@@ -37,6 +37,7 @@ typedef struct tcb {
     struct task_fault { uint64_t rip, addr, pte; uint32_t count; } kfault;   /* the last kernel-mode fault on a user address (paging_fault.c): a loop guard */
     volatile bool on_cpu;       /* running on a CPU, or switched away but not yet finished (scheduler_finish_switch): its stack is in use */
     uint8_t      cpu;           /* the CPU whose run queue holds the task, or ran it last */
+    uint8_t      bkl_depth;     /* big kernel lock depth the task had when it left the CPU (1: schedule() holds it); 0 while it runs */
     bool         protect;       /* keeps the CPU until its virtual deadline passes */
     uint32_t     weight, inv_weight;    /* Linux prio_to_weight, and 2^32 / weight */
     uint32_t     slice_ns;      /* requested time slice: short for tasks that sleep a lot */

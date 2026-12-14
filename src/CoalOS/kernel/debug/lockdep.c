@@ -162,6 +162,27 @@ void lockdep_schedule(void) {
     }
 }
 
+unsigned lockdep_bkl_release(void) {
+    unsigned depth = g_irq_depth;
+
+    if (g_nheld) {
+        uintptr_t off;
+        const char *n = name_of(g_held[g_nheld - 1 < MAX_HELD ? g_nheld - 1 : MAX_HELD - 1].ip, &off);
+
+        ksan_report(KSAN_LOCK, "big kernel lock released at a task switch with %u spinlock(s) held (innermost taken at %s+%#lx)",
+                    g_nheld, n, (unsigned long)off);
+    }
+    g_irq_depth = 0;
+    return depth;
+}
+
+void lockdep_bkl_reacquire(unsigned irq_depth) {
+    if (g_nheld || g_irq_depth)
+        ksan_report(KSAN_LOCK, "big kernel lock taken with %u spinlock(s) and interrupt depth %u left by its last holder",
+                    g_nheld, g_irq_depth);
+    g_irq_depth = (uint16_t)irq_depth;
+}
+
 void lockdep_no_locks(const char *what) {
     if (g_nheld) {
         ksan_report(KSAN_LOCK, "%u spinlock(s) still held at %s", g_nheld, what);

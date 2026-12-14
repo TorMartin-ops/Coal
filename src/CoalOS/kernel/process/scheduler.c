@@ -156,11 +156,22 @@ uint64_t *scheduler_make_context(void *frame_top, void (*entry)(void), uint64_t 
  * CPU or have its stack freed. */
 void scheduler_finish_switch(void) {
     struct runq *q = &rq;
-    tcb_t *prev = q->prev;
+    tcb_t *prev = q->prev, *self = g_current;
 
     q->prev = NULL;
     if (prev) __atomic_store_n(&prev->on_cpu, false, __ATOMIC_RELEASE);
     rq_unlock(q);
+    /* prev is off the CPU (a waker or a stealer may take it now): let the CPUs that wait for the big kernel lock in before this
+     * task goes on, so that tasks switching back and forth inside the kernel do not keep them out. */
+    bkl_relax();
+#ifdef COAL_DEBUG_KERNEL
+    if (self->bkl_depth != 1 || !bkl_held()) {
+        LOG_WARN("sched: tid %u resumed with big kernel lock depth %u saved, held %d", (unsigned)self->process->pid,
+                 (unsigned)self->bkl_depth, (int)bkl_held());
+        KERNEL_PANIC_HALT("sched: big kernel lock depth not restored at a task switch");
+    }
+#endif
+    self->bkl_depth = 0;
 }
 
 /* ---- virtual time ------------------------------------------------------------------- */
@@ -424,7 +435,7 @@ static void start_running(struct runq *q, tcb_t *next, uint64_t now) {
 
 
 void schedule(void) {
-    BKL_ASSERT("schedule");                              /* every switch happens with the big kernel lock, which stays held across it */
+    BKL_ASSERT("schedule");                              /* every switch happens with the big kernel lock held; released after it */
     lockdep_schedule();
     uintptr_t flags;
     struct runq *q = this_rq_lock_irqsave(&flags);  /* released by finish_switch, in whichever task runs next (on this CPU) */
@@ -454,11 +465,17 @@ void schedule(void) {
     CHECK_QUEUE(q, next, "schedule");
     if (next != prev) {
         next->exec_start = now;
-        switch_to(prev, next);                       /* returns with the lock released (finish_switch) */
+#ifdef COAL_DEBUG_KERNEL
+        if (prev->bkl_depth != 0) KERNEL_PANIC_HALT("sched: a running task has a big kernel lock depth saved");
+#endif
+        prev->bkl_depth = 1;                         /* given up after the switch, taken again before it runs on (finish_switch) */
+        switch_to(prev, next);                       /* returns with the run queue lock released (finish_switch) */
         local_irq_restore(flags);
         return;
     }
-    rq_unlock_irqrestore(q, flags);
+    rq_unlock(q);
+    bkl_relax();                                     /* a schedule() that kept the task lets the waiting CPUs in too */
+    local_irq_restore(flags);
 }
 
 void yield(void) {
@@ -509,6 +526,7 @@ void scheduler_init(void) {
     g_idle[0].kernel_stack_vaddr_top = stack + IDLE_STACK_SIZE - 16;
     g_idle[0].task.context = scheduler_make_context(g_idle[0].kernel_stack_vaddr_top, idle_loop, 0x202);
     g_idle[0].task.state = TASK_READY;
+    g_idle[0].task.bkl_depth = 1;            /* first run through task_start, like any new task */
     g_sched_mask = 1;
     for (int i = 0; i < MAX_CPUS; i++) g_rq[i].origin = 1ull << 62;   /* far from 0, so v - lag never wraps */
 }
@@ -657,6 +675,7 @@ int scheduler_add_task(pcb_t *proc) {
     set_weight(t, t->nice);
     t->slice_ns = SLICE_NORMAL_NS;
     t->sleep_timer.fn = sleep_expired;
+    t->bkl_depth = 1;                        /* starts in task_start -> finish_switch, which takes it over */
     t->cpu = (uint8_t)select_cpu(t);
     enqueue_task(t, true);
     local_irq_restore(flags);
