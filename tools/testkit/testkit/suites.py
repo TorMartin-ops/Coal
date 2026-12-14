@@ -173,7 +173,9 @@ def fork_tests():
 def replay_tests():
     return [host("replay", "run_bundles", ["tools/harness/replay_test.py", "--build-dir", "{build}"], 60, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
-            host("replay", "sessions", ["tools/harness/session_test.py", "--build-dir", "{build}"], 90, tags=("replay",),
+            # cost: a recording plus 10 replays of about 97 s each (measured: 1000 to 1130 s a run); at 90 the host watchdog (10 x cost x load)
+            # sat at the run time and a run on an idle host was cut as WATCHDOG
+            host("replay", "sessions", ["tools/harness/session_test.py", "--build-dir", "{build}"], 220, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
             # spawn, signal and wait in a recorded session
             host("replay", "session_jobs", ["tools/harness/session_test.py", "--build-dir", "{build}", "--jobs", "--replays", "2"], 90,
