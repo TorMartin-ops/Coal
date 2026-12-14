@@ -19,6 +19,7 @@
 #include <kernel/memory/uaccess.h>
 #include <kernel/lib/string.h>
 #include <kernel/drivers/timer/timer.h>
+#include <kernel/memory/paging.h>
 
 #define FUTEX_WAIT          0
 #define FUTEX_WAKE          1
@@ -118,6 +119,20 @@ static uint32_t *futex_word(mm_struct_t *mm, uintptr_t addr, bool priv, bool wri
     return w;
 }
 
+/* True if w is still the kernel address of the futex word at addr: called with a bucket lock held, so with interrupts off and
+ * the big kernel lock not given away. futex_word() resolved w earlier, with interrupts on: a clock event could switch tasks there,
+ * and a thread on another CPU could then break copy-on-write on the page (a sibling forked) and store to the new frame, while w
+ * still points into the old one. A waiter that read the old value went to sleep after the wake-up had come and gone (a lost
+ * wake-up: dump_live hung at --smp 2 with a musl condition variable waiter whose node is on its stack). */
+static bool word_current(mm_struct_t *mm, uintptr_t addr, const uint32_t *w, bool write) {
+    pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
+
+    return pte && (*pte & PAGE_PRESENT) && (!write || (*pte & PAGE_RW)) &&
+           (const uint32_t *)((const uint8_t *)phys_to_virt(*pte & PAGING_ADDR_MASK) + (addr & PAGING_OFFSET_MASK)) == w;
+}
+
+#define RESOLVE_TRIES 16
+
 /* Wakes up to n waiters on key matching bitset; the bucket lock is held. */
 static int wake_locked(struct bucket *b, const struct futex_key *key, int n, uint32_t bitset) {
     int woken = 0;
@@ -150,11 +165,20 @@ static long futex_wait(uintptr_t addr, uint32_t val, uint32_t bitset, uint64_t d
     long rc;
 
     if (!bitset) return -EINVAL;
-    uint32_t *w = futex_word(me->mm, addr, priv, false, &q.key);
-    if (!w) return -EFAULT;
-    struct bucket *b = bucket_of(&q.key);
+    uint32_t *w = NULL;
+    struct bucket *b = NULL;
+    uintptr_t f = 0;
 
-    uintptr_t f = spinlock_acquire_irqsave(&b->lock);
+    for (int i = 0; i < RESOLVE_TRIES && !b; i++) {
+        if (!(w = futex_word(me->mm, addr, priv, false, &q.key))) return -EFAULT;
+        b = bucket_of(&q.key);
+        f = spinlock_acquire_irqsave(&b->lock);
+        if (!word_current(me->mm, addr, w, false)) {
+            spinlock_release_irqrestore(&b->lock, f);
+            b = NULL;
+        }
+    }
+    if (!b) return -EAGAIN;                             /* the page keeps changing under us: the caller checks the word again */
     if (__atomic_load_n(w, __ATOMIC_ACQUIRE) != val) {
         spinlock_release_irqrestore(&b->lock, f);
         return -EAGAIN;
@@ -206,6 +230,7 @@ static long futex_requeue(pcb_t *me, uintptr_t a1, uintptr_t a2, int nwake, int 
     uintptr_t f = lock2(b1, b2);
     long done = 0;
 
+    if (cmp && !word_current(me->mm, a1, w1, false)) { unlock2(b1, b2, f); return -EAGAIN; }   /* stale: the caller tries again */
     if (cmp && __atomic_load_n(w1, __ATOMIC_ACQUIRE) != cmpval) { unlock2(b1, b2, f); return -EAGAIN; }
     done = wake_locked(b1, &k1, nwake, FUTEX_BITSET_MATCH_ANY);
     for (struct futex_q *q = b1->head, *next; q && nrequeue > 0 && !key_eq(&k1, &k2); q = next) {
@@ -243,6 +268,13 @@ static long futex_wake_op(pcb_t *me, uintptr_t a1, uintptr_t a2, int n1, int n2,
     if (!futex_word(me->mm, a1, priv, false, &k1) || !w2 || op > 4 || cmp > 5) return w2 ? -ENOSYS : -EFAULT;
     struct bucket *b1 = bucket_of(&k1), *b2 = bucket_of(&k2);
     uintptr_t f = lock2(b1, b2);
+
+    for (int i = 0; !word_current(me->mm, a2, w2, true); i++) {     /* the operation must land in the page the process sees */
+        unlock2(b1, b2, f);
+        if (i == RESOLVE_TRIES || !(w2 = futex_word(me->mm, a2, priv, true, &k2))) return -EFAULT;
+        b2 = bucket_of(&k2);
+        f = lock2(b1, b2);
+    }
     int32_t old = (int32_t)__atomic_load_n(w2, __ATOMIC_ACQUIRE), nv;
 
     do {
