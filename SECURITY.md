@@ -18,8 +18,10 @@ through its console, its disk image, the second serial port and ports you forwar
 `tools/coal-mcp` gives an MCP client full control of the Coal VM: it can run any command as root
 inside the VM (`mcpd`, the in-VM agent, runs commands as root by design; the VM is the sandbox) and
 read or write any file in the VM. `coal_read_file` (`save_to`) and `coal_write_file` (`host_path`) also
-read and write host files with the privileges of the user running the server. Only connect MCP clients
-you trust.
+read and write host files with the privileges of the user running the server, but only under the roots in
+`COAL_HOST_ROOTS` (else `COAL_CONTEXT_ROOTS`; neither set: off) and never a path the secrets filter withholds.
+`coal_download` fetches public addresses only unless `COAL_NET=open`. The guest's network is restricted
+(no host, no LAN, no internet) unless `COAL_NET=open`. Only connect MCP clients you trust.
 
 - The QEMU monitor and COM2 sockets live in a temporary directory with mode 0700, so other local
   users cannot attach to the VM; the build directory is created with mode 0700 as well.

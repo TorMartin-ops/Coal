@@ -22,7 +22,7 @@ SERVER = os.path.join(HERE, "..", "server.py")
 class Client:
     def __init__(self, build_dir):
         self.p = subprocess.Popen([sys.executable, SERVER, "--build-dir", build_dir],     # ping and wget the host: network opt-in
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, COAL_NET="open"))
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, COAL_NET="open", COAL_HOST_ROOTS=tempfile.gettempdir()))
         self.n = 0
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                 "clientInfo": {"name": "smoke", "version": "1"}})

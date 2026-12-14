@@ -46,7 +46,9 @@ class UploadError(RuntimeError):
 
 class GatewayMachine:
     def __init__(self, build_dir, memory_mb=256):
-        self.client = McpClient(build_dir, memory_mb=memory_mb, name="difftest", env={"COAL_NET": "open"})   # put_tree: wget from the host
+        roots = os.pathsep.join([tempfile.gettempdir(), os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))])
+        self.client = McpClient(build_dir, memory_mb=memory_mb, name="difftest",       # put_tree: wget from the host; put: host_path
+                                env={"COAL_NET": "open", "COAL_HOST_ROOTS": roots})
         self.client.tool("coal_boot", timeout=120)
 
     def run(self, command, timeout_s=60, cwd=None):

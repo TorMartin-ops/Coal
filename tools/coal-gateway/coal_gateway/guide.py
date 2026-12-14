@@ -75,7 +75,7 @@ process group is killed. For anything long use coal_spawn, which returns a job_i
 (wait_ms blocks until it ends), coal_job_output (offset based tail), coal_job_signal, coal_jobs. A job
 gets its own process group and optional limits (mem_mb, nproc, cpu_s); a limit that is hit is reported.
 Files move in checked chunks; coal_read_file with save_to fetches the whole file, without it the
-default is 64 KiB (max 4 MiB). coal_write_file is atomic: the file appears complete or not at all.
+default is 64 KiB (max 4 MiB). save_to and host_path only work under the gateway's COAL_HOST_ROOTS. coal_write_file is atomic: the file appears complete or not at all.
 
 SAFE: ls cat ps free uptime uname dmesg, writing under /tmp /home /root, coal_kernel_log, coal_screen.
 DESTRUCTIVE: rm/mv/cp over existing files, coal_write_file over any existing file, writing /sbin/init,

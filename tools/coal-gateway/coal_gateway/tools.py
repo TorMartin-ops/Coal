@@ -9,12 +9,10 @@ import os
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
 
 from .errors import ToolError
 from .guide import GUIDE
-from . import recorder
+from . import hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
 
 READ_CHUNK = 96 * 1024         # fallback when agentd has not said its fs_chunk yet
@@ -685,14 +683,14 @@ def _read_chunks(agent, path, offset, limit):
 
 
 @tool("coal_read_file", "Read a file from the Coal OS file system. Text is returned as is, binary as base64. With save_to the "
-      "bytes are written to that path on the HOST (any path the server user can write, overwriting an "
-      "existing file).",
+      "bytes are written to that path on the HOST, overwriting an existing file: only inside the gateway's allowed host roots "
+      "(COAL_HOST_ROOTS) and never a path the secrets filter withholds.",
       {"path": {"type": "string", "description": "Absolute path inside Coal."},
        "offset": {"type": "integer", "description": "Start offset in bytes."},
        "max_bytes": {"type": "integer", "description": "Bytes to read (default 65536, max 4 MiB; with save_to the default is the whole file)."},
        "encoding": {"type": "string", "enum": ["utf-8", "base64"], "description": "Force base64 output."},
        "save_to": {"type": "string", "description": "Host path to write the bytes to instead of returning them (overwrites)."}},
-      ["path"], title="Read file in Coal OS", read_only=True)
+      ["path"], title="Read file in Coal OS (save_to writes a host file)", destructive=True)
 def coal_read_file(call, a):
     path, offset, save = _str(a, "path"), _int(a, "offset", 0, 0, (1 << 31) - 1), _str(a, "save_to", False)
     agent = call.agent()
@@ -700,7 +698,7 @@ def coal_read_file(call, a):
         limit = _int(a, "max_bytes", 0, 1, 1 << 31) if a.get("max_bytes") is not None else None
         total, size = 0, None
         try:
-            with open(save, "wb") as f:
+            with hostfiles.open_host_output(save) as f:
                 for piece, size in _read_chunks(agent, path, offset, limit):
                     f.write(piece)
                     total += len(piece)
@@ -744,7 +742,7 @@ def _mode(a):
 
 @tool("coal_write_file", "Write a file in the Coal OS file system. Provide exactly one of content, "
       "content_base64 or host_path (any file readable on the host). The write is atomic (temp file, then "
-      "rename). Overwrites an existing file unless append is set. Overwriting /sbin/init, /sbin/agentd, "
+      "rename). host_path must lie inside the gateway's allowed host roots (COAL_HOST_ROOTS) and pass the secrets filter. Overwrites an existing file unless append is set. Overwriting /sbin/init, /sbin/agentd, "
       "/bin/sh or /bin/coalbox can make the VM unreachable (recover with coal_restore/coal_reset); take a "
       "coal_snapshot first.",
       {"path": {"type": "string", "description": "Absolute destination path inside Coal."},
@@ -767,17 +765,14 @@ def coal_write_file(call, a):
         except ValueError:
             raise ToolError("content_base64 is not valid base64")
     else:
-        try:
-            with open(a["host_path"], "rb") as f:
-                data = f.read()
-        except OSError as e:
-            raise ToolError("cannot read host file: %s" % e)
+        data = hostfiles.read_host_file(_str(a, "host_path"))
     write_bytes(call.agent(), path, data, _mode(a), bool(a.get("append", False)))
     return "wrote %d bytes to %s" % (len(data), path)
 
 
 @tool("coal_download", "Download a URL on the HOST (http and https) and write it into the Coal file system. "
-      "Gives Coal HTTPS downloads, which Coal itself cannot do yet. Overwrites an existing file; the same "
+      "Gives Coal HTTPS downloads, which Coal itself cannot do yet. Only public addresses unless the gateway runs with "
+      "COAL_NET=open (then the host and its LAN too). Overwrites an existing file; the same "
       "cautions as coal_write_file apply.",
       {"url": {"type": "string", "description": "http:// or https:// URL."},
        "path": {"type": "string", "description": "Absolute destination path inside Coal."},
@@ -791,21 +786,7 @@ def coal_download(call, a):
     timeout = _int(a, "timeout_s", 30, 1, 600)
     if not re.match(r"https?://", url, re.I):
         raise ToolError("url must start with http:// or https://")
-    chunks, size = [], 0
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "coal-gateway"}),
-                                    timeout=timeout) as resp:
-            while True:
-                part = resp.read(65536)
-                if not part:
-                    break
-                size += len(part)
-                if size > limit:
-                    raise ToolError("download exceeds max_bytes (%d)" % limit)
-                chunks.append(part)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise ToolError("download failed: %s" % e)
-    data = b"".join(chunks)
+    data = hostfiles.fetch(url, timeout, limit)
     write_bytes(call.agent(), path, data, _mode(a))
     return "downloaded %d bytes from %s to %s" % (len(data), url, path)
 

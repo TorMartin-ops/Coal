@@ -140,7 +140,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 
 | Tool | What it does | Mode |
 |---|---|---|
-| `coal_read_file` | Read a file from the Coal OS file system. | read-only |
+| `coal_read_file` | Read a file from the Coal OS file system. | destructive |
 | `coal_write_file` | Write a file in the Coal OS file system. | destructive |
 | `coal_download` | Download a URL on the HOST (http and https) and write it into the Coal file system. | destructive |
 | `coal_ls` | List a directory in Coal OS in ls -l style (type/mode, uid, gid, size, name). | read-only |

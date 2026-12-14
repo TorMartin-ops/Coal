@@ -49,9 +49,9 @@ managing QEMU, and `--log-dir DIR` moves the per-run JSONL logs (default `<build
 | `coal_shutdown`, `coal_reboot` | Stop or hard-reset the VM (disk is kept) |
 | `coal_run` | `/bin/sh -c` a command, non-interactive; returns exit code, stdout, stderr and a structured envelope (timeout, default 120 s, kills the whole process group; long output keeps 2000 head + 6000 tail bytes and the full text stays in a file in the VM) |
 | `coal_spawn`, `coal_jobs`, `coal_job_status`, `coal_job_output`, `coal_job_signal` | Background jobs: start, list, poll or wait, read output from an offset, signal; optional memory, process and CPU limits |
-| `coal_read_file`, `coal_write_file` | Binary-safe file transfer (writes are atomic); `save_to` (the whole file unless `max_bytes` is given) / `host_path` read and write any host path the server user can access |
+| `coal_read_file`, `coal_write_file` | Binary-safe file transfer (writes are atomic); `save_to` (the whole file unless `max_bytes` is given) / `host_path` write and read host files under `COAL_HOST_ROOTS` (else `COAL_CONTEXT_ROOTS`) that the secrets filter does not withhold |
 | `coal_stat`, `coal_mkdir`, `coal_remove` | Inspect, create and delete paths |
-| `coal_download` | The host fetches an `http://` or `https://` URL and writes it into Coal (Coal itself has no TLS) |
+| `coal_download` | The host fetches an `http://` or `https://` URL and writes it into Coal (Coal itself has no TLS); public addresses only unless `COAL_NET=open` |
 | `coal_guide` (also the resource `coal://guide`) | System guide: layout, commands, limits, what is destructive, how to recover |
 | `coal_snapshot`, `coal_restore`, `coal_reset` | Save the disk under a name, put it back (reboots), or rebuild the pristine image (reboots) |
 | `coal_ls`, `coal_ps`, `coal_sysinfo` | Directory listing, process list (`/proc`), uname, uptime, meminfo |

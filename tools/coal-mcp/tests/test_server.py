@@ -31,8 +31,8 @@ class Client:
 
     def __init__(self, *extra):
         self.build = tempfile.mkdtemp(prefix="coal-mcp-build-")
-        self.p = subprocess.Popen([sys.executable, SERVER, "--build-dir", self.build, *extra],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.p = subprocess.Popen([sys.executable, SERVER, "--build-dir", self.build, *extra],     # host files: the temp dir only
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, COAL_HOST_ROOTS=tempfile.gettempdir()))
         self.n = 0
 
     def send(self, method, params=None, notify=False):
