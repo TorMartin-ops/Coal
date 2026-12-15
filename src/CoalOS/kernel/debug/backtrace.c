@@ -79,6 +79,34 @@ unsigned ksan_capture(uintptr_t *bt, unsigned max) {
     return walk((uintptr_t)__builtin_frame_address(0), bt, max, 1);
 }
 
+unsigned ksan_capture_from(uintptr_t fp, uintptr_t ret, uintptr_t *bt, unsigned max) {
+    uintptr_t cur = (uintptr_t)__builtin_frame_address(0), off, size;
+    const char *caller;
+
+    if (!max)
+        return 0;
+    if (fp >= cur && fp - cur < KSTACK_SLOT_BYTES && fp_ok(fp) && ((uintptr_t *)fp)[1] == ret)
+        return walk(fp, bt, max, 0);            /* still live: its callers as they were */
+    /* It returned (spinlock_acquire_irqsave() has by the time the lock is released), its slot may hold anything now. Its
+     * caller may still run: then that is the first frame of this chain above fp, and in the function ret returns into. */
+    if (!(caller = ksym_lookup(ret, &off, &size)))
+        return 0;
+    bt[0] = ret;
+    for (unsigned depth = 0; fp_ok(cur) && depth < 32; depth++) {
+        uintptr_t next = ((uintptr_t *)cur)[0];
+
+        if (next <= cur || next - cur > 0x4000)
+            break;
+        if (next > fp) {
+            if (next - fp < KSTACK_SLOT_BYTES && fp_ok(next) && ksym_lookup(((uintptr_t *)cur)[1], &off, &size) == caller)
+                return 1 + walk(next, bt + 1, max - 1, 0);
+            break;
+        }
+        cur = next;
+    }
+    return 1;
+}
+
 static void print_one(unsigned i, uintptr_t a) {
     uintptr_t off, size;
     const char *name = ksym_lookup(a, &off, &size);

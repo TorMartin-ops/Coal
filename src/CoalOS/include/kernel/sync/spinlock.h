@@ -43,10 +43,10 @@ static inline __attribute__((always_inline)) uintptr_t local_irq_save(void) {
     asm volatile("pushfq\n\tpopq %0\n\tcli" : "=r"(flags) : : "memory");
 #ifdef COAL_DEBUG_KERNEL
     if ((flags & 0x200) && g_schedlat_on) {     /* a stretch with interrupts off begins here */
-        uintptr_t ip;
+        uintptr_t ip, fp;
 
-        asm volatile("lea (%%rip), %0" : "=r"(ip));
-        schedlat_irqs_off(ip);
+        asm volatile("lea (%%rip), %0\n\tmov %%rbp, %1" : "=r"(ip), "=r"(fp));
+        schedlat_irqs_off(ip, fp);
     }
 #endif
     return flags;

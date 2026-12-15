@@ -33,8 +33,7 @@ static struct {
 } g_lat;                                        /* updated with interrupts off; CPUs may race on a new maximum (debug numbers) */
 
 static uint64_t g_off_since[MAX_CPUS];          /* TSC when this CPU turned interrupts off, 0: they are on (or unknown) */
-static uintptr_t g_off_ip[MAX_CPUS], g_off_bt[MAX_CPUS][FRAMES];
-static uint32_t g_off_n[MAX_CPUS];
+static uintptr_t g_off_ip[MAX_CPUS], g_off_fp[MAX_CPUS], g_off_ret[MAX_CPUS];
 
 static inline uint64_t tsc(void) {
     uint32_t lo, hi;
@@ -43,35 +42,50 @@ static inline uint64_t tsc(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-void schedlat_irqs_off(uintptr_t ip) {
+/* Every interrupts-off transition comes here, several per system call: no backtrace (a frame walk per call made sec_test on
+ * the debug kernel a sixth slower, past its time limit), only what lets the end walk the start's callers if the stretch is a
+ * new maximum. The three hot paths skip UBSan's checks (the CPU index is below MAX_CPUS by construction): with them each
+ * call was some 60 instructions. */
+#define HOT __attribute__((no_sanitize("undefined")))
+
+static uint64_t g_tsc_10ms, g_tsc_50ms;        /* 0 until the TSC rate is known */
+
+HOT void schedlat_irqs_off(uintptr_t ip, uintptr_t fp) {
     uint32_t c = this_cpu()->id;
 
     g_off_since[c] = tsc();
     g_off_ip[c] = ip;
-    g_off_n[c] = ksan_capture(g_off_bt[c], FRAMES);
+    g_off_fp[c] = fp;
+    g_off_ret[c] = fp ? ((const uintptr_t *)fp)[1] : 0;       /* the frame's return address: proves at the end it is the same frame */
 }
 
-void schedlat_irq_entry(void) {
+HOT void schedlat_irq_entry(void) {
     g_off_since[this_cpu()->id] = 0;
 }
 
-void schedlat_irqs_on(void) {
+HOT void schedlat_irqs_on(void) {
     uint32_t c = this_cpu()->id;
     uint64_t t0 = g_off_since[c];
 
     if (!t0) return;
     g_off_since[c] = 0;
-    uint64_t d = tsc() - t0, khz = clock_tsc_khz();
+    uint64_t d = tsc() - t0;
 
     g_lat.sections++;
-    if (khz && d >= khz * 10) g_lat.over10++;
-    if (khz && d >= khz * 50) g_lat.over50++;
+    if (d <= g_lat.max_tsc && d < g_tsc_10ms) return;
+    if (!g_tsc_10ms) {
+        uint64_t khz = clock_tsc_khz();
+
+        g_tsc_10ms = khz * 10;
+        g_tsc_50ms = khz * 50;
+    }
+    if (g_tsc_10ms && d >= g_tsc_10ms) g_lat.over10++;
+    if (g_tsc_50ms && d >= g_tsc_50ms) g_lat.over50++;
     if (d <= g_lat.max_tsc) return;
     g_lat.max_tsc = d;
     g_lat.cpu = c;
     g_lat.begin_ip = g_off_ip[c];
-    g_lat.begin_n = g_off_n[c];
-    memcpy(g_lat.begin_bt, g_off_bt[c], sizeof g_lat.begin_bt);
+    g_lat.begin_n = ksan_capture_from(g_off_fp[c], g_off_ret[c], g_lat.begin_bt, FRAMES);
     g_lat.n = ksan_capture(g_lat.bt, FRAMES);
 }
 

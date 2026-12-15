@@ -42,6 +42,10 @@ void ksan_backtrace_task(uintptr_t rip, uintptr_t rbp);
 
 /** Capture up to max return addresses of the callers of the function that calls this one. */
 unsigned ksan_capture(uintptr_t *bt, unsigned max);
+/** Capture the callers of an earlier frame fp of the calling chain, whose saved return address was ret: walked from fp if
+ * that frame is still live; if its function returned, ret and the callers of the function ret is in, if that one still
+ * runs below the caller, else ret alone. */
+unsigned ksan_capture_from(uintptr_t fp, uintptr_t ret, uintptr_t *bt, unsigned max);
 
 /** Name of the kernel function containing addr; NULL if none. */
 const char *ksym_lookup(uintptr_t addr, uintptr_t *offset, uintptr_t *size);

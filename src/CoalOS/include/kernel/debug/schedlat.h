@@ -5,7 +5,9 @@
  * The kernel can switch tasks wherever interrupts are on (a clock event calls schedule()), so a stretch that cannot be preempted
  * is one with interrupts off. local_irq_save() that turns them off starts a stretch, local_irq_restore() that turns them on again
  * ends it; any interrupt delivery proves they were on and cancels a stretch whose end was a raw sti. The longest stretch is kept
- * with the backtrace where it ended and the address where it began.
+ * with the backtrace where it ended and the address where it began. The start records only the TSC, the address and the frame
+ * pointer (it runs at every interrupts-off transition, several per system call); the backtraces are taken at the end, and only
+ * for a new maximum, the one of the start by walking up from its frame while that frame is still live.
  */
 #ifndef KERNEL_DEBUG_SCHEDLAT_H
 #define KERNEL_DEBUG_SCHEDLAT_H
@@ -14,7 +16,7 @@
 
 #ifdef COAL_DEBUG_KERNEL
 extern volatile int g_schedlat_on;              /* set once per-CPU data and the clock work */
-void schedlat_irqs_off(uintptr_t ip);
+void schedlat_irqs_off(uintptr_t ip, uintptr_t fp);    /* fp: the frame of the function that turned them off */
 void schedlat_irqs_on(void);
 void schedlat_irq_entry(void);
 size_t schedlat_format(char *out, size_t cap);
