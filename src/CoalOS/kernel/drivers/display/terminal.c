@@ -277,6 +277,14 @@ static void write_locked(const char *data, size_t n) {
     spinlock_release_irqrestore(&g_lock, flags);
 }
 
+#ifdef COAL_DEBUG_KERNEL
+void terminal_locked_call(void (*fn)(void)) {
+    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+    fn();
+    spinlock_release_irqrestore(&g_lock, flags);
+}
+#endif
+
 void terminal_write_bytes(const char *data, size_t size) {
     if (!data || !size) return;
     write_locked(data, size);

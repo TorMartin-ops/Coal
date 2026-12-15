@@ -16,8 +16,29 @@
 static char     g_ring[KLOG_RING_SIZE];
 static uint32_t g_total;                 /* bytes ever written */
 static uint32_t g_cleared;               /* value of g_total at the last clear */
-static spinlock_t g_lock;
-static volatile int g_owner = -1;        /* the CPU holding g_lock in emit(), for an NMI that lands in the middle */
+/* The log lock is the id of the CPU that holds it (-1: free, -2: the boot CPU before per-CPU data), set by the one atomic
+ * that takes it: an NMI that lands on the holder knows so at any instant, also right after the lock was taken (a spinlock
+ * plus a separate owner field left a window there). It is a leaf lock: nothing is taken under it but the screen's and the
+ * sink's, so it is not given to the lock checker, whose held list belongs to the big kernel lock's holder anyway. */
+static volatile int g_owner = -1;
+
+static int log_me(void) { return g_percpu_ready ? (int)this_cpu()->id : -2; }
+
+static uintptr_t log_lock(int me) {
+    uintptr_t flags = local_irq_save();
+    int free_ = -1;
+
+    while (!__atomic_compare_exchange_n(&g_owner, &free_, me, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        free_ = -1;
+        asm volatile("pause" ::: "memory");
+    }
+    return flags;
+}
+
+static void log_unlock(uintptr_t flags) {
+    __atomic_store_n(&g_owner, -1, __ATOMIC_RELEASE);
+    local_irq_restore(flags);
+}
 
 static const char *const level_names[] = { "TRACE", "DEBUG", "INFO ", "WARN ", "ERROR", "FATAL" };
 
@@ -52,33 +73,36 @@ static void write_out(const char *s, size_t n, bool to_screen) {
 }
 
 static void emit(const char *s, size_t n, bool to_screen) {
-    int me = g_percpu_ready ? (int)this_cpu()->id : -2;
+    int me = log_me();
+    bool nmi = cpu_in_nmi();
 
-    /* The lock is held with interrupts off, so only an NMI (the test kit's inject-nmi, whose handler prints a stall
-     * dump) can find its own CPU holding it: waiting would never end, and the debug kernel's lock checker halted the
-     * CPU, after which every TLB shootdown waited for it and the guest hung. Write the ring and COM1 without the lock
-     * (the line may mix with the one it interrupted); not the screen or the sink, which take locks of their own. */
-    if (me >= 0 && __atomic_load_n(&g_owner, __ATOMIC_RELAXED) == me) {
+    /* The NMI handler (the stall dump the test kit asks for) can land anywhere. On the CPU that holds the log lock waiting
+     * would never end: write the ring and COM1 without the lock, the line may mix with the one it interrupted. The same for
+     * a line logged from inside the writers (the screen or the sink reporting something): interrupts are off while the
+     * lock is held, so nothing else finds its own CPU holding it. In an NMI never the screen or the sink: they take locks
+     * of their own that this CPU may hold. On another CPU the NMI waits its turn for the log lock. */
+    if (me >= 0 && __atomic_load_n(&g_owner, __ATOMIC_ACQUIRE) == me) {
         for (size_t i = 0; i < n; i++) g_ring[g_total++ % KLOG_RING_SIZE] = s[i];
         serial_write(s);
         return;
     }
-    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+    uintptr_t flags = log_lock(me);
 
-    g_owner = me;
-    write_out(s, n, to_screen);
-    g_owner = -1;
-    spinlock_release_irqrestore(&g_lock, flags);
+    if (nmi) {
+        for (size_t i = 0; i < n; i++) g_ring[g_total++ % KLOG_RING_SIZE] = s[i];
+        serial_write(s);
+    } else {
+        write_out(s, n, to_screen);
+    }
+    log_unlock(flags);
 }
 
 #ifdef COAL_DEBUG_KERNEL
 void klog_locked_call(void (*fn)(void)) {
-    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+    uintptr_t flags = log_lock(log_me());
 
-    g_owner = g_percpu_ready ? (int)this_cpu()->id : -2;
     fn();
-    g_owner = -1;
-    spinlock_release_irqrestore(&g_lock, flags);
+    log_unlock(flags);
 }
 #endif
 
@@ -123,14 +147,12 @@ size_t klog_ring_size(void) {
 }
 
 size_t klog_ring_copy(char *buf, size_t len) {
-    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+    uintptr_t flags = log_lock(log_me());
     size_t n = klog_ring_size();
 
-    g_owner = g_percpu_ready ? (int)this_cpu()->id : -2;      /* an NMI here logs without the lock, as in emit() */
     if (len < n) n = len;
     for (size_t i = 0; i < n; i++) buf[i] = g_ring[(g_total - n + i) % KLOG_RING_SIZE];
-    g_owner = -1;
-    spinlock_release_irqrestore(&g_lock, flags);
+    log_unlock(flags);
     return n;
 }
 

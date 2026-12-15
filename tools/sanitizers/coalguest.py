@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -84,6 +85,8 @@ class Guest:
         self.monitor_path = os.path.join(self.workdir, "monitor.sock")
         self.boot_seconds = None
         self.smp = int(os.environ.get("COAL_SMP") or 1)
+        self._scan_pos = 0                              # panic_line(): how far the serial log has been read
+        self._panic = None
 
     def check_cpus(self):
         """A guest asked to have N CPUs must say it has them: a green run on one CPU would test nothing."""
@@ -152,15 +155,47 @@ class Guest:
         shutil.rmtree(self.workdir, ignore_errors=True)
 
     # -- running things -------------------------------------------------------------------------
+    def panic_line(self):
+        """The serial log line where the kernel panicked, or None. Reads on from where the last call stopped."""
+        if self._panic is None:
+            try:
+                with open(self.log_path, "rb") as f:
+                    f.seek(self._scan_pos)
+                    data = f.read()
+            except OSError:
+                return None
+            cut = data.rfind(b"\n") + 1                # whole lines only: the rest is read next time
+            self._scan_pos += cut
+            for line in data[:cut].decode("utf-8", "replace").splitlines():
+                if FATAL_RE.search(line):
+                    self._panic = line.strip()
+                    break
+        return self._panic
+
     def run(self, cmd, timeout=60, host_timeout=None):
         """exec through agentd; returns the agentd response dict (stdout, exit_code, ...). `timeout` is enforced in the guest
         (guest seconds); `host_timeout` (default host_limit(timeout)) on the host: past it the guest is dumped and killed and
-        GuestTimeout is raised. Raises GuestDied when the guest dies."""
+        GuestTimeout is raised. Raises GuestDied when the guest dies, and when the kernel panics: the serial log is watched
+        while the command runs, and a panic ends the wait within seconds (a CPU halted by a panic used to leave the others
+        waiting for it, and the run waited for the host limit, 20 minutes at 4 CPUs)."""
         limit = host_timeout if host_timeout is not None else host_limit(timeout)
         t0 = time.monotonic()
+        cancel, done = threading.Event(), threading.Event()
+
+        def watch():
+            while not done.wait(0.5):
+                if self.panic_line():
+                    cancel.set()
+                    return
+        if self.panic_line():
+            cancel.set()
+        else:
+            threading.Thread(target=watch, daemon=True).start()
         try:
-            return self.agent.request("exec", timeout=limit / timeout_scale(), cmd=cmd, timeout_ms=int(timeout * 1000))
+            return self.agent.request("exec", timeout=limit / timeout_scale(), cancel=cancel, cmd=cmd, timeout_ms=int(timeout * 1000))
         except ToolError as e:
+            if self.panic_line():
+                raise GuestDied("kernel panic: %s | %s" % (self.panic_line(), self.tail(15)))
             if not str(e).startswith("no answer from agentd") or not self.alive():
                 raise GuestDied("%s | %s" % (e, self.tail(15)))
             waited = time.monotonic() - t0
@@ -169,7 +204,11 @@ class Guest:
             raise GuestTimeout("no answer within %.0f s of host time (limit %.0f s for %s s of guest time): the guest is hung, "
                                "dumped and killed" % (waited, limit, timeout), dump)
         except AgentError as e:
+            if self.panic_line():
+                raise GuestDied("kernel panic: %s | %s" % (self.panic_line(), self.tail(15)))
             raise GuestDied("%s | %s" % (e, self.tail(15)))
+        finally:
+            done.set()
 
     def hang_dump(self, gdb_timeout=90):
         """What a hung guest is doing, collected from outside (it cannot be asked): every vCPU's registers and kernel backtrace

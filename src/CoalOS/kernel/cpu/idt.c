@@ -200,7 +200,9 @@ void isr_common_handler(isr_frame_t *frame) {
 void isr_paranoid_handler(isr_frame_t *frame) {
     if (frame->int_no == 2) {
         irq_counts[2]++;                    // QEMU's inject-nmi (the test kit sends it to a guest that stopped answering)
+        this_cpu()->in_nmi++;
         stall_dump("NMI", frame);
+        this_cpu()->in_nmi--;
         return;
     }
     kernel_fault_panic(frame);

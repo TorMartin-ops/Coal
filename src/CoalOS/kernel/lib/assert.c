@@ -1,6 +1,7 @@
 #include <kernel/core/types.h>
 #include <kernel/lib/assert.h>
 #include <kernel/core/log.h>
+#include <kernel/cpu/ipi.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #endif
@@ -23,5 +24,5 @@ void kernel_panic(const char *msg, const char *file, int line) {
             }
     }
 #endif
-    for (;;) asm volatile("hlt");
+    ipi_dead_loop();                            /* other CPUs must not wait for this one's TLB acks */
 }

@@ -7,6 +7,7 @@
 #include <kernel/debug/ksan.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
+#include <kernel/cpu/ipi.h>
 #include <kernel/lib/random.h>
 #include <kernel/lib/string.h>
 #include <kernel/drivers/display/terminal.h>
@@ -43,8 +44,7 @@ void ksan_init(void) {
 void ksan_halt(const char *why) {
     asm volatile("cli");
     kprintf("KERNEL PANIC: %s", why);
-    for (;;)
-        asm volatile("hlt");
+    ipi_dead_loop();                            /* other CPUs must not wait for this one's TLB acks */
 }
 
 bool ksan_begin(enum ksan_kind kind, const char *fmt, ...) {

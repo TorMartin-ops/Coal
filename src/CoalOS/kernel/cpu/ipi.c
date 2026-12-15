@@ -39,6 +39,18 @@ static void tlb_service(void) {
     __atomic_fetch_and(&g_req_pending, ~me, __ATOMIC_RELEASE);
 }
 
+void ipi_dead_loop(void) {
+    asm volatile("cli");
+    if (!g_percpu_ready) for (;;) asm volatile("hlt");
+    uint32_t me = 1u << this_cpu()->id;
+
+    __atomic_fetch_and(&g_ipi_mask, ~me, __ATOMIC_SEQ_CST);
+    for (;;) {                                  /* a shootdown that read the mask before we left it still targets us */
+        if (__atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE) & me) __atomic_fetch_and(&g_req_pending, ~me, __ATOMIC_RELEASE);
+        asm volatile("pause" ::: "memory");
+    }
+}
+
 void ipi_poll(void) {
     if (g_ncpus > 1) tlb_service();
 }

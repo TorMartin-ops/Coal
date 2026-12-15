@@ -17,6 +17,10 @@
 /** CPUs that take IPIs (bit per CPU index). The boot CPU is always in it. */
 extern volatile uint32_t g_ipi_mask;
 
+/** The end of a CPU that panicked: it leaves g_ipi_mask, so no new shootdown waits for it, and acknowledges forever the
+ *  one that may already wait for it (the others go on, and the test kit sees the panic on the log). Interrupts off. */
+void ipi_dead_loop(void) __attribute__((noreturn));
+
 /** Counters for /proc/bklstat: TLB shootdown requests, TLB IPIs sent (one per target CPU), reschedule IPIs sent. */
 extern volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;
 extern volatile uint64_t g_ipi_tlb_wait_tsc;

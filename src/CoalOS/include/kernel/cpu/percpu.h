@@ -37,6 +37,7 @@ struct percpu {
     volatile uint64_t cr3;          /* the page directory this CPU has loaded (cpu_load_cr3): who a TLB shootdown for an address space must reach */
     volatile uint8_t bkl_waiting;   /* in bkl_lock: touches no user mapping until it holds the lock (a shootdown may mark it instead, ipi.c) */
     volatile uint8_t tlb_stale;     /* marked by a shootdown while waiting: flushes all its user entries once it holds the lock */
+    volatile uint32_t in_nmi;       /* in the NMI handler: runs beside the big kernel lock's holder, whatever this CPU interrupted */
 };
 
 _Static_assert(offsetof(struct percpu, bkl_held) == 36 && offsetof(struct percpu, need_resched) == 37, "update PC_BKL_HELD, PC_NEED_RESCHED in cpu_defs.inc");
@@ -82,5 +83,9 @@ void cpu_get_user_bases(uint64_t *fs, uint64_t *gs);
 /** CPU features the kernel turned on (CR4 bits and friends). */
 extern bool g_cpu_smap, g_cpu_fsgsbase;
 extern volatile bool g_percpu_ready;          /* this_cpu() works: the boot CPU's GS base is set */
+
+/* In the NMI handler (the stall dump the test kit asks for). It runs on every CPU at once, beside the holder of the big kernel lock,
+ * so it must not use state that only the lock's holder may touch (the lock checker's held list) or locks this CPU may already hold. */
+static inline bool cpu_in_nmi(void) { return g_percpu_ready && this_cpu()->in_nmi; }
 
 #endif

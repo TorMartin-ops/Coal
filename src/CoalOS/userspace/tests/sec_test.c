@@ -437,13 +437,17 @@ static void test_virtio_liar(void) {
     CHECK(r == 0);
 }
 
-/* The stall dump the test kit asks for with an NMI must not stop a CPU that was writing the kernel log when it came:
- * the log lock it held is not taken again (debug kernel only). */
+/* The stall dump the test kit asks for with an NMI must finish whatever the CPUs were doing: an NMI to this CPU while it
+ * holds the log lock or the screen's lock, and to another CPU while this one holds the log lock (debug kernel only). */
 static void test_nmi_in_log(void) {
-    long r = __sc(0x1000, 101, 0, 0, 0, 0);
+    for (long which = 0; which < 3; which++) {
+        long r = __sc(0x1000, 101, which, 0, 0, 0);
 
-    if (r == -ENOSYS) { printf("sec_test: nmi_in_log skipped (release kernel)\n"); return; }
-    CHECK(r == 0);
+        if (r == -ENOSYS) { printf("sec_test: nmi_in_log skipped (release kernel)\n"); return; }
+        if (r == 2) { printf("sec_test: nmi_in_log %ld skipped (one CPU)\n", which); continue; }
+        if (r) printf("sec_test: nmi_in_log %ld: %ld\n", which, r);
+        CHECK(r == 0);
+    }
 }
 
 //============================================================================

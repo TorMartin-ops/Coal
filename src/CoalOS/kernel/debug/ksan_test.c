@@ -19,6 +19,7 @@
 #include <kernel/cpu/idt.h>
 #include <kernel/cpu/percpu.h>
 #include <kernel/drivers/timer/lapic.h>
+#include <kernel/drivers/display/terminal.h>
 
 #define CHURN 300                       /* more than the quarantine holds */
 
@@ -65,13 +66,40 @@ long virtio_selftest(void);
 
 static uint32_t g_nmi_before;
 static volatile int g_nmi_arrived;
+static uint32_t g_nmi_target;                   /* the CPU index the NMI goes to */
 
-/* Runs inside the log writer: an NMI to this CPU, whose handler prints a stall dump through the same log. */
-static void nmi_inside_log(void) {
-    g_nmi_before = irq_count(2);
-    lapic_send_nmi(this_cpu()->apic_id);
+static bool nmi_wait(void) {
     for (unsigned long i = 0; i < 100000000ul && irq_count(2) == g_nmi_before; i++) asm volatile("pause");
-    g_nmi_arrived = irq_count(2) != g_nmi_before;
+    return irq_count(2) != g_nmi_before;
+}
+
+/* Runs holding a lock of the NMI log path: an NMI to g_nmi_target, whose handler prints a stall dump through the log.
+ * To this CPU it must finish here, with the lock held; to another CPU it has started once nmi_wait() returns. */
+static void nmi_inside(void) {
+    g_nmi_before = irq_count(2);
+    lapic_send_nmi(g_cpus[g_nmi_target].apic_id);
+    g_nmi_arrived = nmi_wait();
+}
+
+/* ksan_test 101 n: an NMI (a stall dump) while a lock of the log path is held. n 0: the log lock, NMI to this CPU; 1: the
+ * screen's lock, NMI to this CPU; 2: the log lock, NMI to another CPU (returns 2 with one CPU). 0: the dump finished. */
+static long nmi_test(long which) {
+    uint32_t me = this_cpu()->id;
+
+    g_nmi_target = me;
+    if (which == 2) {
+        g_nmi_target = MAX_CPUS;
+        for (uint32_t i = 0; i < MAX_CPUS; i++)
+            if (i != me && g_cpus[i].online) { g_nmi_target = i; break; }
+        if (g_nmi_target == MAX_CPUS) return 2;
+    }
+    g_nmi_arrived = 0;
+    if (which == 1) terminal_locked_call(nmi_inside);
+    else if (which == 0 || which == 2) klog_locked_call(nmi_inside);
+    else return -EINVAL;
+    if (!g_nmi_arrived) return 1;
+    for (unsigned long i = 0; i < 1000000000ul && g_cpus[g_nmi_target].in_nmi; i++) asm volatile("pause");
+    return g_cpus[g_nmi_target].in_nmi ? 3 : 0;
 }
 
 long sc_ksan_test(long op, long arg) {
@@ -187,10 +215,8 @@ long sc_ksan_test(long op, long arg) {
         return 0;
     case 100:                                           /* virtio: a device that lies must be failed, not believed */
         return virtio_selftest();
-    case 101:                                           /* an NMI (stall dump) landing while this CPU writes the log */
-        g_nmi_arrived = 0;
-        klog_locked_call(nmi_inside_log);
-        return g_nmi_arrived ? 0 : 1;
+    case 101:                                           /* an NMI (stall dump) while a lock of the log path is held */
+        return nmi_test(arg);
     default:
         return -EINVAL;
     }

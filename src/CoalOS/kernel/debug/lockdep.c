@@ -3,11 +3,14 @@
  * @brief Lock-order and atomic-context checker (see lockdep.h).
  *
  * One CPU, and every spinlock holder runs with interrupts off, so one global stack of held locks is exact:
- * an interrupt handler only ever runs with nothing held and leaves with nothing held.
+ * an interrupt handler only ever runs with nothing held and leaves with nothing held. With several CPUs the stack is the big
+ * kernel lock holder's. The NMI handler runs on every CPU at once, beside that holder: its acquires and releases are not
+ * tracked (they were taken for the holder's, and a log lock the holder had was reported as a recursive acquire).
  */
 #include <kernel/debug/lockdep.h>
 #include <kernel/debug/ksan.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/cpu/percpu.h>
 
 #define MAX_CLASSES 64
 #define MAX_HELD    LOCKDEP_MAX_HELD
@@ -87,6 +90,7 @@ static const char *name_of(uintptr_t ip, uintptr_t *off) {
 }
 
 void lockdep_acquire(void *lock, uint16_t *cls, uintptr_t ip) {
+    if (cpu_in_nmi()) return;
     uint16_t c = class_of(lock, cls);
     uintptr_t off;
 
@@ -123,6 +127,7 @@ void lockdep_acquire(void *lock, uint16_t *cls, uintptr_t ip) {
 }
 
 void lockdep_release(void *lock, uint16_t cls) {
+    if (cpu_in_nmi()) return;
     for (unsigned i = g_nheld > MAX_HELD ? MAX_HELD : g_nheld; i-- > 0;)
         if (g_held[i].lock == lock) {
             for (unsigned j = i; j + 1 < MAX_HELD && j + 1 < g_nheld; j++)
