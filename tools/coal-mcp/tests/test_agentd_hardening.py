@@ -4,6 +4,7 @@ Run: python3 tools/coal-mcp/tests/test_agentd_hardening.py
 
 - Commands get descriptors 0-2 and nothing else of agentd's, even a descriptor agentd inherited without close-on-exec.
 - Command output that agentd keeps (exec spill files, job output) is readable by its owner only.
+- fs.read and fs.hash refuse a FIFO at once instead of waiting for a writer.
 """
 import base64
 import json
@@ -81,6 +82,23 @@ class AgentdHardening(AgentdFuzz):
         self.event("job.exit")
         for s in ("stdout", "stderr"):
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.spill, "j%d.%s" % (r["job_id"], s))).st_mode), 0o600)
+
+    def test_fifo_is_refused_without_waiting(self):
+        fifo = os.path.join(self.d, "fifo")
+        os.mkfifo(fifo)
+        for op in ("fs.read", "fs.hash"):
+            t0 = time.time()
+            r = self.request(op=op, path=fifo, timeout=10)
+            self.assertFalse(r.get("ok"), r)
+            self.assertLess(time.time() - t0, 5)
+        regular = os.path.join(self.d, "f")
+        with open(regular, "wb") as f:
+            f.write(b"data")
+        r = self.request(op="fs.read", path=regular)
+        self.assertEqual(base64.b64decode(r["data"]), b"data")
+        os.symlink(regular, os.path.join(self.d, "link"))            # fs.read still follows links to regular files
+        r = self.request(op="fs.read", path=os.path.join(self.d, "link"))
+        self.assertEqual(base64.b64decode(r["data"]), b"data")
 
 
 def load_tests(loader, tests, pattern):                                  # this file's tests only, not the inherited fuzz cases

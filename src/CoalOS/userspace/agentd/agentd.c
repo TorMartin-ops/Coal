@@ -1040,6 +1040,18 @@ static void put_stream(const char *name, struct stream *s) {
     put('}');
 }
 
+/* Opens a regular file for reading without blocking on the way: a FIFO or a device another user put at the path would stop
+ * agentd in open() or read(). O_NONBLOCK only for the open; anything but a regular file is refused (-EINVAL). */
+static long open_regular(const char *path, int flags, struct kstat *st) {
+    long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | flags);
+    if (fd < 0) return fd;
+    long rc = SYS2(SYS_FSTAT, fd, st);
+    if (rc == 0 && (st->st_mode & 0170000) != 0100000) rc = -22;
+    if (rc == 0) rc = SYS3(SYS_FCNTL, fd, F_SETFL, 0);
+    if (rc < 0) { SYS1(SYS_CLOSE, fd); return rc; }
+    return fd;
+}
+
 /* --- Starting commands --------------------------------------------------------- */
 
 static const char *const default_env[] = {
@@ -1603,10 +1615,10 @@ static void op_job_release(const struct req *r) {
 static u8 file_buf[FILE_CAP];
 
 static long read_at(const char *path, long offset, long limit, long *size) {
-    long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return fd;
     struct kstat st;
-    *size = SYS2(SYS_FSTAT, fd, &st) == 0 ? (long)st.st_size : -1;
+    long fd = open_regular(path, 0, &st);
+    if (fd < 0) return fd;
+    *size = (long)st.st_size;
     if (offset > 0) {
         long rc = SYS3(SYS_LSEEK, fd, offset, 0);
         if (rc < 0) { SYS1(SYS_CLOSE, fd); return rc; }
@@ -1725,10 +1737,10 @@ static int hkey_eq(const struct hcache *h, const struct kstat *st) {
 
 static void op_fs_hash(const struct req *r) {
     if (!r->path) return bad(r, "missing path");
-    long fd = SYS2(SYS_OPEN, r->path, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) return fail(r, NULL, "open failed", fd);
     struct kstat st, st2;
-    if (SYS2(SYS_FSTAT, fd, &st) < 0 || (st.st_mode & 0170000) != 0100000) { SYS1(SYS_CLOSE, fd); return fail(r, "EINVAL", "not a regular file", -22); }
+    long fd = open_regular(r->path, O_NOFOLLOW, &st);
+    if (fd == -22) return fail(r, "EINVAL", "not a regular file", -22);
+    if (fd < 0) return fail(r, NULL, "open failed", fd);
     long total = (long)((st.st_size + HASH_CHUNK - 1) / HASH_CHUNK);
     long first = r->offset < 0 ? 0 : r->offset;
     long last = first + HASH_PER_REPLY < total ? first + HASH_PER_REPLY : total;
