@@ -30,7 +30,7 @@ typedef long long s64;
 enum {
     O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_NOCTTY = 0x100,
     O_TRUNC = 0x200, O_APPEND = 0x400, O_NONBLOCK = 0x800, O_DIRECTORY = 0x10000, O_NOFOLLOW = 0x20000,
-    O_CLOEXEC = 0x80000,
+    O_CLOEXEC = 0x80000, O_EXCL = 0x80, AT_FDCWD = -100, AT_REMOVEDIR = 0x200, AT_SYMLINK_NOFOLLOW = 0x100,
     TCGETS = 0x5401, TCSETS = 0x5402, F_SETFL = 4,
     POLLIN = 1, POLLHUP = 0x10, WNOHANG = 1,
     SIGKILL = 9, SIGTERM = 15, SIGCHLD = 17, SIGXCPU = 24,
@@ -1780,7 +1780,23 @@ static void op_fs_hash(const struct req *r) {
  * renamed over the target when the last chunk (more:false) has arrived. One chunked upload can be
  * open at a time; a write to another path abandons it. append:true appends in place instead.
  */
-static struct { long fd; char path[256], tmp[272]; } upload = { -1, "", "" };
+static struct { long fd; char path[256], tmp[288]; } upload = { -1, "", "" };
+
+/* "<path>.agentd-<16 hex digits>", created with O_EXCL|O_NOFOLLOW: nobody can have put a file or a link there first. */
+static long upload_open(const char *path, size_t plen, long mode) {
+    static const char hex[] = "0123456789abcdef";
+    long fd = -17;
+    for (int tries = 0; tries < 8 && fd == -17; tries++) {
+        unsigned char r[8];
+        if (SYS3(SYS_GETRANDOM, r, sizeof r, 0) != (long)sizeof r) return -5;
+        mcopy(upload.tmp, path, plen);
+        mcopy(upload.tmp + plen, ".agentd-", 8);
+        for (int i = 0; i < 8; i++) { upload.tmp[plen + 8 + 2 * i] = hex[r[i] >> 4]; upload.tmp[plen + 9 + 2 * i] = hex[r[i] & 15]; }
+        upload.tmp[plen + 24] = 0;
+        fd = SYS3(SYS_OPEN, upload.tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    }
+    return fd;
+}
 
 static void upload_abort(void) {
     if (upload.fd < 0) return;
@@ -1809,9 +1825,7 @@ static void op_fs_write(const struct req *r) {
     if (upload.fd >= 0 && !seq(upload.path, r->path)) upload_abort();
     if (upload.fd < 0) {
         mcopy(upload.path, r->path, plen + 1);
-        mcopy(upload.tmp, r->path, plen);
-        mcopy(upload.tmp + plen, ".agentd-tmp", 12);
-        upload.fd = SYS3(SYS_OPEN, upload.tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
+        upload.fd = upload_open(r->path, plen, mode);
         if (upload.fd < 0) { long e = upload.fd; upload.fd = -1; return fail(r, NULL, "open failed", e); }
     }
     long rc = write_all((int)upload.fd, r->data, (size_t)n);
@@ -1897,39 +1911,42 @@ static void op_fs_mkdir(const struct req *r) {
     send_out();
 }
 
-/* Removes path; directories only if recursive. Returns 0 or -errno. */
-static long remove_tree(const char *path, int recursive, int depth) {
+/* Removes `name` in the directory dirfd; directories only if recursive. The walk goes from directory descriptor to directory
+ * descriptor and never follows a symbolic link: an entry swapped for a link while the walk runs is removed as a link (or
+ * refused), never entered. Returns 0 or -errno. */
+static long remove_at(long dirfd, const char *name, int recursive, int depth) {
     struct kstat st;
-    long rc = SYS2(SYS_LSTAT, path, &st);
+    long rc = SYS4(SYS_NEWFSTATAT, dirfd, name, &st, AT_SYMLINK_NOFOLLOW);
     if (rc < 0) return rc;
-    if ((st.st_mode & S_IFMT) != S_IFDIR) return SYS1(SYS_UNLINK, path);
-    if (!recursive) return SYS1(SYS_RMDIR, path);
+    if ((st.st_mode & S_IFMT) != S_IFDIR) return SYS3(SYS_UNLINKAT, dirfd, name, 0);
+    if (!recursive) return SYS3(SYS_UNLINKAT, dirfd, name, AT_REMOVEDIR);
     if (depth > 12) return -36;
-    char child[512], dents[1024];
-    size_t plen = slen(path);
-    if (plen + 258 > sizeof child) return -36;
-    mcopy(child, path, plen);
-    if (plen && child[plen - 1] != '/') child[plen++] = '/';
+    long fd = SYS4(SYS_OPENAT, dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+    if (fd < 0) return fd;
+    char dents[1024], child[256];
     for (int pass = 0; pass < 100000; pass++) {          /* removing entries moves the directory, so rescan until empty */
-        long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_DIRECTORY), removed = 0;
-        if (fd < 0) return fd;
+        long removed = 0;
+        SYS3(SYS_LSEEK, fd, 0, 0);
         long n = SYS3(SYS_GETDENTS64, fd, dents, sizeof dents);
         for (long off = 0; off < n; ) {
             struct dirent64 *d = (struct dirent64 *)(dents + off);
             off += d->d_reclen;
             if (seq(d->d_name, ".") || seq(d->d_name, "..")) continue;
-            if (slen(d->d_name) > 255) continue;
-            mcopy(child + plen, d->d_name, slen(d->d_name) + 1);
-            rc = remove_tree(child, 1, depth + 1);
+            size_t nl = slen(d->d_name);
+            if (nl > 255) continue;
+            mcopy(child, d->d_name, nl + 1);
+            rc = remove_at(fd, child, 1, depth + 1);
             if (rc < 0) { SYS1(SYS_CLOSE, fd); return rc; }
             removed++;
         }
-        SYS1(SYS_CLOSE, fd);
-        if (n < 0) return n;
+        if (n < 0) { SYS1(SYS_CLOSE, fd); return n; }
         if (!removed) break;
     }
-    return SYS1(SYS_RMDIR, path);
+    SYS1(SYS_CLOSE, fd);
+    return SYS3(SYS_UNLINKAT, dirfd, name, AT_REMOVEDIR);
 }
+
+static long remove_tree(const char *path, int recursive, int depth) { return remove_at(AT_FDCWD, path, recursive, depth); }
 
 static void op_fs_remove(const struct req *r) {
     if (!r->path) return bad(r, "missing path");
@@ -2137,10 +2154,24 @@ static long ctx_cmd(const char *verb, unsigned long a, unsigned long b, unsigned
     return SYS3(SYS_WRITE, ctx_fd, ctx_wbuf, k + n);
 }
 
-/* The file's modification time is the host's: git and make compare it (a stub with the time of its creation would look changed). */
-static void ctx_utime(const char *path, long sec) {
-    long ts[4] = { sec, 0, sec, 0 };                    /* atime, mtime as struct timespec */
-    SYS4(SYS_UTIMENSAT, -100, path, ts, 0);
+/* A descriptor of the directory that holds `rel` (a path below the mount root), walked one component at a time without
+ * following a symbolic link, and the last component in *leaf (pointing into buf). Negative errno on failure. */
+static long ctx_parent(const struct cmount *m, const char *rel, char *buf, size_t cap, const char **leaf) {
+    size_t n = slen(rel);
+    if (n + 1 > cap) return -36;
+    mcopy(buf, rel, n + 1);
+    long fd = SYS2(SYS_OPEN, m->root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    char *c = buf;
+    for (char *p = buf; fd >= 0 && *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        long nfd = SYS4(SYS_OPENAT, fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        SYS1(SYS_CLOSE, fd);
+        fd = nfd;
+        c = p + 1;
+    }
+    *leaf = c;
+    return fd;
 }
 
 /* One manifest line (NUL-terminated, tabs kept) -> an object in the tree. Returns 0 or an error text. */
@@ -2161,45 +2192,55 @@ static const char *ctx_line(struct cmount *m, int mi, char *line) {
     for (size_t i = 0; i < pl; i++)
         if ((path[i] == '.' && path[i + 1] == '.' && (i == 0 || path[i - 1] == '/') && (path[i + 2] == '/' || !path[i + 2]))) return "path with ..";
     if (n_ents >= CTX_ENTRIES || n_pool + pl + 1 > CTX_POOL) return "manifest too large";
-    char full[512];
-    full[0] = 0; cat(full, sizeof full, m->root); cat(full, sizeof full, "/"); cat(full, sizeof full, path);
+    char rel[320];
+    const char *leaf;
+    long dfd = ctx_parent(m, path, rel, sizeof rel, &leaf);   /* every object is made relative to its directory's descriptor */
+    if (dfd < 0) return "parent directory missing or not a directory";
+    const char *err = NULL;
     struct cent *e = &cents[n_ents];
     mzero(e, sizeof *e);
     e->mount = (u8)mi; e->size = size;
     mcopy(cpool + n_pool, path, pl + 1); e->path_off = n_pool; n_pool += (u32)pl + 1;
     if (t == 'd') {
-        long rc = SYS2(SYS_MKDIR, full, 0755);
-        if (rc < 0 && rc != -17) return "mkdir failed";
-        SYS2(SYS_CHMOD, full, mode);
+        long rc = SYS3(SYS_MKDIRAT, dfd, leaf, 0700);
+        long fd = rc < 0 && rc != -17 ? rc : SYS4(SYS_OPENAT, dfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        if (fd < 0) err = "mkdir failed";
+        else { SYS2(SYS_FCHMOD, fd, mode); SYS1(SYS_CLOSE, fd); }
     } else if (t == 'l') {
-        long rc = SYS2(SYS_SYMLINK, f[5], full);
-        if (rc < 0) return "symlink failed";
+        if (SYS3(SYS_SYMLINKAT, f[5], dfd, leaf) < 0) err = "symlink failed";
     } else if (t == 'f') {
         u32 want = (size + CTX_CHUNK - 1) / CTX_CHUNK, got = 0;
         const char *c = f[6];
-        if (n_chunks + want > CTX_CHUNKS) return "too many chunks";
+        if (n_chunks + want > CTX_CHUNKS) err = "too many chunks";
         e->chunk0 = n_chunks;
-        while (*c) {
-            if (got >= want || slen(c) < 64) return "chunk list does not match the size";
-            for (int i = 0; i < 32; i++) { int b = hex2(c + 2 * i); if (b < 0) return "bad chunk hash"; chash[(size_t)(n_chunks + got) * 32 + (size_t)i] = (u8)b; }
+        while (!err && *c) {
+            if (got >= want || slen(c) < 64) { err = "chunk list does not match the size"; break; }
+            for (int i = 0; i < 32 && !err; i++) { int b = hex2(c + 2 * i); if (b < 0) err = "bad chunk hash"; else chash[(size_t)(n_chunks + got) * 32 + (size_t)i] = (u8)b; }
+            if (err) break;
             c += 64; got++;
-            if (*c == ',') c++; else if (*c) return "bad chunk list";
+            if (*c == ',') c++; else if (*c) err = "bad chunk list";
         }
-        if (got != want) return "chunk list does not match the size";
-        long fd = SYS3(SYS_OPEN, full, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd < 0) return "create failed";
-        e->nchunks = got; n_chunks += got;
-        if (size) {
-            e->state = 1;
-            long rc = ctx_cmd("lazy", (unsigned long)fd, size, n_ents + 1, NULL, 0);
-            if (rc < 0) { SYS1(SYS_CLOSE, fd); return "the kernel refused a lazy file (/dev/ctxfs)"; }
-            m->bytes += size;
-        } else e->state = 2;
-        SYS1(SYS_CLOSE, fd);
-        SYS2(SYS_CHMOD, full, mode);
-        ctx_utime(full, mtime);
-        m->files++;
-    } else return "unknown entry type";
+        if (!err && got != want) err = "chunk list does not match the size";
+        long fd = err ? -1 : SYS4(SYS_OPENAT, dfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (!err && fd < 0) err = "create failed";
+        if (!err) {
+            e->nchunks = got; n_chunks += got;
+            if (size) {
+                e->state = 1;
+                if (ctx_cmd("lazy", (unsigned long)fd, size, n_ents + 1, NULL, 0) < 0) err = "the kernel refused a lazy file (/dev/ctxfs)";
+                else m->bytes += size;
+            } else e->state = 2;
+            if (!err) {
+                long ts[4] = { mtime, 0, mtime, 0 };          /* the host's times: git and make compare them */
+                SYS2(SYS_FCHMOD, fd, mode);
+                SYS4(SYS_UTIMENSAT, fd, 0, ts, 0);
+                m->files++;
+            }
+        }
+        if (fd >= 0) SYS1(SYS_CLOSE, fd);
+    } else err = "unknown entry type";
+    SYS1(SYS_CLOSE, dfd);
+    if (err) return err;
     n_ents++; m->last = n_ents;
     return NULL;
 }

@@ -5,6 +5,7 @@ Each case runs twice: against agentd built as a 32-bit Linux binary on a pty (fa
 real kernel and agentd in QEMU (TCG, headless). Set COAL_TEST_NO_QEMU=1 to skip the QEMU run.
 """
 import base64
+import re
 import os
 import sys
 import threading
@@ -307,11 +308,11 @@ class ProtocolCases:
         self.c.request("fs.write", path=p, data=b64(b"NEW-part1-"), more=True)
         # mid-upload: the target still holds the old content, the new data sits in a temp file
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p)["data"]), b"old")
-        self.assertTrue(any(n.endswith(".agentd-tmp") for n in [e["name"] for e in self.c.request("fs.list", path=self.dir)["entries"]]))
+        self.assertTrue(any(re.fullmatch(r"atomic\.agentd-[0-9a-f]{16}", e["name"]) for e in self.c.request("fs.list", path=self.dir)["entries"]))
         r = self.c.request("fs.write", path=p, data=b64(b"part2"), more=False)
         self.assertTrue(r["committed"])
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p)["data"]), b"NEW-part1-part2")
-        self.assertFalse(any(e["name"].endswith(".agentd-tmp") for e in self.c.request("fs.list", path=self.dir)["entries"]))
+        self.assertFalse(any(".agentd-" in e["name"] for e in self.c.request("fs.list", path=self.dir)["entries"]))
 
     def test_abandoned_upload_does_not_touch_the_target_and_append_works(self):
         p, q = self.dir + "/one", self.dir + "/two"

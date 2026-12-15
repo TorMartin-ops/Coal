@@ -285,7 +285,7 @@ class EndToEnd(unittest.TestCase):
         err, text = self.c.tool("coal_write_file", path=path, content_base64="!!!")
         self.assertTrue(err)
         self.assertEqual(read(path), b"original")
-        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".agentd-tmp")], [])
+        self.assertEqual([n for n in os.listdir(self.tmp) if ".agentd-" in n], [])
 
     def test_numbers_are_checked_not_clamped(self):
         err, text = self.c.tool("coal_run", command="true", timeout_ms="soon")

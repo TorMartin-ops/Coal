@@ -106,6 +106,17 @@ def main():
             check("a chunk nobody asked for is refused", False)
         except ToolError as e:
             check("a chunk nobody asked for is refused", "waiting" in str(e), str(e))
+        # A manifest whose file entry runs through a symbolic link it created: agentd walks directories by descriptor
+        # without following links, so the entry is refused and nothing appears where the link points.
+        evil = ("l\t777\t0\t0\tlnk\t/tmp\t\n" "f\t644\t3\t0\tlnk/ctx-planted\t\t" + "ab" * 32 + "\n").encode()
+        s.client.request("ctx.begin", cmd="evil")
+        try:
+            s.client.request("ctx.add", cmd="evil", data=base64.b64encode(evil).decode())
+            refused = False
+        except Exception as e:                                  # noqa: BLE001 - agentd answers with an error
+            refused = "parent" in str(e) or "create" in str(e)
+        r = s.run("test -e /tmp/ctx-planted && echo PLANTED; echo done")
+        check("a manifest entry through a symbolic link is refused", refused and "PLANTED" not in r["stdout"], "%s %r" % (refused, r))
         put(proj, "tests/test_a.txt", "T\n")                      # the host file changes after the mount (same size)
         t0 = time.time()
         r = s.run("cat /ctx/proj/tests/test_a.txt")

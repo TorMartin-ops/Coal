@@ -184,7 +184,8 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 | `sys.ps` | | `processes`: `pid ppid name state` |
 | `sys.info` | | `sysname nodename release version machine meminfo uptime` |
 
-**Atomic write.** Without `append`, `fs.write` writes into `<path>.agentd-tmp` and renames it over the
+**Atomic write.** Without `append`, `fs.write` writes into a new file `<path>.agentd-<16 random hex digits>` (created with
+`O_EXCL|O_NOFOLLOW`, so nothing that was there before is written through) and renames it over the
 target when a chunk arrives with `more` false (or absent). A file larger than one frame is sent as
 several `fs.write` requests for the same path, `more:true` on all but the last; the target is
 untouched until the last arrives. One chunked upload can be open at a time: a write to another path
