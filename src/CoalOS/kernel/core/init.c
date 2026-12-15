@@ -56,7 +56,8 @@ static bool kbc_wait(uint8_t mask, uint8_t want, uint32_t us) {
 }
 
 /* Keyboard controller: interrupts on and scancode translation on (config 0x41);
- * every other bit stays as the controller reports it. */
+ * every other bit stays as the controller reports it. Every wait polls the status register and ends as soon as the
+ * controller is ready (QEMU: at once; hardware: microseconds), instead of spinning a fixed count. */
 static void configure_keyboard_controller(void) {
     uint8_t config = 0;
 

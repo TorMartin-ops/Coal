@@ -61,10 +61,9 @@ void buddy_init(uintptr_t base, uintptr_t end, struct page *pages) {
     g_buddy_pages = pages;
     g_buddy_base = base;
     g_buddy_count = (end - base) >> PAGE_SHIFT;
-    for (size_t i = 0; i < g_buddy_count; i++) {
-        pages[i].refcount = 0;
-        pages[i].meta = META_RESERVED;
-    }
+    /* Every page starts reserved: a byte fill makes meta META_RESERVED (and the other fields of a reserved page are never read),
+     * as one string store instead of a loop over the array. buddy_add_range() sets up the pages it hands in. */
+    memset(pages, META_RESERVED, g_buddy_count * sizeof(struct page));
     for (unsigned z = 0; z < ZONE_COUNT; z++)
         for (unsigned o = 0; o <= BUDDY_MAX_ORDER; o++)
             g_free[z][o] = NONE;
@@ -76,8 +75,8 @@ void buddy_add_range(uintptr_t start, uintptr_t end) {
 
     if (stop > g_buddy_count || start < g_buddy_base)
         KERNEL_PANIC_HALT("buddy_add_range: outside the managed span");
-    for (size_t i = idx; i < stop; i++)
-        g_buddy_pages[i].meta = 0;
+    if (stop > idx)                     /* managed, unreferenced, not a block head: all fields zero */
+        memset(&g_buddy_pages[idx], 0, (stop - idx) * sizeof(struct page));
     while (idx < stop) {                /* carve the largest naturally aligned blocks */
         unsigned order = BUDDY_MAX_ORDER;
         while (order > 0 && ((idx & (((size_t)1 << order) - 1)) || idx + ((size_t)1 << order) > stop))
