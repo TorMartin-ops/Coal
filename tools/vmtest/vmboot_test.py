@@ -30,6 +30,8 @@ CASES = [
     ("q35-ahci-epyc-1",    "disk", "q35", "ahci",     "EPYC",           1, "sda1"),
     ("q35-iso-epyc-4",     "iso",  "q35", "cdrom",    "EPYC",           4, "ram"),
     ("pc-iso-skylake-1-reboot", "iso", "pc", "cdrom",  "Skylake-Client", 1, "ram"),     # ends with reboot
+    # VMware-like: AHCI and an 82545EM NIC behind a PCI-to-PCI bridge (bus 1), 2 CPUs
+    ("pc-bridge-82545em-2", "disk", "pc", "bridge",   "Skylake-Client", 2, "sda1"),
 ]
 
 # Norwegian layout (the kernel's default keymap): QEMU key names are US key positions.
@@ -119,7 +121,12 @@ def run_case(case, build, workdir, timeout):
     acc, label = accel()
     log, mon = os.path.join(workdir, name + ".serial"), os.path.join(workdir, name + ".mon")
     cmd = ["qemu-system-x86_64", "-machine", machine, "-m", "512", "-smp", str(smp), "-display", "none", "-no-reboot",
-           "-serial", "file:" + log, "-monitor", "unix:%s,server=on,wait=off" % mon, "-nic", "user,model=e1000"]
+           "-serial", "file:" + log, "-monitor", "unix:%s,server=on,wait=off" % mon]
+    if attach == "bridge":
+        cmd += ["-device", "pci-bridge,id=br1,chassis_nr=1", "-netdev", "user,id=n0",
+                "-device", "e1000-82545em,netdev=n0,bus=br1,addr=1"]
+    else:
+        cmd += ["-nic", "user,model=e1000"]
     cmd += acc + ["-cpu", "host" if label == "kvm" else cpu]
     if image == "iso":
         cmd += ["-cdrom", os.path.join(build, "coal.iso"), "-boot", "d"]
@@ -130,7 +137,8 @@ def run_case(case, build, workdir, timeout):
         elif attach == "ahci":                              # q35: the ICH9 AHCI controller on the board
             cmd += ["-device", "ide-hd,drive=d,bus=ide.0"]
         else:                                               # pc: a separate ICH9 AHCI card, as VirtualBox's SATA
-            cmd += ["-device", "ahci,id=sata", "-device", "ide-hd,drive=d,bus=sata.0"]
+            cmd += ["-device", "ahci,id=sata" + (",bus=br1,addr=2" if attach == "bridge" else ""),
+                    "-device", "ide-hd,drive=d,bus=sata.0"]
     for f in (log, mon):                                    # a log of an earlier run must not satisfy the checks
         if os.path.exists(f):
             os.unlink(f)

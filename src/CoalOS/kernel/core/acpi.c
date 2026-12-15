@@ -249,7 +249,7 @@ void acpi_power_off(void) {
 
 void acpi_reboot(void) {
     asm volatile("cli");
-    if (g_pm.reset_sup && !g_pm.hw_reduced) {
+    if (g_pm.reset_sup) {                                  /* also the way to reset a hardware-reduced machine */
         gas_write8(&g_pm.reset_reg, g_pm.reset_value);
         delay_ms(50);
     }

@@ -62,6 +62,28 @@ NET_MODES = {
 }
 
 
+def kvm_usable():
+    """True when this process can open /dev/kvm for reading and writing."""
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def accel_args(recording=False):
+    """QEMU accelerator arguments: KVM with the host CPU when /dev/kvm is usable, else TCG.
+
+    $COAL_ACCEL forces a mode: "kvm" (an error without /dev/kvm), "tcg", or "auto" (the default). A recorded session
+    always runs on TCG: record/replay needs TCG with icount."""
+    mode = os.environ.get("COAL_ACCEL", "auto") or "auto"
+    if mode not in ("auto", "kvm", "tcg"):
+        raise ToolError("COAL_ACCEL must be auto, kvm or tcg, got %r" % mode)
+    if recording or mode == "tcg":
+        return ["-accel", "tcg"]
+    if mode == "kvm" and not kvm_usable():
+        raise ToolError("COAL_ACCEL=kvm but /dev/kvm is missing or not accessible")
+    if kvm_usable():
+        return ["-accel", "kvm", "-cpu", "host"]
+    return ["-accel", "tcg"]
+
+
 def nic_arg():
     """The -nic value: $COAL_NIC as given, else the mode named by $COAL_NET (default restricted)."""
     nic = os.environ.get("COAL_NIC")
@@ -198,7 +220,7 @@ class Machine:
                    "-pidfile", self._p("qemu.pid"),
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
-                   "-nic", nic_arg()]
+                   "-nic", nic_arg()] + accel_args()
             link = "unix:" + com2
             disk_format = "raw"
             if forkable:                                            # RAM in a file, disk as an overlay: see vmfork.py

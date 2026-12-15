@@ -39,8 +39,9 @@ def parse(argv):
                     "deterministic, so verdicts only: no replay, no output comparison, no VM snapshots")
     ap.add_argument("--smp-profile", action="store_true", help="every guest test (and debug/guests_panic_mode) with --smp N (2 unless "
                     "given), verdicts only; the CI exclusions (network, bench, long...) apply")
-    ap.add_argument("--accel", choices=("tcg", "kvm"), default="tcg",
-                    help="kvm is fast but not repeatable: determinism checks and replay are off")
+    ap.add_argument("--accel", choices=("auto", "tcg", "kvm"), default=os.environ.get("COAL_ACCEL") or "auto",
+                    help="kvm is fast but not repeatable: determinism checks and replay are off. auto (the default, or "
+                    "$COAL_ACCEL): kvm when /dev/kvm is usable, except for --ci, which stays deterministic on tcg")
     ap.add_argument("--build-dir", default=None, help="CMake build directory (default build/testkit)")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--out", default=None, help="results directory (default build/testkit-results)")
@@ -205,6 +206,11 @@ def main(argv=None):
     if args.replay:
         script = os.path.join(args.replay, "replay.sh")
         return subprocess.call(["sh", script] + (["gdb"] if args.gdb else []))
+    if args.accel == "auto":
+        args.accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) and not args.ci else "tcg"
+    elif args.accel == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        print("--accel kvm: /dev/kvm is missing or not accessible", file=sys.stderr)
+        return 2
     if args.ci:
         args.repeat = max(args.repeat, 2) if args.accel == "tcg" else 1
     if args.smp_profile and args.smp == 1:
