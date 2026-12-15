@@ -35,7 +35,7 @@ enum {
     POLLIN = 1, POLLHUP = 0x10, WNOHANG = 1,
     SIGKILL = 9, SIGTERM = 15, SIGCHLD = 17, SIGXCPU = 24,
     SA_SIGINFO = 4, SA_RESTORER = 0x04000000,
-    RLIMIT_CPU = 0, RLIMIT_NPROC = 6, RLIMIT_AS = 9,
+    RLIMIT_CPU = 0, RLIMIT_NPROC = 6, RLIMIT_NOFILE = 7, RLIMIT_AS = 9, SOCK_CLOEXEC = 0x80000,
 };
 
 static long sc(long n, long a, long b, long c, long d, long e) {
@@ -218,7 +218,7 @@ static void audit_x(const char *kind, const char *id, const char *a_name, unsign
     struct timespec ts;
 
     if (!audit_on) return;
-    if (fd == -2) fd = SYS2(SYS_OPEN, "/dev/ttyS0", O_WRONLY | O_NOCTTY);
+    if (fd == -2) fd = SYS2(SYS_OPEN, "/dev/ttyS0", O_WRONLY | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) return;
     cat(line, sizeof line, kind); cat(line, sizeof line, " id="); cat(line, sizeof line, id);
     if (a_name) { cat(line, sizeof line, " "); cat(line, sizeof line, a_name); cat(line, sizeof line, "="); fmt_u64(num, a); cat(line, sizeof line, num); }
@@ -268,7 +268,7 @@ static void link_use(long fd) {
 
 static int vsock_accept(void) {
     long fd;
-    while ((fd = SYS4(SYS_ACCEPT4, vsock_lfd, 0, 0, 0)) == -EINTR_) { }
+    while ((fd = SYS4(SYS_ACCEPT4, vsock_lfd, 0, 0, SOCK_CLOEXEC)) == -EINTR_) { }
     if (fd < 0) return -1;
     SYS2(SYS_DUP2, fd, 0);
     SYS2(SYS_DUP2, fd, 1);
@@ -279,7 +279,7 @@ static int vsock_accept(void) {
 static int vsock_listen(const char *spec) {
     u32 port = VSOCK_DEFAULT_PORT;
     if (spec[0] == ':') for (port = 0, spec++; *spec >= '0' && *spec <= '9'; spec++) port = port * 10 + (u32)(*spec - '0');
-    long fd = SYS3(SYS_SOCKET, AF_VSOCK, 1 /* SOCK_STREAM */, 0);
+    long fd = SYS3(SYS_SOCKET, AF_VSOCK, 1 /* SOCK_STREAM */ | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct { unsigned short family, reserved; u32 port, cid; u8 zero[4]; } sa = { AF_VSOCK, 0, port, VMADDR_CID_ANY, { 0 } };
     if (SYS3(SYS_BIND, fd, &sa, sizeof sa) < 0 || SYS2(SYS_LISTEN, fd, 1) < 0) { SYS1(SYS_CLOSE, fd); return -1; }
@@ -290,7 +290,7 @@ static int vsock_listen(const char *spec) {
 /* "agentd.link=" from the kernel command line, or NULL. */
 static const char *cmdline_link(char *buf, size_t cap) {
     static const char key[] = "agentd.link=";
-    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY);
+    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
     long n = SYS3(SYS_READ, fd, buf, cap - 1);
     SYS1(SYS_CLOSE, fd);
@@ -316,7 +316,7 @@ static int rx_credit;
 
 static int cmdline_has(const char *word) {
     char buf[512];
-    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY);
+    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     long n = SYS3(SYS_READ, fd, buf, sizeof buf - 1);
     SYS1(SYS_CLOSE, fd);
@@ -1071,6 +1071,14 @@ static void build_env(const struct req *r, char *buf, size_t cap, char **envp) {
     envp[n] = NULL;
 }
 
+/* Closes every descriptor from `first` on (in the child before execve): nothing agentd holds may reach a command, whatever
+ * flags it was opened with. */
+static void close_from(int first) {
+    unsigned long l[2] = { 1024, 1024 };
+    if (SYS2(SYS_GETRLIMIT, RLIMIT_NOFILE, l) < 0 || l[0] > 65536) l[0] = 65536;
+    for (unsigned long fd = (unsigned long)first; fd < l[0]; fd++) SYS1(SYS_CLOSE, fd);
+}
+
 static void set_limit(int res, unsigned long v, unsigned long hard) {
     unsigned long l[2] = { v, hard };
     SYS2(SYS_SETRLIMIT, res, l);
@@ -1078,7 +1086,7 @@ static void set_limit(int res, unsigned long v, unsigned long hard) {
 
 static long count_processes(void) {
     static char dents[1024];
-    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY), n = 0;
+    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC), n = 0;
     if (fd < 0) return 0;
     for (long got; (got = SYS3(SYS_GETDENTS64, fd, dents, sizeof dents)) > 0; )
         for (long off = 0; off < got; ) {
@@ -1102,7 +1110,7 @@ static long launch(struct job *j, const struct req *r, int out_fd, int err_fd) {
 
     build_env(r, envbuf, sizeof envbuf, envp);
     if (r->cwd && r->cwd[0]) {                              /* fail here with a proper error, not in the child */
-        long d = SYS2(SYS_OPEN, r->cwd, O_RDONLY | O_DIRECTORY);
+        long d = SYS2(SYS_OPEN, r->cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (d < 0) return d;
         SYS1(SYS_CLOSE, d);
     }
@@ -1118,6 +1126,7 @@ static long launch(struct job *j, const struct req *r, int out_fd, int err_fd) {
     if (nul >= 0) { SYS2(SYS_DUP2, nul, 0); if (nul > 2) SYS1(SYS_CLOSE, nul); }
     SYS2(SYS_DUP2, out_fd, 1);
     SYS2(SYS_DUP2, err_fd, 2);
+    close_from(3);                                          /* the command gets 0-2 and nothing of agentd's */
     if (r->mem_mb > 0 && r->mem_mb < 4096) set_limit(RLIMIT_AS, (unsigned long)r->mem_mb << 20, (unsigned long)r->mem_mb << 20);
     if (r->cpu_s > 0) set_limit(RLIMIT_CPU, (unsigned long)r->cpu_s, (unsigned long)r->cpu_s + 2);
     if (nproc_limit) set_limit(RLIMIT_NPROC, nproc_limit, nproc_limit);
@@ -1367,7 +1376,7 @@ static long slurp(const char *path, char *buf, size_t cap);
 /* True while a process of group `pgid` is running. A zombie nobody has reaped yet (a member whose parent died: the host's init
  * may not reap at all) is dead and does not count. Reads /proc/<pid>/stat: "pid (comm) S ppid pgrp ..." */
 static int group_running(long pgid) {
-    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY);
+    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return SYS2(SYS_KILL, -pgid, 0) != -3;           /* no procfs: the group exists as long as kill finds it */
     int alive = 0;
     for (;;) {
@@ -1443,7 +1452,7 @@ static int zombie_hits(struct job *j) {
     char path[32] = "/proc/", num[12], buf[320];
     fmt_u(num, (unsigned long)j->pid);
     cat(path, sizeof path, num); cat(path, sizeof path, "/status");
-    long fd = SYS2(SYS_OPEN, path, O_RDONLY);
+    long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 1;                        /* no procfs (host test): reap and report no hits */
     long n = SYS3(SYS_READ, fd, buf, sizeof buf - 1);
     SYS1(SYS_CLOSE, fd);
@@ -1594,7 +1603,7 @@ static void op_job_release(const struct req *r) {
 static u8 file_buf[FILE_CAP];
 
 static long read_at(const char *path, long offset, long limit, long *size) {
-    long fd = SYS2(SYS_OPEN, path, O_RDONLY);
+    long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return fd;
     struct kstat st;
     *size = SYS2(SYS_FSTAT, fd, &st) == 0 ? (long)st.st_size : -1;
@@ -1814,7 +1823,7 @@ static void op_fs_write(const struct req *r) {
     if (plen == 0 || plen >= sizeof upload.path) return fail(r, "ENAMETOOLONG", "path too long", -36);
 
     if (r->append) {
-        long fd = SYS3(SYS_OPEN, r->path, O_WRONLY | O_CREAT | O_APPEND, mode);
+        long fd = SYS3(SYS_OPEN, r->path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode);
         if (fd < 0) return fail(r, NULL, "open failed", fd);
         long rc = write_all((int)fd, r->data, (size_t)n);
         long crc = SYS1(SYS_CLOSE, fd);
@@ -1848,7 +1857,7 @@ static void op_fs_list(const struct req *r) {
     if (!r->path) return bad(r, "missing path");
     size_t plen = slen(r->path);
     if (plen + 258 > sizeof full) return fail(r, "ENAMETOOLONG", "path too long", -36);
-    long fd = SYS2(SYS_OPEN, r->path, O_RDONLY | O_DIRECTORY);
+    long fd = SYS2(SYS_OPEN, r->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return fail(r, NULL, "open failed", fd);
     mcopy(full, r->path, plen);
     if (plen && full[plen - 1] != '/') full[plen++] = '/';
@@ -1960,7 +1969,7 @@ static void op_fs_remove(const struct req *r) {
 /* --- System information ------------------------------------------------------------- */
 
 static long slurp(const char *path, char *buf, size_t cap) {
-    long fd = SYS2(SYS_OPEN, path, O_RDONLY);
+    long fd = SYS2(SYS_OPEN, path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     size_t got = 0;
     while (got + 1 < cap) {
@@ -1999,7 +2008,7 @@ static size_t line_len(const char *s) {
 static char proc_buf[2048];
 
 static void op_sys_ps(const struct req *r) {
-    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY);
+    long fd = SYS2(SYS_OPEN, "/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return fail(r, NULL, "/proc is not available", fd);
     ok_begin(r);
     puts_(",\"processes\":[");
@@ -2590,7 +2599,7 @@ static void link_input(void) {
 static void clean_spill_dir(void) {
     long rc = SYS2(SYS_MKDIR, spill_dir, 0755);
     if (rc < 0 && rc != -17) return;
-    long fd = SYS2(SYS_OPEN, spill_dir, O_RDONLY | O_DIRECTORY);
+    long fd = SYS2(SYS_OPEN, spill_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
     char path[128];
     for (int pass = 0; pass < 1000; pass++) {          /* unlinking moves entries: rescan until empty */
