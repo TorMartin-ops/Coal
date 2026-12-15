@@ -418,6 +418,19 @@ static void switch_to(tcb_t *prev, tcb_t *next) {
         cpu_load_cr3(cr3);
     if (prev) { prev->on_cpu = true; rq.prev = prev; }
     next->on_cpu = true;
+#ifdef COAL_DEBUG_KERNEL
+    {   /* the frame about to be resumed must be one simple_switch or scheduler_make_context wrote: a return address in the kernel
+         * and interrupts off (a stale TLB entry for the stack showed freed memory here) */
+        const struct switch_frame *f = (const struct switch_frame *)next->context;
+        extern char _kernel_text_start[], _kernel_text_end[];
+
+        if (f->ret < (uint64_t)_kernel_text_start || f->ret >= (uint64_t)_kernel_text_end || (f->rflags & 0x200)) {
+            LOG_ERROR("sched: cpu %u switches to tid %u with a bad frame at %p: ret %#lx rflags %#lx", (unsigned)this_cpu()->id,
+                      (unsigned)next->process->pid, (const void *)f, (unsigned long)f->ret, (unsigned long)f->rflags);
+            KERNEL_PANIC_HALT("sched: switch to a corrupt context frame");
+        }
+    }
+#endif
     simple_switch(prev ? &prev->context : &boot_context, next->context);
     scheduler_finish_switch();              /* we are `prev` again, switched back in (by whichever CPU) */
 }

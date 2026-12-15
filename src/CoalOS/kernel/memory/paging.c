@@ -9,6 +9,7 @@
 
 #include <kernel/cpu/ipi.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/sync/spinlock.h>
 #include <kernel/cpu/percpu.h>
 #include <kernel/memory/paging.h>
 #include <kernel/memory/frame.h>
@@ -32,28 +33,47 @@ static inline pte_t *root_of(void *pd) {
     return phys_to_virt((uintptr_t)pd);
 }
 
+/* Every flush below runs its local part and its shootdown with interrupts off. With them on, a clock event could switch the task
+ * out in the middle: (1) the shootdown request is one global (ipi.c) and the task that runs next, here or on the CPU that now has
+ * the big kernel lock, could start its own and overwrite it while targets still owe the first one: they would ack the second and
+ * keep stale entries of the first (seen: a freed kernel stack's frames still mapped on CPU 0; the next task that got that stack
+ * slot ran on another task's freed pages); (2) the task could resume on another CPU that did not do the local flush. */
 void paging_flush_tlb(void) {
+    uintptr_t flags = local_irq_save();
+
     write_cr3(read_cr3());
     if (g_ncpus > 1) tlb_flush_remote(0, true);
+    local_irq_restore(flags);
 }
 
 void paging_flush_tlb_pd(void *pd) {
+    uintptr_t flags = local_irq_save();
+
     write_cr3(read_cr3());
     if (g_ncpus > 1) tlb_flush_remote_pd((uintptr_t)pd, 0, true);
+    local_irq_restore(flags);
 }
 
 void paging_invalidate_page_pd(void *pd, void *vaddr) {
+    uintptr_t flags = local_irq_save();
+
     asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
-    if (g_ncpus <= 1) return;
-    if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote((uintptr_t)vaddr, false);     /* kernel mappings (stacks) are in every address space */
-    else tlb_flush_remote_pd((uintptr_t)pd, (uintptr_t)vaddr, false);
+    if (g_ncpus > 1) {
+        if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote((uintptr_t)vaddr, false);     /* kernel mappings (stacks) are in every address space */
+        else tlb_flush_remote_pd((uintptr_t)pd, (uintptr_t)vaddr, false);
+    }
+    local_irq_restore(flags);
 }
 
 void paging_invalidate_range_pd(void *pd, void *vaddr, uint32_t pages) {
+    uintptr_t flags = local_irq_save();
+
     for (uint32_t i = 0; i < pages; i++) asm volatile("invlpg (%0)" : : "r"((uintptr_t)vaddr + (uintptr_t)i * PAGE_SIZE) : "memory");
-    if (g_ncpus <= 1) return;
-    if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote_range((uintptr_t)vaddr, pages);
-    else tlb_flush_remote_pd_range((uintptr_t)pd, (uintptr_t)vaddr, pages);
+    if (g_ncpus > 1) {
+        if ((uintptr_t)vaddr >= USER_SPACE_MAX) tlb_flush_remote_range((uintptr_t)vaddr, pages);
+        else tlb_flush_remote_pd_range((uintptr_t)pd, (uintptr_t)vaddr, pages);
+    }
+    local_irq_restore(flags);
 }
 
 /* Past this many pages one full flush is cheaper than an invlpg per page (here and on every CPU it reaches). */
@@ -64,13 +84,19 @@ void paging_flush_user_range_pd(void *pd, uintptr_t vaddr, uint32_t pages) {
         paging_invalidate_range_pd(pd, (void *)vaddr, pages);
         return;
     }
+    uintptr_t flags = local_irq_save();
+
     if (!((read_cr3() ^ (uintptr_t)pd) & ~0xFFFul)) write_cr3(read_cr3());
     if (g_ncpus > 1) tlb_flush_remote_pd((uintptr_t)pd, 0, true);
+    local_irq_restore(flags);
 }
 
 void paging_invalidate_page(void *vaddr) {
+    uintptr_t flags = local_irq_save();
+
     asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
     if (g_ncpus > 1) tlb_flush_remote((uintptr_t)vaddr, false);
+    local_irq_restore(flags);
 }
 
 /* The table that `entry` points to, allocating a zeroed one if absent and `create` is set. The kernel is preemptible and
@@ -196,7 +222,12 @@ int paging_unmap_range(void *pd, uintptr_t vaddr, size_t size) {
                 /* Unlinked first, then every CPU with this address space flushes (also those only marked stale while they wait for the big
                  * kernel lock, and those whose page walk cached the entry after the pages' shootdown), then the frame goes back. */
                 *pde = 0;
-                if (g_ncpus > 1) tlb_flush_remote_pd_all_cpus((uintptr_t)pd);
+                if (g_ncpus > 1) {
+                    uintptr_t f = local_irq_save();
+
+                    tlb_flush_remote_pd_all_cpus((uintptr_t)pd);
+                    local_irq_restore(f);
+                }
                 put_frame(table);
             }
         }

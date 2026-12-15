@@ -72,7 +72,21 @@ void ipi_stop_others(void) {
         if (i != this_cpu()->id && (g_ipi_mask & (1u << i))) lapic_send_ipi(g_cpus[i].apic_id, IPI_STOP);
 }
 
+/* Callers run with interrupts off from choosing the targets to the last ack (paging.c): one request at a time, under the big
+ * kernel lock. The debug kernel checks both, and that no earlier request is still outstanding. */
 static void tlb_shoot(uint32_t others, uintptr_t vaddr, bool all, uint32_t pages) {
+#ifdef COAL_DEBUG_KERNEL
+    uint64_t rf;
+
+    asm volatile("pushfq; popq %0" : "=r"(rf));
+    if (rf & 0x200) KERNEL_PANIC_HALT("tlb: shootdown with interrupts on (a switch in the middle loses the request)");
+    if (g_ncpus > 1 && !bkl_held()) KERNEL_PANIC_HALT("tlb: shootdown without the big kernel lock");
+    if (__atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE)) {
+        KLOG_ERROR("tlb", "cpu %u starts a shootdown while request %#lx (%u pages) still waits for cpus %#x", (unsigned)this_cpu()->id,
+                   (unsigned long)g_req_addr, g_req_pages, g_req_pending);
+        KERNEL_PANIC_HALT("tlb: a second shootdown would overwrite one that is outstanding");
+    }
+#endif
     if (!others) return;
     g_req_addr = vaddr;
     g_req_all = all;
