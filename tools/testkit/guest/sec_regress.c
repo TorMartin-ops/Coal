@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <netinet/in.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -210,12 +211,92 @@ static void recvmsg_name(void) {
     }
 }
 
+/* The vDSO and vvar pages are shared by every process. Whatever one process does to its own mapping of them (mprotect,
+ * mremap, mremap together with the stack below, madvise), a process started afterwards sees the original vDSO bytes.
+ * Linux lets mprotect succeed and gives the writer a private copy; Coal refuses: both keep the shared frames intact. */
+static const char *self_path;
+
+static int vdso_byte(void) {                                       /* byte 9 of the vDSO's ELF header: padding, unused */
+    const unsigned char *v = (const unsigned char *)getauxval(AT_SYSINFO_EHDR);
+    return v ? v[9] : -1;
+}
+
+static int helper(const char *mode) {                              /* runs in a child process; prints one line */
+    unsigned char *v = (unsigned char *)getauxval(AT_SYSINFO_EHDR);
+    if (!strcmp(mode, "peek")) { printf("%d\n", vdso_byte()); return 0; }
+    if (!v) { printf("novdso\n"); return 0; }
+    if (!strcmp(mode, "protect")) {
+        int ok = 0;
+        if (mprotect(v, PAGE, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) { v[9] ^= 0x5a; ok = 1; }
+        if (mprotect(v - PAGE, PAGE, PROT_READ | PROT_WRITE) == 0) { v[-PAGE] ^= 0x5a; ok |= 2; }   /* vvar, just below on Coal */
+        printf("protect %d\n", ok);
+    } else if (!strcmp(mode, "move") || !strcmp(mode, "merge")) {
+        unsigned char *from = !strcmp(mode, "move") ? v : v - 2 * PAGE;       /* merge: stack page, vvar, vdso */
+        size_t len = !strcmp(mode, "move") ? PAGE : 3 * PAGE;
+        unsigned char *to = mremap(from, len, len, MREMAP_MAYMOVE);
+        int wrote = 0;
+        if (to != MAP_FAILED && mprotect(to, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+            to[len - PAGE + 9] ^= 0x5a;                            /* the vDSO page's byte, wherever it went */
+            wrote = 1;
+        }
+        printf("%s %d %d\n", mode, to != MAP_FAILED, wrote);
+    } else if (!strcmp(mode, "zap")) {
+        printf("zap %d\n", madvise(v, PAGE, MADV_DONTNEED));
+    }
+    return 0;
+}
+
+static int run_helper(const char *mode, char *out, size_t cap) {
+    int pfd[2];
+    if (pipe(pfd)) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[] = { (char *)self_path, "--helper", (char *)mode, NULL }, *envp[] = { NULL };
+        dup2(pfd[1], 1);
+        close(pfd[0]);
+        execve(self_path, argv, envp);
+        _exit(127);
+    }
+    close(pfd[1]);
+    size_t n = 0;
+    for (ssize_t r; n + 1 < cap && (r = read(pfd[0], out + n, cap - 1 - n)) > 0;) n += (size_t)r;
+    out[n] = 0;
+    close(pfd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return status;
+}
+
+static void vdso_shared_frames(void) {
+    char out[64];
+    int before = vdso_byte();
+    if (before < 0) { printf("  (no vDSO: skipped)\n"); return; }
+
+    unsigned char *v = (unsigned char *)getauxval(AT_SYSINFO_EHDR);
+    errno = 0;
+    int r = mprotect(v, PAGE, PROT_READ | PROT_WRITE);              /* in this process: refused, or a private copy */
+    CHECK(r == 0 || errno == EACCES || errno == EINVAL);     /* EINVAL: hosts that refuse it outright */
+    if (r == 0) mprotect(v, PAGE, PROT_READ | PROT_EXEC);
+
+    static const char *const modes[] = { "protect", "move", "merge", "zap" };
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        CHECK(run_helper(modes[i], out, sizeof out) == 0);
+        CHECK(!strncmp(out, modes[i], strlen(modes[i])) || !strcmp(out, "novdso\n"));
+        CHECK(run_helper("peek", out, sizeof out) == 0);
+        CHECK(atoi(out) == before);                                 /* a new process: the original bytes */
+        CHECK(vdso_byte() == before);                               /* and this one too */
+    }
+}
+
 int main(int argc, char **argv) {
+    self_path = argv[0];
+    if (argc > 2 && !strcmp(argv[1], "--helper")) { setvbuf(stdout, NULL, _IONBF, 0); return helper(argv[2]); }
     if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
     RUN(mprotect_max_rights);
     RUN(elf_segment_bytes);
     RUN(mmap_opath);
     RUN(recvmsg_name);
+    RUN(vdso_shared_frames);
     REPORT("sec_regress");
 }

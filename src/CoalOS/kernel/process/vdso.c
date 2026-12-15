@@ -43,7 +43,8 @@ void vdso_republish(void) {
 }
 
 int vdso_map(mm_struct_t *mm) {
-    if (!insert_vma(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, VM_READ | VM_EXEC | VM_USER)) return -ENOMEM;
+    /* The frames are shared by every process: the mapping can never be made writable (mprotect, mremap refuse). */
+    if (!insert_vma(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, VM_READ | VM_EXEC | VM_USER | VM_NOMAYWRITE)) return -ENOMEM;
     mm_name_range(mm, VVAR_BASE, VDSO_BASE + PAGE_SIZE, mm_intern_name("[vdso]"), 0);
 
     get_frame(vvar_frame);

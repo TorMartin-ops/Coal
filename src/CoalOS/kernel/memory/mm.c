@@ -378,6 +378,17 @@ static void vma_split(mm_struct_t *mm, vma_struct_t *v, uintptr_t addr, vma_stru
     vma_link(mm, upper);
 }
 
+/* A present PTE about to become writable in a private mapping: if other address spaces map the same frame (the vDSO, a
+ * page-cache frame, a page shared since fork), it is made copy-on-write instead of writable, so the write fault copies it.
+ * Only shared mappings (VM_SHARED) write through to a frame others see. */
+static uint64_t guard_shared_frame(const vma_struct_t *v, uint64_t pte) {
+    if (!(pte & PAGE_RW) || (v && (v->vm_flags & VM_SHARED)))
+        return pte;
+    if (get_frame_refcount(pte & PAGING_ADDR_MASK) <= 1)
+        return pte;
+    return (pte & ~(uint64_t)PAGE_RW) | PAGE_COW;
+}
+
 int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_flags) {
     uintptr_t end = start + PAGE_ALIGN_UP(length);
     if (!mm || (start & PAGING_OFFSET_MASK) || end < start || !user_range_ok(start, end))
@@ -437,7 +448,7 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
             }
             /* A shared file page that is not writable yet stays so: the write fault makes it writable and marks it dirty. */
             bool clean_shared = pv && pv->inode && (pv->vm_flags & VM_SHARED) && !(*pte & PAGE_RW);
-            pte_t old = *pte, now = keep | (cow || clean_shared ? prot & ~PAGE_RW : prot);
+            pte_t old = *pte, now = guard_shared_frame(pv, keep | (cow || clean_shared ? prot & ~PAGE_RW : prot));
 
             *pte = now;
             if (((old & ~now) & (PAGE_PRESENT | PAGE_RW | PAGE_USER)) || ((now & ~old) & PAGE_NX)) {
@@ -947,7 +958,7 @@ intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, 
         vma_struct_t *w = rbtree_find_vma(mm->vma_tree.root, a);
         if (!w)
             rc = -EFAULT;
-        else if (w->vm_flags & (VM_SHARED | VM_FILEMAP))
+        else if (w->vm_flags & (VM_SHARED | VM_FILEMAP | VM_NOMAYWRITE))
             rc = -EINVAL;
         else
             a = w->vm_end;
