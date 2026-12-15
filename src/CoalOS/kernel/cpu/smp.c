@@ -71,6 +71,11 @@ void smp_init(void) {
     }
     LOG_INFO("%u of %u CPUs up", up, (unsigned)want);
     if (up > 1) {
+        char w[24];
+        uint64_t n;
+
+        if (cmdline_get("coal.bkl_wrap", 0, w, sizeof w) && cmdline_number(w, NULL, &n) && n && n <= 0xFFFFFFFFu)
+            g_bkl_first_ticket = (uint32_t)(0u - (uint32_t)n);      /* test option: the ticket counter wraps after n acquisitions */
         bkl_go_smp(up);                         /* ticket mode: this CPU keeps the lock as ticket 0 */
         __atomic_store_n(&g_smp_go, 1, __ATOMIC_RELEASE);
     }

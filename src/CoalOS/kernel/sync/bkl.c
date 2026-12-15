@@ -33,12 +33,16 @@ volatile uint32_t g_bkl_next, g_bkl_serving;
 static volatile uint32_t g_bkl_handed;
 #endif
 
-/* The boot CPU holds the lock without a ticket while it is alone. When the others start it takes ticket 0 for it. */
+/* The ticket the boot CPU takes when the others start: 0, or close to the wrap with coal.bkl_wrap= (smp.c), so that a test
+ * crosses 0xFFFFFFFF -> 0 soon after boot. */
+uint32_t g_bkl_first_ticket;
+
+/* The boot CPU holds the lock without a ticket while it is alone. When the others start it takes the first ticket for it. */
 void bkl_go_smp(uint32_t ncpus) {
     this_cpu()->bkl_held = 2;
     g_bkl_stat[this_cpu()->id].since = g_bkl_t0 = tsc();
-    g_bkl_next = 1;
-    g_bkl_serving = 0;
+    g_bkl_next = g_bkl_first_ticket + 1;
+    g_bkl_serving = g_bkl_first_ticket;
     __atomic_store_n(&g_ncpus, ncpus, __ATOMIC_RELEASE);
 }
 
@@ -55,7 +59,10 @@ void bkl_init_boot(void) {
 #define BKL_SPIN_BEFORE_HALT 100
 #define TPR_IPIS_ONLY        0xE0           /* class 0xE: vectors 0x00-0xEF held back, the IPIs (0xF0-0xF3) pass */
 
-static volatile uint32_t g_bkl_sleeper[MAX_CPUS];    /* ticket + 1 a halted CPU waits for, 0: not halted */
+/* The ticket a halted CPU waits for, with BKL_HALTED set; 0: not halted. The flag is outside the 32 ticket bits, so every ticket,
+ * 0xFFFFFFFF included, is told apart from "not halted". */
+#define BKL_HALTED (1ull << 32)
+static volatile uint64_t g_bkl_sleeper[MAX_CPUS];
 uint64_t g_bkl_halts;                                /* waits that halted (/proc/bklstat), summed loosely */
 
 static void bkl_wait(struct percpu *cpu, uint32_t my) {
@@ -69,7 +76,7 @@ static void bkl_wait(struct percpu *cpu, uint32_t my) {
             continue;
         }
         lapic_set_tpr(TPR_IPIS_ONLY);
-        __atomic_store_n(&g_bkl_sleeper[cpu->id], my + 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&g_bkl_sleeper[cpu->id], BKL_HALTED | my, __ATOMIC_SEQ_CST);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);            /* against bkl_unlock: store serving, fence, load sleeper */
         if (__atomic_load_n(&g_bkl_serving, __ATOMIC_ACQUIRE) != my) {
             __atomic_fetch_add(&g_bkl_halts, 1, __ATOMIC_RELAXED);
@@ -128,7 +135,7 @@ void bkl_unlock(void) {
         __atomic_store_n(&g_bkl_serving, next, __ATOMIC_RELEASE);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);            /* against bkl_wait: store sleeper, fence, load serving */
         for (uint32_t i = 0; i < MAX_CPUS; i++)
-            if (__atomic_load_n(&g_bkl_sleeper[i], __ATOMIC_RELAXED) == next + 1) { lapic_send_ipi(g_cpus[i].apic_id, IPI_KICK); break; }
+            if (__atomic_load_n(&g_bkl_sleeper[i], __ATOMIC_RELAXED) == (BKL_HALTED | next)) { lapic_send_ipi(g_cpus[i].apic_id, IPI_KICK); break; }
     }
 }
 

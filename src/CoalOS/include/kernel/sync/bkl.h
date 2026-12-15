@@ -33,6 +33,8 @@ void bkl_relax(void);
 /** The boot CPU, which holds the lock, switches it to ticket mode and publishes the CPU count (call with interrupts off, before the
  *  other CPUs are told to go). */
 void bkl_go_smp(uint32_t ncpus);
+extern uint32_t g_bkl_first_ticket;      /* the ticket bkl_go_smp starts at (coal.bkl_wrap=N: N tickets before the wrap) */
+extern volatile uint32_t g_bkl_next;     /* the next ticket to be taken (/proc/bklstat) */
 
 /** Text of /proc/bklstat: CPUs, TSC ticks since the lock went to ticket mode, ticks held and waited (summed over CPUs), acquisitions. */
 struct bkl_totals { uint64_t wall, held, wait, acquires; };

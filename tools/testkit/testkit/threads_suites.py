@@ -12,6 +12,7 @@ SRC = os.path.join(os.path.dirname(HERE), "guest")
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
 PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "bkl_pingpong", "pipe_writers", "sleep_spurious", "futex_fork", "tlb_cow", "tlb_unmap", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file", "sec_regress"]
 LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
+BKL_WRAP = 20000                       # tickets between the boot CPU's first ticket and the wrap (coal.bkl_wrap=)
 FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]
 
 
@@ -59,6 +60,12 @@ def tests():
     out.append(Test("threads", "sched_fair_share_musl", guest=GuestSpec(argv=[path, "share"], files=files, budget_s=300),
                     deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", "musl-gcc"),
                     expect=r"sched_fair: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    for libc in LIBCS:                  # the lock's ticket counter wraps under contention (run with --smp 2 and 4); timing: not deterministic
+        path = "/thr/bkl_wrap_%s" % libc
+        files = Files(lambda l=libc, g=path: {g: _build("bkl_wrap", l)})
+        out.append(Test("threads", "bkl_wrap_%s" % libc, guest=GuestSpec(argv=[path], files=files, budget_s=300, cmdline=["coal.bkl_wrap=%d" % BKL_WRAP]),
+                        deterministic=False, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
+                        expect=r"bkl_wrap: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     for fs in ("ext2", "fat"):          # the same file mappings on the root file systems (an ext2 volume must pass e2fsck afterwards)
         for libc in LIBCS:
             path = "/thr/mmap_file_%s" % libc
