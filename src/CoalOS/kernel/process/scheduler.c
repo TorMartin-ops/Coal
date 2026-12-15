@@ -813,6 +813,8 @@ static void pp_wake_here(tcb_t *t) {
     enqueue_task(t, false);
 }
 
+volatile uint64_t g_pp_rounds;
+
 long scheduler_pingpong_test(uint32_t ms) {
     uintptr_t flags = local_irq_save();
     tcb_t *self = g_current;
@@ -828,6 +830,7 @@ long scheduler_pingpong_test(uint32_t ms) {
     } else {
         g_pp.end = clock_ns() + (uint64_t)(ms > 10000 ? 10000 : ms) * 1000000ull;
         g_pp.left = 2;
+        g_bkl_wait_rounds_max = 0;              /* /proc/bklstat pingpong_wait_rounds: this ping-pong's */
     }
     for (;;) {
         while (g_pp.turn != me && !g_pp.done) {
@@ -836,6 +839,7 @@ long scheduler_pingpong_test(uint32_t ms) {
         }
         if (g_pp.done) break;
         rounds++;
+        __atomic_fetch_add(&g_pp_rounds, 1, __ATOMIC_RELEASE);
         if (clock_ns() >= g_pp.end) g_pp.done = true;
         g_pp.turn = 1 - me;
         pp_wake_here(g_pp.t[1 - me]);

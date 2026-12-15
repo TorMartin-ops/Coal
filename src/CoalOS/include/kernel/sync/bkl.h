@@ -40,6 +40,11 @@ extern volatile uint32_t g_bkl_next;     /* the next ticket to be taken (/proc/b
 struct bkl_totals { uint64_t wall, held, wait, acquires; };
 void bkl_stat_get(struct bkl_totals *t);
 extern uint64_t g_bkl_halts;             /* waits that halted until their ticket came up (bkl_lock) */
+/* The kernel's ping-pong test hook (scheduler_pingpong_test) counts its rounds in g_pp_rounds; bkl_lock keeps the most rounds
+ * that went by while one CPU waited for its ticket, since the last ping-pong started (/proc/bklstat pingpong_wait_rounds). A
+ * count of hand-overs, not a time: a host that does not run a vCPU for a second changes times, not this. */
+extern volatile uint64_t g_pp_rounds;
+extern uint64_t g_bkl_wait_rounds_max;
 
 /** Marks the boot CPU as the owner from the first instruction of the kernel. */
 void bkl_init_boot(void);

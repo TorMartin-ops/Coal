@@ -6,6 +6,7 @@
 #include <kernel/drivers/timer/lapic.h>
 
 uint32_t g_ncpus = 1;
+uint64_t g_bkl_wait_rounds_max;
 
 /* Statistics (/proc/bklstat), in TSC ticks, kept per CPU by the CPU itself while it holds the lock or waits for it. */
 struct bkl_stat { uint64_t held, wait, acquires, since; } g_bkl_stat[MAX_CPUS];
@@ -93,9 +94,12 @@ void bkl_lock(void) {
     if (g_ncpus > 1) {
         __atomic_store_n(&cpu->bkl_waiting, 1, __ATOMIC_SEQ_CST);     /* before the ticket: see tlb_targets() */
         uint32_t my = __atomic_fetch_add(&g_bkl_next, 1, __ATOMIC_RELAXED);
-        uint64_t t0 = tsc();
+        uint64_t t0 = tsc(), r0 = __atomic_load_n(&g_pp_rounds, __ATOMIC_ACQUIRE);
 
         bkl_wait(cpu, my);
+        uint64_t waited = __atomic_load_n(&g_pp_rounds, __ATOMIC_ACQUIRE) - r0;
+
+        if (waited > g_bkl_wait_rounds_max) g_bkl_wait_rounds_max = waited;     /* under the lock now */
 #ifdef COAL_DEBUG_KERNEL
         if (__atomic_load_n(&g_bkl_handed, __ATOMIC_ACQUIRE) != my) {
             KLOG_ERROR("bkl", "cpu %u got ticket %u, but bkl_unlock last handed over %u: released without bkl_unlock (no kick)",
