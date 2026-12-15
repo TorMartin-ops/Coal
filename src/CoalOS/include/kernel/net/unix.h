@@ -47,11 +47,10 @@ int  unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len);
 int  unix_msg_limit(sys_file_t *sf, size_t *limit);
 /**
  * Descriptor cycles. A socket that is only reachable through descriptors in flight is garbage. It can appear only when
- * a holder of a socket's open file goes away: unix_gc_watch() says before the drop whether that is a case to look at,
- * unix_gc_note() records it afterwards, and unix_gc() frees what only the queues keep alive.
+ * a holder of a socket's open file goes away: unix_put_ref() drops a reference to a socket's open file (true: it was
+ * the last, the caller closes it) and notes whether a pass is needed, and unix_gc() frees what only the queues keep alive.
  */
-bool unix_gc_watch(sys_file_t *sf);
-void unix_gc_note(void);
+bool unix_put_ref(sys_file_t *sf);
 void unix_gc(void);
 void unix_ctl_release(struct unix_ctl *ctl);
 

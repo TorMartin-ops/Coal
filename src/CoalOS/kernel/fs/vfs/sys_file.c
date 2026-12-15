@@ -20,11 +20,11 @@ sys_file_t *sys_file_ref(sys_file_t *sf) {
 }
 
 int sys_file_put(sys_file_t *sf) {
-    bool in_flight = unix_gc_watch(sf);                 /* asked while this reference still keeps sf alive */
     int rc;
 
-    if (__atomic_fetch_sub(&sf->dups, 1, __ATOMIC_ACQ_REL) > 0) {
-        if (in_flight) unix_gc_note();                  /* the other holders may all be queued messages now */
+    if (unix_is_socket(sf)) {                           /* the other holders may all be queued messages now */
+        if (!unix_put_ref(sf)) return 0;
+    } else if (__atomic_fetch_sub(&sf->dups, 1, __ATOMIC_ACQ_REL) > 0) {
         return 0;
     }
     rc = vfs_close(sf->vfs_file);

@@ -200,6 +200,45 @@ static void test_scm_chain(void) {
     CHECK(next_free_fd() == base);
 }
 
+/* A listener whose descriptor rides in the queue of a connection still waiting in its own accept queue: only that
+ * queue keeps it, so the pair is a cycle the collector frees (the name becomes free); while another descriptor of the
+ * listener is open nothing is freed, and accepting the connection hands the listener back. */
+static void test_scm_listener_cycle(void) {
+    for (int keep = 0; keep < 2; keep++) {
+        int l = unix_listener("scm-lcycle", 4), c = unix_client("scm-lcycle"), d = keep ? dup(l) : -1, again;
+        struct { struct k_cmsg h; int fd, pad; } cm = { { 20, SOL_SOCKET, 1 }, l, 0 };
+
+        CHECK(l >= 0 && c >= 0 && (!keep || d >= 0));
+        CHECK(send_ctl(c, &cm, sizeof cm) == 1);               /* into the queue of the connection not yet accepted */
+        close(l);
+        close(c);
+        again = unix_listener("scm-lcycle", 4);
+        CHECK(keep ? again < 0 : again >= 0);                   /* freed only when nothing else held the listener */
+        if (again >= 0) close(again);
+        if (!keep) continue;
+        {
+            int a = (int)__sc(SYS_ACCEPT4, d, 0, 0, 0, 0), got = -1;
+            union { struct { struct k_cmsg h; int fd, pad; } c; char raw[64]; } u;
+            char byte;
+            struct k_iov iov = { &byte, 1 };
+            struct k_msghdr m = { 0, 0, &iov, 1, &u, sizeof u, 0 };
+
+            memset(&u, 0, sizeof u);
+            CHECK(a >= 0 && __sc(SYS_RECVMSG, a, (long)&m, 0, 0, 0) == 1 && u.c.h.type == 1);
+            got = u.c.fd;
+            CHECK(got >= 0);
+            close(a);
+            close(d);
+            again = unix_listener("scm-lcycle", 4);
+            CHECK(again < 0);                                   /* the received descriptor still holds it */
+            close(got);
+            again = unix_listener("scm-lcycle", 4);
+            CHECK(again >= 0);
+            if (again >= 0) close(again);
+        }
+    }
+}
+
 //============================================================================
 // H1, H2: rt_sigreturn with a frame the program forged
 //============================================================================
@@ -672,7 +711,7 @@ typedef void (*test_fn)(void);
 int main(int argc, char **argv) {
     static const struct { const char *name; test_fn fn; } tests[] = {
         { "accept_emfile", test_accept_emfile }, { "socketpair_emfile", test_socketpair_emfile },
-        { "cmsg_wrap", test_cmsg_wrap }, { "scm_chain", test_scm_chain },
+        { "cmsg_wrap", test_cmsg_wrap }, { "scm_chain", test_scm_chain }, { "scm_listener_cycle", test_scm_listener_cycle },
         { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race }, { "clone_live_bases", test_clone_live_bases },
         { "fpu_sigreturn_race", test_fpu_sigreturn_race },
         { "virtio_liar", test_virtio_liar }, { "nmi_in_log", test_nmi_in_log }, { "vsock_connect_leak", test_vsock_connect_leak },

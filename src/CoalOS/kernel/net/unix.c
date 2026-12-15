@@ -80,11 +80,16 @@ struct usock {
     struct usock *all_next;             /* abstract-name list link, only while hashed */
     struct usock *free_next;            /* link while waiting to be freed */
     unsigned acc_cap;
-    struct usock *list_next, *list_prev;    /* every socket, for the collector */
-    struct usock *gc_stack;
-    sys_file_t *gc_sf;
-    unsigned gc_in;                         /* descriptors of this socket queued in messages (collector scratch) */
-    bool gc_live, gc_acc;
+    /* Descriptor cycles (under unix_lock). inflight counts the references to this socket's open file held by queued
+     * messages; while it is not 0 the socket is on the in-flight list. gc_host is the socket whose queue holds the one
+     * such reference when inflight is 1 and that is known, else NULL. */
+    unsigned inflight;
+    struct usock *gc_next, *gc_prev, *gc_host;
+    sys_file_t *gc_sf;                      /* the open file the queued references are to */
+    bool pending;                           /* a connection in a listener's accept queue: no open file yet */
+    struct usock *gc_stack, *gc_cnext;      /* collector scratch */
+    unsigned gc_cnt;
+    bool gc_cand, gc_live;
     uint32_t seq;                           /* readiness changes of this socket, for edge-triggered epoll (under unix_lock) */
 };
 
@@ -98,9 +103,8 @@ static bool unix_ready;
 static struct usock *abstract_names;
 static unsigned autobind_next;
 static vfs_driver_t unixfs;
-static struct usock *all_socks;
-static unsigned queued_fd_msgs;         /* descriptor-carrying messages queued at the last collection, plus those queued since: a hint */
-static unsigned gc_dirty;               /* a socket that descriptors in flight keep alive lost a descriptor since the last pass */
+static struct usock *inflight_socks;    /* the sockets with inflight != 0 */
+static unsigned gc_dirty;               /* a socket in flight lost a holder and may be garbage now */
 
 static void init_once(void) {
     if (!unix_ready) { spinlock_init(&unix_lock); unix_ready = true; }
@@ -116,6 +120,41 @@ static struct usock *sock_from(sys_file_t *sf) {
 }
 
 bool unix_is_socket(sys_file_t *sf) { return sock_from(sf) != NULL; }
+
+/* The descriptors of message m enter (host's queue holds it now) or leave the queues: when it is queued, dequeued or
+ * drained, or its descriptors are handed to a receiver. Keeps every socket's inflight count exact. */
+static void inflight_add_locked(struct usock *host, struct umsg *m) {
+    for (int i = 0; i < m->nfiles; i++) {
+        struct usock *s = sock_from(m->files[i]);
+
+        if (!s || s->inflight++) continue;
+        s->gc_host = host;
+        s->gc_sf = m->files[i];
+        s->gc_prev = NULL;
+        s->gc_next = inflight_socks;
+        if (inflight_socks) inflight_socks->gc_prev = s;
+        inflight_socks = s;
+    }
+}
+
+static void inflight_del_locked(struct usock *host, struct umsg *m) {
+    for (int i = 0; i < m->nfiles; i++) {
+        struct usock *s = sock_from(m->files[i]);
+
+        if (!s) continue;
+        if (--s->inflight) {
+            if (s->gc_host == host) s->gc_host = NULL;        /* the one left may be anywhere */
+            continue;
+        }
+        s->gc_host = NULL;
+        if (s->gc_prev) s->gc_prev->gc_next = s->gc_next; else inflight_socks = s->gc_next;
+        if (s->gc_next) s->gc_next->gc_prev = s->gc_prev;
+    }
+}
+
+static void inflight_del_all_locked(struct usock *host, struct umsg *m) {
+    for (; m; m = m->next) inflight_del_locked(host, m);
+}
 
 static struct ucred my_cred(void) {
     pcb_t *p = get_current_process();
@@ -170,22 +209,13 @@ static struct usock *usock_new(int type) {
     u->type = (uint8_t)type;
     u->rcvbuf = u->sndbuf = DEFAULT_BUF;
     u->owncred = my_cred();
-    {
-        uintptr_t fl = lock();
-
-        u->list_next = all_socks;
-        if (all_socks) all_socks->list_prev = u;
-        all_socks = u;
-        unlock(fl);
-    }
     return u;
 }
 
 static void usock_free(struct usock *u) {
     uintptr_t fl = lock();
 
-    if (u->list_prev) u->list_prev->list_next = u->list_next; else all_socks = u->list_next;
-    if (u->list_next) u->list_next->list_prev = u->list_prev;
+    inflight_del_all_locked(u, u->rxq);         /* a connection never accepted keeps what the client sent */
     unlock(fl);
     free_list(u->rxq);
     kfree(u->accq);
@@ -588,6 +618,7 @@ int unix_connect(sys_file_t *sf, const void *addr, size_t len) {
             srv->rcvbuf = t->rcvbuf;
             srv->sndbuf = t->sndbuf;
             t->accq[t->acc_n++] = srv;             /* the queue owns the creation reference */
+            srv->pending = true;
             touch(t); touch(me);
             srv = NULL;
             rc = 0;
@@ -623,6 +654,7 @@ int unix_accept(sys_file_t *sf, int flags, void *addr, size_t *alen) {
         if (u->acc_n) {
             n = u->accq[0];
             memmove(u->accq, u->accq + 1, sizeof(*u->accq) * --u->acc_n);
+            n->pending = false;
             break;
         }
         if (u->nonblock) { rc = -EAGAIN; break; }
@@ -754,7 +786,7 @@ static ssize_t usend(struct usock *u, const void *buf, size_t len, int flags, co
             t->rx_bytes += n;
             t->rx_count++;
             touch(t); touch(u);
-            if (m->nfiles) __atomic_fetch_add(&queued_fd_msgs, 1, __ATOMIC_RELAXED);
+            inflight_add_locked(t, m);
             m = NULL;
         }
         unlock(fl);
@@ -788,6 +820,7 @@ static void dequeue_locked(struct usock *u, struct umsg ***dead_tail) {
     u->rxq = m->next;
     if (!u->rxq) u->rxq_tail = NULL;
     u->rx_count--;
+    inflight_del_locked(u, m);
     touch2(u);
     m->next = NULL;
     **dead_tail = m;
@@ -810,6 +843,7 @@ static size_t stream_take(struct usock *u, uint8_t *out, size_t room, struct uni
         total += n;
         if (ctl && (u->passcred || ctl->has_cred) && !ctl->has_cred) { ctl->cred = m->cred; ctl->has_cred = true; }
         if (ctl && first && m->nfiles && !peek) {
+            inflight_del_locked(u, m);
             memcpy(ctl->files, m->files, sizeof(*m->files) * (size_t)m->nfiles);
             ctl->nfiles = m->nfiles;
             m->nfiles = 0;
@@ -866,6 +900,7 @@ static ssize_t urecv(struct usock *u, void *buf, size_t len, int flags, void *ad
                 if (ctl) {
                     if (u->passcred || ctl->has_cred) { ctl->cred = m->cred; ctl->has_cred = true; }
                     if (m->nfiles && !peek) {
+                        inflight_del_locked(u, m);
                         memcpy(ctl->files, m->files, sizeof(*m->files) * (size_t)m->nfiles);
                         ctl->nfiles = m->nfiles;
                         m->nfiles = 0;
@@ -1022,88 +1057,114 @@ int unix_getopt(sys_file_t *sf, int level, int name, void *val, size_t *len) {
 
 /* A socket that is only reachable through a message queued on a socket that is itself only reachable that way
  * (an SCM_RIGHTS cycle, or a socket sent over itself) keeps its descriptor alive forever. The collector finds such
- * sockets in the way Linux does: a socket whose open file is held only by queued messages is a candidate; sockets
- * reachable from anything else (a descriptor, a listener's accept queue) are live, and so is every socket whose
- * descriptor sits in the queue of a live socket. The messages queued on the rest are dropped, which releases the
- * descriptors and lets the sockets close. */
-
-static struct usock *sock_of_file(sys_file_t *f) {
-    vnode_t *v = f->vfs_file->vnode;
-
-    return v->fs_driver == &unixfs ? v->data : NULL;
-}
+ * sockets in the way Linux does, over the in-flight sockets only: a candidate is a socket whose open file is held only
+ * by queued messages (inflight counts them, kept exact as messages are queued and leave the queues). Counting, for every
+ * candidate, the references to it from the queues of candidates (a listener's queue includes those of the connections
+ * waiting in its accept queue), a candidate with references left over is held from outside them and is live, and so
+ * is every candidate in the queue of a live one. The messages queued on the rest are dropped, which releases the
+ * descriptors and lets the sockets close.
+ *
+ * A pass costs the in-flight sockets plus the candidates' queues, and runs only when a socket in flight lost a holder
+ * and nothing short shows it is still reachable (unix_put_ref): closing the descriptor of a socket that sits in the
+ * queue of an open one, the common case, does not scan anything. */
 
 static void gc_mark(struct usock *t, struct usock **stack) {
-    if (!t->gc_live) { t->gc_live = true; t->gc_stack = *stack; *stack = t; }
+    if (t->gc_cand && !t->gc_live) { t->gc_live = true; t->gc_stack = *stack; *stack = t; }
 }
 
-static void gc_scan_queue(struct usock *s, struct usock **stack) {
-    for (struct umsg *m = s->rxq; m; m = m->next)
-        for (int i = 0; i < m->nfiles; i++) {
-            struct usock *t = sock_of_file(m->files[i]);
+/* Calls fn on every in-flight socket referenced from the queue of s and those of the connections waiting on it. */
+static void gc_refs(struct usock *s, void (*fn)(struct usock *, struct usock **), struct usock **stack) {
+    for (unsigned q = 0; q <= s->acc_n; q++) {
+        struct usock *h = q ? s->accq[q - 1] : s;
 
-            if (t) gc_mark(t, stack);
-        }
+        for (struct umsg *m = h->rxq; m; m = m->next)
+            for (int i = 0; i < m->nfiles; i++) {
+                struct usock *t = sock_from(m->files[i]);
+
+                if (t) fn(t, stack);
+            }
+    }
+}
+
+static void gc_uncount(struct usock *t, struct usock **stack) {
+    (void)stack;
+    if (t->gc_cand) t->gc_cnt--;
 }
 
 static void gc_drain(struct usock *g, struct umsg **out) {
     struct umsg *m = g->rxq;
 
     if (!m) return;
+    inflight_del_all_locked(g, m);
     g->rxq = g->rxq_tail = NULL;
     g->rx_bytes = 0;
     g->rx_count = 0;
-    g->rxq_tail = NULL;
     for (struct umsg *x = m;; x = x->next)
         if (!x->next) { x->next = *out; break; }
     *out = m;
 }
 
+static bool held_outside_queues(struct usock *u, sys_file_t *sf) {
+    return (unsigned)(__atomic_load_n(&sf->dups, __ATOMIC_ACQUIRE) + 1) > u->inflight;
+}
+
+/* Whether u, in flight, is surely still reachable: some holder of its file is not a queued message, or its one queued
+ * reference sits in the queue of a socket that is (up a short chain of such sockets) held by a descriptor. False when
+ * it cannot tell cheaply: a pass decides. */
+static bool gc_surely_live_locked(struct usock *u, sys_file_t *sf) {
+    if (held_outside_queues(u, sf)) return true;
+    for (unsigned steps = 0; steps < 64; steps++) {
+        struct usock *h = u->gc_host;
+
+        if (u->inflight != 1 || !h) return false;
+        if (!h->inflight) return !h->closed && !h->pending;    /* an open file, and no queue holds it: a descriptor does */
+        if (h->gc_sf && held_outside_queues(h, h->gc_sf)) return true;
+        u = h;
+    }
+    return false;
+}
+
+bool unix_put_ref(sys_file_t *sf) {
+    struct usock *u = sock_from(sf);
+    uintptr_t fl = lock();                      /* the inflight counts, and sf stays alive until the last put is through */
+
+    if (__atomic_fetch_sub(&sf->dups, 1, __ATOMIC_ACQ_REL) <= 0) { unlock(fl); return true; }
+    if (u->inflight && !gc_surely_live_locked(u, sf)) gc_dirty = 1;
+    unlock(fl);
+    return false;
+}
+
 static int gc_running;
-
-/* Garbage appears only when an open socket description loses a holder while it is still referenced by a queued
- * message, so only that event asks for a pass; a stalled sender's unread descriptors do not make every close scan. */
-bool unix_gc_watch(sys_file_t *sf) { return __atomic_load_n(&queued_fd_msgs, __ATOMIC_RELAXED) != 0 && sock_from(sf) != NULL; }
-
-void unix_gc_note(void) { __atomic_store_n(&gc_dirty, 1, __ATOMIC_RELEASE); }
 
 /* One pass. Returns whether it dropped any message (and so may have orphaned more sockets). */
 static bool gc_pass(void) {
-    struct usock *stack = NULL;
+    struct usock *cands = NULL, *stack = NULL;
     struct umsg *garbage = NULL;
-    unsigned with_files = 0;
 
     uintptr_t fl = lock();                      /* interrupts off: a tick must not switch to a task that takes this lock */
-    for (struct usock *u = all_socks; u; u = u->list_next) { u->gc_in = 0; u->gc_sf = NULL; u->gc_live = u->gc_acc = false; }
-    for (struct usock *u = all_socks; u; u = u->list_next) {
-        for (unsigned i = 0; i < u->acc_n; i++) u->accq[i]->gc_acc = true;
-        for (struct umsg *m = u->rxq; m; m = m->next) {
-            if (m->nfiles) with_files++;
-            for (int i = 0; i < m->nfiles; i++) {
-                struct usock *t = sock_of_file(m->files[i]);
-
-                if (t) { t->gc_in++; t->gc_sf = m->files[i]; }
-            }
-        }
+    for (struct usock *u = inflight_socks; u; u = u->gc_next) {
+        u->gc_live = false;
+        u->gc_cand = !held_outside_queues(u, u->gc_sf);
+        if (!u->gc_cand) continue;
+        u->gc_cnt = u->inflight;
+        u->gc_cnext = cands;
+        cands = u;
     }
-    for (struct usock *u = all_socks; u; u = u->list_next) {
-        bool candidate = u->gc_in && u->gc_sf && (unsigned)(__atomic_load_n(&u->gc_sf->dups, __ATOMIC_ACQUIRE) + 1) == u->gc_in;
-
-        if (!candidate && !u->gc_acc && !u->closed) gc_mark(u, &stack);
-    }
+    for (struct usock *c = cands; c; c = c->gc_cnext) gc_refs(c, gc_uncount, NULL);
+    for (struct usock *c = cands; c; c = c->gc_cnext)
+        if (c->gc_cnt) gc_mark(c, &stack);      /* a reference from outside the candidates' queues */
     while (stack) {
         struct usock *s = stack;
 
         stack = s->gc_stack;
-        gc_scan_queue(s, &stack);
-        for (unsigned i = 0; i < s->acc_n; i++) gc_mark(s->accq[i], &stack);
+        gc_refs(s, gc_mark, &stack);
     }
-    for (struct usock *u = all_socks; u; u = u->list_next) {
-        if (u->gc_live || u->closed) continue;
-        gc_drain(u, &garbage);
-        for (unsigned i = 0; i < u->acc_n; i++) gc_drain(u->accq[i], &garbage);
+    for (struct usock *c = cands; c; c = c->gc_cnext) {
+        if (c->gc_live) continue;
+        gc_drain(c, &garbage);
+        for (unsigned i = 0; i < c->acc_n; i++) gc_drain(c->accq[i], &garbage);
     }
-    __atomic_store_n(&queued_fd_msgs, with_files, __ATOMIC_RELAXED);
+    for (struct usock *c = cands; c; c = c->gc_cnext) c->gc_cand = false;
     unlock(fl);
     if (garbage) { free_list(garbage); return true; }
     return false;
@@ -1115,7 +1176,7 @@ void unix_gc(void) {
     if (__atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) return;      /* the running pass looks at gc_dirty again before it ends */
     for (;;) {
         while (__atomic_exchange_n(&gc_dirty, 0, __ATOMIC_ACQ_REL))
-            if (gc_pass()) unix_gc_note();      /* freeing descriptors can leave more sockets that only carry each other */
+            if (gc_pass()) __atomic_store_n(&gc_dirty, 1, __ATOMIC_RELEASE);   /* freeing descriptors can leave more garbage */
         __atomic_store_n(&gc_running, 0, __ATOMIC_RELEASE);
         if (!__atomic_load_n(&gc_dirty, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&gc_running, 1, __ATOMIC_ACQUIRE)) break;
     }
@@ -1142,6 +1203,7 @@ static int unixfs_close(vnode_t *v) {
     u->peer = NULL;                                 /* u's reference on peer is dropped below */
     unread = u->rxq != NULL;
     rx = u->rxq;
+    inflight_del_all_locked(u, rx);
     u->rxq = u->rxq_tail = NULL;
     u->rx_bytes = 0;
     u->rx_count = 0;
