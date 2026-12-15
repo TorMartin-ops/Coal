@@ -368,13 +368,72 @@ struct epitem {
     struct epitem *next;
     int fd;
     const file_t *file;             /* identifies the open file; no reference is held */
+    struct epoll *sub;              /* the watched descriptor is an epoll set: referenced, for the loop check */
     uint32_t events, last;          /* last: the events seen at the previous scan, for edge triggering */
     uint64_t seq;                   /* the file's poll_seq at that scan: when it changed, everything ready counts as a new edge */
     uint64_t data;
     bool disabled;                  /* EPOLLONESHOT fired */
 };
 
-struct epoll { spinlock_t lock; struct epitem *items; int depth; };
+struct epoll { spinlock_t lock; struct epitem *items; int depth; int refs; struct epoll *gnext; };
+
+#define EP_MAX_NESTS 4              /* epoll sets nested deeper than this, or in a loop, are refused (ELOOP), as on Linux */
+
+static spinlock_t ep_graph_lock;    /* serialises the loop check with the insertion of an epoll-in-epoll item, and g_eps */
+static bool ep_graph_ready;
+static struct epoll *g_eps;         /* every open epoll set: the parents of a set are found by looking at their items */
+
+static uintptr_t graph_lock(void) {
+    if (!ep_graph_ready) { spinlock_init(&ep_graph_lock); ep_graph_ready = true; }
+    return spinlock_acquire_irqsave(&ep_graph_lock);
+}
+
+/* The last reference of an epoll set (its file, or an item of another set that watches it) frees it. */
+static void ep_put(struct epoll *ep) {
+    if (__atomic_sub_fetch(&ep->refs, 1, __ATOMIC_ACQ_REL) == 0) kfree(ep);
+}
+
+static void item_free(struct epitem *it) {
+    if (it->sub) ep_put(it->sub);
+    kfree(it);
+}
+
+/* The number of epoll sets below `from` on its longest chain (0: it watches none), or -1 if `to` is among them (a loop) or the
+ * walk gets too long. The graph lock is held. */
+static int ep_down(struct epoll *from, const struct epoll *to, int *budget) {
+    int most = 0;
+
+    if (from == to || --*budget < 0) return -1;
+    uintptr_t f = spinlock_acquire_irqsave(&from->lock);  /* parent before child, as epoll_poll takes them; no loops exist */
+    for (struct epitem *it = from->items; it && most >= 0; it = it->next) {
+        if (!it->sub) continue;
+        int d = ep_down(it->sub, to, budget);
+        most = d < 0 ? -1 : d + 1 > most ? d + 1 : most;
+    }
+    spinlock_release_irqrestore(&from->lock, f);
+    return most;
+}
+
+static bool ep_watches(struct epoll *p, const struct epoll *child) {
+    bool yes = false;
+    uintptr_t f = spinlock_acquire_irqsave(&p->lock);
+    for (struct epitem *it = p->items; it && !yes; it = it->next) yes = it->sub == child;
+    spinlock_release_irqrestore(&p->lock, f);
+    return yes;
+}
+
+/* The number of epoll sets above `ep` on its longest chain of watchers, or -1 if the walk gets too long. Graph lock held. */
+static int ep_up(const struct epoll *ep, int *budget) {
+    int most = 0;
+
+    for (struct epoll *p = g_eps; p && most >= 0; p = p->gnext) {
+        if (--*budget < 0) return -1;
+        if (p == ep || !ep_watches(p, ep)) continue;
+        int u = ep_up(p, budget);
+        most = u < 0 ? -1 : u + 1 > most ? u + 1 : most;
+    }
+    return most;
+}
 
 static vfs_driver_t epoll_driver;
 
@@ -408,7 +467,7 @@ static int epoll_scan_locked(struct epoll *ep, struct epoll_event *out, int max)
         bool gone = false;
         uint32_t ev = item_events(it, &gone);
 
-        if (gone) { *pp = it->next; kfree(it); continue; }
+        if (gone) { *pp = it->next; item_free(it); continue; }
         pp = &it->next;
         ev &= it->events | EPOLLERR | EPOLLHUP;
         if (it->disabled || n >= max) { if (it->events & EPOLLET) it->last = ev; continue; }
@@ -452,8 +511,13 @@ static uint32_t epoll_poll(vnode_t *v) {
 static int epoll_close(vnode_t *v) {
     struct epoll *ep = v->data;
 
-    for (struct epitem *it = ep->items, *next; it; it = next) { next = it->next; kfree(it); }
-    kfree(ep);
+    for (struct epitem *it = ep->items, *next; it; it = next) { next = it->next; item_free(it); }
+    ep->items = NULL;
+    uintptr_t gf = graph_lock();
+    for (struct epoll **pp = &g_eps; *pp; pp = &(*pp)->gnext)
+        if (*pp == ep) { *pp = ep->gnext; break; }
+    spinlock_release_irqrestore(&ep_graph_lock, gf);
+    ep_put(ep);                                     /* sets that watch this one may keep the (now empty) structure */
     return 0;
 }
 
@@ -467,7 +531,15 @@ int sys_epoll_create(void) {
     if (!ep) return -ENOMEM;
     memset(ep, 0, sizeof(*ep));
     spinlock_init(&ep->lock);
-    return install(&epoll_driver, ep, O_RDWR);
+    ep->refs = 1;
+    int fd = install(&epoll_driver, ep, O_RDWR);
+    if (fd >= 0) {
+        uintptr_t gf = graph_lock();
+        ep->gnext = g_eps;
+        g_eps = ep;
+        spinlock_release_irqrestore(&ep_graph_lock, gf);
+    }
+    return fd;
 }
 
 int sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) {
@@ -482,6 +554,19 @@ int sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) {
     else if (op != EPOLL_CTL_DEL && !tsf->vfs_file->vnode->fs_driver->poll) rc = -EPERM;   /* regular files cannot be watched */
     if (rc) goto out;
 
+    struct epoll *sub = op == EPOLL_CTL_ADD ? epoll_of(tsf) : NULL;
+    uintptr_t gf = 0;
+    if (sub) {                                      /* an epoll set in an epoll set: no loops, no deep nesting */
+        int budget = 1024, down, up;
+        gf = graph_lock();
+        down = ep_down(sub, ep, &budget);
+        up = down < 0 ? -1 : ep_up(ep, &budget);
+        if (down < 0 || up < 0 || up + 1 + down > EP_MAX_NESTS) {     /* sets on the longest chain through the new edge, minus one */
+            spinlock_release_irqrestore(&ep_graph_lock, gf);
+            rc = -ELOOP;
+            goto out;
+        }
+    }
     uintptr_t f = spinlock_acquire_irqsave(&ep->lock);
     struct epitem **pp = &ep->items;
     while (*pp && !((*pp)->fd == fd && (*pp)->file == tsf->vfs_file)) pp = &(*pp)->next;
@@ -491,14 +576,16 @@ int sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) {
         if (it) rc = -EEXIST;
         else if (!(it = kmalloc(sizeof(*it)))) rc = -ENOMEM;
         else {
-            *it = (struct epitem){ .next = ep->items, .fd = fd, .file = tsf->vfs_file, .events = ev->events | EPOLLERR | EPOLLHUP, .data = ev->data };
+            *it = (struct epitem){ .next = ep->items, .fd = fd, .file = tsf->vfs_file, .sub = sub,
+                                   .events = ev->events | EPOLLERR | EPOLLHUP, .data = ev->data };
+            if (sub) __atomic_add_fetch(&sub->refs, 1, __ATOMIC_ACQ_REL);
             ep->items = it;
         }
     } else if (!it) {
         rc = -ENOENT;
     } else if (op == EPOLL_CTL_DEL) {
         *pp = it->next;
-        kfree(it);
+        item_free(it);
     } else if (op == EPOLL_CTL_MOD) {
         it->events = ev->events | EPOLLERR | EPOLLHUP;
         it->data = ev->data;
@@ -508,6 +595,7 @@ int sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) {
         rc = -EINVAL;
     }
     spinlock_release_irqrestore(&ep->lock, f);
+    if (sub) spinlock_release_irqrestore(&ep_graph_lock, gf);
 out:
     sys_file_put(tsf);
     sys_file_put(esf);

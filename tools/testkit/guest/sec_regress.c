@@ -9,6 +9,7 @@
 #include <string.h>
 #include <netinet/in.h>
 #include <sys/auxv.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -288,6 +289,46 @@ static void vdso_shared_frames(void) {
     }
 }
 
+/* epoll sets that watch each other are refused (ELOOP), however the loop is closed, and so is nesting deeper than Linux
+ * allows (a chain of more than five sets), whether the chain is built from the top or from the bottom. */
+static int ep_add(int ep, int fd) {
+    struct epoll_event ev = { .events = EPOLLIN };
+    return epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
+}
+
+static void epoll_loops(void) {
+    struct epoll_event out[4];
+    int a = epoll_create1(0), b = epoll_create1(0), c = epoll_create1(0);
+    CHECK(a >= 0 && b >= 0 && c >= 0);
+    errno = 0;
+    CHECK(ep_add(a, a) == -1 && errno == EINVAL);
+    CHECK(ep_add(a, b) == 0);
+    errno = 0;
+    CHECK(ep_add(b, a) == -1 && errno == ELOOP);                    /* a two-set loop */
+    CHECK(ep_add(b, c) == 0);
+    errno = 0;
+    CHECK(ep_add(c, a) == -1 && errno == ELOOP);                    /* a three-set loop */
+    int d = dup(a);
+    errno = 0;
+    CHECK(ep_add(c, d) == -1 && errno == ELOOP);                    /* the same set under another descriptor */
+    close(d);
+    CHECK(epoll_wait(a, out, 4, 0) >= 0);                           /* returns: nothing is stuck */
+    close(b);                                                       /* a still names it; a later wait must not trip on it */
+    CHECK(epoll_wait(a, out, 4, 0) >= 0);
+    close(a);
+    close(c);
+
+    int e[7], f[7], top = 0, bottom = 0;
+    for (int i = 0; i < 7; i++) { e[i] = epoll_create1(0); f[i] = epoll_create1(0); }
+    for (int i = 0; i < 6; i++) if (ep_add(e[i], e[i + 1]) == 0) top++; else break;     /* from the top */
+    for (int i = 5; i >= 0; i--) if (ep_add(f[i], f[i + 1]) == 0) bottom++; else break; /* from the bottom */
+    printf("  nesting accepted: %d from the top, %d from the bottom\n", top, bottom);
+    CHECK(top == 4);                                                /* five sets in a chain, as on Linux (EP_MAX_NESTS 4) */
+    CHECK(top == bottom);
+    CHECK(epoll_wait(e[0], out, 4, 0) >= 0);
+    for (int i = 0; i < 7; i++) { close(e[i]); close(f[i]); }
+}
+
 int main(int argc, char **argv) {
     self_path = argv[0];
     if (argc > 2 && !strcmp(argv[1], "--helper")) { setvbuf(stdout, NULL, _IONBF, 0); return helper(argv[2]); }
@@ -298,5 +339,6 @@ int main(int argc, char **argv) {
     RUN(mmap_opath);
     RUN(recvmsg_name);
     RUN(vdso_shared_frames);
+    RUN(epoll_loops);
     REPORT("sec_regress");
 }
