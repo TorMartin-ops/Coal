@@ -55,6 +55,16 @@ file(GLOB_RECURSE KERNEL_SOURCES CONFIGURE_DEPENDS
 if(NOT COAL_DEBUG_KERNEL)
     list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/debug/")
 endif()
+# NASM 2.16's -MD depfile names the source but not the files it pulls in with %include (nasm -M does list them), so an
+# incremental build never reassembled syscall.asm when the BKL_RELEASE macro in cpu_defs.inc changed: the old object
+# released the big kernel lock without waking the halted waiter, and SMP boots hung. Every assembly source depends on
+# every .inc explicitly (unit/kit checks the generated rules).
+file(GLOB_RECURSE NASM_INCLUDES CONFIGURE_DEPENDS include/*.inc kernel/*.inc boot/*.inc)
+foreach(src IN LISTS KERNEL_SOURCES)
+    if(src MATCHES "\\.asm$")
+        set_property(SOURCE ${src} APPEND PROPERTY OBJECT_DEPENDS ${NASM_INCLUDES})
+    endif()
+endforeach()
 
 # The vDSO is a tiny shared object linked at a fixed address (vdso_abi.h); the kernel embeds the file
 # (kernel/process/vdso_image.asm) and maps it into every process.

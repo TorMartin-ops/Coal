@@ -288,5 +288,37 @@ class RecordRunCannotWedgeTheSlot(unittest.TestCase):
         self.assertEqual(rp.serial, rec.serial)
 
 
+class AsmIncludeDependencies(unittest.TestCase):
+    """An assembly object is rebuilt when a file it %includes changes. NASM's -MD depfile leaves those files out, so the
+    CMakeLists names them; without that an old syscall.asm.o (inline BKL release, no kick) survived a rebase and hung SMP boots."""
+
+    def test_generated_rules_name_every_include(self):
+        import re
+        import shutil
+
+        if not shutil.which("cmake"):
+            self.skipTest("no cmake")
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "src", "CoalOS")
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["cmake", "-S", src, "-B", d], check=True, capture_output=True)
+            with open(os.path.join(d, "CMakeFiles", "kernel.dir", "build.make")) as f:
+                rules = f.read()
+        checked = 0
+        for top in ("boot", "kernel"):
+            for root, _, files in os.walk(os.path.join(src, top)):
+                for name in files:
+                    if not name.endswith(".asm") or "/kernel/debug" in root:
+                        continue
+                    asm = os.path.join(root, name)
+                    with open(asm) as f:
+                        incs = re.findall(r'^\s*%include\s+"([^"]+)"', f.read(), re.M)
+                    for inc in incs:
+                        path = next(p for p in (os.path.join(src, "include", inc), os.path.join(src, inc)) if os.path.exists(p))
+                        obj = "CMakeFiles/kernel.dir/%s.o" % os.path.relpath(asm, src)
+                        self.assertTrue("%s: %s\n" % (obj, path) in rules, "%s does not depend on %s" % (obj, inc))
+                        checked += 1
+        self.assertGreater(checked, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

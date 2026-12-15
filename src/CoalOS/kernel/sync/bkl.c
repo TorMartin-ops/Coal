@@ -27,6 +27,12 @@ void bkl_stat_get(struct bkl_totals *t) {
 /* Ticket lock: `next` is taken with an atomic add, `serving` is only written by the owner. */
 volatile uint32_t g_bkl_next, g_bkl_serving;
 
+#ifdef COAL_DEBUG_KERNEL
+/* The serving value bkl_unlock last published. Every hand-over must go through bkl_unlock, which kicks a halted waiter: an
+ * assembly object built with an old BKL_RELEASE (an inline `inc serving`) once left the next CPU halted forever. */
+static volatile uint32_t g_bkl_handed;
+#endif
+
 /* The boot CPU holds the lock without a ticket while it is alone. When the others start it takes ticket 0 for it. */
 void bkl_go_smp(uint32_t ncpus) {
     this_cpu()->bkl_held = 2;
@@ -83,6 +89,13 @@ void bkl_lock(void) {
         uint64_t t0 = tsc();
 
         bkl_wait(cpu, my);
+#ifdef COAL_DEBUG_KERNEL
+        if (__atomic_load_n(&g_bkl_handed, __ATOMIC_ACQUIRE) != my) {
+            KLOG_ERROR("bkl", "cpu %u got ticket %u, but bkl_unlock last handed over %u: released without bkl_unlock (no kick)",
+                       (unsigned)cpu->id, my, (unsigned)g_bkl_handed);
+            KERNEL_PANIC_HALT("big kernel lock released behind bkl_unlock's back");
+        }
+#endif
         if (cpu->tlb_stale) {                   /* a holder changed mappings of our address space while we waited: drop them all */
             cpu->tlb_stale = 0;
             asm volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
@@ -109,6 +122,9 @@ void bkl_unlock(void) {
     if (how == 2) {
         uint32_t next = g_bkl_serving + 1;
 
+#ifdef COAL_DEBUG_KERNEL
+        __atomic_store_n(&g_bkl_handed, next, __ATOMIC_RELAXED);      /* published by the release store of serving */
+#endif
         __atomic_store_n(&g_bkl_serving, next, __ATOMIC_RELEASE);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);            /* against bkl_wait: store sleeper, fence, load serving */
         for (uint32_t i = 0; i < MAX_CPUS; i++)
