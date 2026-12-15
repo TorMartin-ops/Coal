@@ -1835,7 +1835,7 @@ static void op_fs_write(const struct req *r) {
     if (plen == 0 || plen >= sizeof upload.path) return fail(r, "ENAMETOOLONG", "path too long", -36);
 
     if (r->append) {
-        long fd = SYS3(SYS_OPEN, r->path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode);
+        long fd = SYS3(SYS_OPEN, r->path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, mode);   /* never through a planted link */
         if (fd < 0) return fail(r, NULL, "open failed", fd);
         long rc = write_all((int)fd, r->data, (size_t)n);
         long crc = SYS1(SYS_CLOSE, fd);

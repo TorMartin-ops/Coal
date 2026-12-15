@@ -189,8 +189,8 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 target when a chunk arrives with `more` false (or absent). A file larger than one frame is sent as
 several `fs.write` requests for the same path, `more:true` on all but the last; the target is
 untouched until the last arrives. One chunked upload can be open at a time: a write to another path
-abandons it (the temporary file is removed). With `append:true` the data is appended in place, one
-request at a time, which is not atomic. The reply's `written` must equal the chunk length; the
+abandons it (the temporary file is removed). With `append:true` the data is appended in place (opened with
+`O_NOFOLLOW`: a symbolic link at the path is refused), one request at a time, which is not atomic. The reply's `written` must equal the chunk length; the
 gateway treats a mismatch as a link error.
 
 
