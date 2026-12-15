@@ -233,6 +233,8 @@ def ext2_tests():
     t = ("ext2", "host-io")
     return [host("ext2", "fuzz_host", ["tools/ext2host/fuzz.py", "--ops", "500"], 120, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
                  count=re.compile(r"ext2host fuzz: (\d+) checks, 0 failed")),
+            host("ext2", "xattr_bounds", ["tools/ext2host/xattr_bounds.py"], 60, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
+                 count=re.compile(r"ext2 xattr_bounds: (\d+) checks, 0 failed")),
             host("ext2", "crash_host", ["tools/ext2crash/crash.py", "--image", img, "--seeds", "3", "--cuts", "24"], 60, tags=t,
                  deterministic=True, needs=("gcc", "e2fsprogs"), count=re.compile(r"crash: (\d+) cuts, 0 problems")),
             host("ext2", "crash_qemu", ["tools/ext2crash/crash.py", "--image", img, "--qemu", "--build", "{build}", "--seeds", "4",

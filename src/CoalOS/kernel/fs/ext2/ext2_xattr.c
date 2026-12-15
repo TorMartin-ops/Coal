@@ -53,14 +53,14 @@ int ext2_xattr_load(struct inode *i) {
     if (((const struct ea_header *)d)->magic != EA_MAGIC) { eb_put(sbi, b); return 0; }
     while (off + EA_ENTRY <= sbi->bs && !rc) {
         const struct ea_entry *e = (const struct ea_entry *)(d + off);
-        char name[264];
+        char name[16 + 256];                             /* the longest prefix ("security.") + 255 + NUL */
         size_t plen = 0;
 
         if (!e->name_len && !e->name_index && !e->value_offs && !e->value_size) break;      /* the terminator */
-        if (off + EA_ENTRY + e->name_len > sbi->bs || e->value_block || (uint32_t)e->value_offs + e->value_size > sbi->bs) break;
+        if (off + EA_ENTRY + e->name_len > sbi->bs || e->value_block || e->value_size > sbi->bs || e->value_offs > sbi->bs - e->value_size) break;
         for (unsigned k = 0; k < sizeof(g_ns) / sizeof(g_ns[0]); k++)
             if (g_ns[k].index == e->name_index) { plen = strlen(g_ns[k].prefix); memcpy(name, g_ns[k].prefix, plen); }
-        if (plen) {
+        if (plen && plen + e->name_len < sizeof name) {
             memcpy(name + plen, d + off + EA_ENTRY, e->name_len);
             name[plen + e->name_len] = 0;
             rc = xattr_load(i, name, d + e->value_offs, e->value_size);

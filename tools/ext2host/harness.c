@@ -25,8 +25,17 @@ void signal_send(struct pcb *p, int sig) { (void)p; (void)sig; }
 void signal_send_thread(struct pcb *p, int sig) { (void)p; (void)sig; }
 void mm_file_before_read(struct file *f) { (void)f; }
 void mm_file_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (void)pos; (void)n; }
+/* The file mapping cache (memory/mapcache.c) is not part of the harness: no file is ever mapped here. */
+void mc_flush_all(void) {}
+void mc_close_idle(void) {}
+void mc_before_io(struct file *f) { (void)f; }
+void mc_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (void)pos; (void)n; }
+void mc_truncate(struct inode *ino, uint64_t size) { (void)ino; (void)size; }
+void mc_close_inode(struct inode *ino) { (void)ino; }
+void mc_free(struct inode *ino) { (void)ino; }
 void xattr_free(struct inode *i) { (void)i; }
-int xattr_load(struct inode *i, const char *n, const void *v, size_t l) { (void)i; (void)n; (void)v; (void)l; return 0; }
+unsigned long g_xattr_loads, g_xattr_max_len;          /* what the driver handed to the VFS list (xattr_probe) */
+int xattr_load(struct inode *i, const char *n, const void *v, size_t l) { (void)i; (void)n; (void)v; g_xattr_loads++; if (l > g_xattr_max_len) g_xattr_max_len = l; return 0; }
 int xattr_each(struct inode *i, int (*fn)(void *, const char *, const void *, size_t), void *c) { (void)i; (void)fn; (void)c; return 0; }
 int pipe_fifo_open(struct inode *i, int flags, vnode_t *v) { (void)i; (void)flags; (void)v; return -ENXIO; }
 int devfs_open_rdev(uint32_t rdev, vnode_t *v) { (void)rdev; (void)v; return -ENXIO; }
