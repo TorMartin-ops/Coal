@@ -122,6 +122,7 @@ static int fat_truncate(vnode_t *v, off_t len) {
     fat_node_t *n = v->data;
     fat_fs_t *fs = n->fs;
     if (is_dir(n)) return -EISDIR;
+    if (len < 0 || (uint64_t)len > 0xFFFFFFFFull) return -EFBIG;     /* sizes are 32 bits on FAT */
     fat_lock(fs);
     int rc = 0;
     if ((uint32_t)len > n->size) {

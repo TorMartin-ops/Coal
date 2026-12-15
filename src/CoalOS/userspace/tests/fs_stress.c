@@ -12,6 +12,7 @@
 #include <libc/fcntl.h>
 #include <libc/sys/stat.h>
 #include <libc/sys/statfs.h>
+#include <libc/syscall.h>
 #include "check.h"
 
 #define FAT_MAGIC 0x4d44
@@ -196,6 +197,24 @@ static void test_names(void) {
     CHECK(mkdir(dir, 0755) == 0 && stat(p2, &st) < 0 && rmdir(dir) == 0);
 }
 
+/* FAT keeps 32-bit sizes: a longer length fails with EFBIG and leaves the file as it was (it was once cut to the low 32 bits). */
+static void test_fat_size_limit(void) {
+    struct statfs sf;
+    struct stat st;
+
+    if (statfs("/", &sf) != 0 || sf.f_type != FAT_MAGIC) return;
+    int fd = open("/fs_big_test", O_RDWR | O_CREAT | O_TRUNC, 0644);
+
+    CHECK(fd >= 0 && write(fd, "0123456789", 10) == 10);
+    CHECK(__sc(SYS_FTRUNCATE, fd, 0x100000004L, 0, 0, 0) == -EFBIG);
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 10);
+    CHECK(__sc(SYS_TRUNCATE, (long)"/fs_big_test", 0x100000000L, 0, 0, 0) == -EFBIG);
+    CHECK(stat("/fs_big_test", &st) == 0 && st.st_size == 10);
+    CHECK(__sc(SYS_FTRUNCATE, fd, 4, 0, 0, 0) == 0 && fstat(fd, &st) == 0 && st.st_size == 4);
+    close(fd);
+    CHECK(unlink("/fs_big_test") == 0);
+}
+
 int main(int argc, char **argv) {
     static const size_t sizes[] = { 1u << 20, 2u << 20, 4u << 20, 8u << 20, (3u << 20) + 12345 };
     static const size_t chunks[] = { 512, 4096, 65536, 1u << 20, 12345 };
@@ -210,6 +229,7 @@ int main(int argc, char **argv) {
     test_open_file_names();
     test_page_cache_edges();
     test_names();
+    test_fat_size_limit();
     for (unsigned i = 0; i < nsizes; i++) {
         for (unsigned j = 0; j < sizeof chunks / sizeof chunks[0]; j++) {
             uint32_t seed = 0x9e3779b9u * (i + 1) + j;
