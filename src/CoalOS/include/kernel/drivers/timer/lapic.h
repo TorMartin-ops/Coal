@@ -32,6 +32,8 @@ void lapic_set_tpr(uint32_t tpr);
 
 /** Sends a fixed IPI with this vector to the CPU with the given APIC id. */
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
+/** Sends an NMI to the CPU with this LAPIC id (debug self tests). */
+void lapic_send_nmi(uint32_t apic_id);
 
 /** Turns the local APIC timer of this CPU on in the mode the boot CPU chose (the clock event device is shared). */
 void lapic_timer_local_init(void);

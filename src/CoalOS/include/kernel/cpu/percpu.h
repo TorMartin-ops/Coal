@@ -81,5 +81,6 @@ void cpu_get_user_bases(uint64_t *fs, uint64_t *gs);
 
 /** CPU features the kernel turned on (CR4 bits and friends). */
 extern bool g_cpu_smap, g_cpu_fsgsbase;
+extern volatile bool g_percpu_ready;          /* this_cpu() works: the boot CPU's GS base is set */
 
 #endif

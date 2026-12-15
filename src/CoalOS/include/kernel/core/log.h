@@ -31,6 +31,10 @@ void klog_console_quiet(void);
 
 /** One more destination for every log line (virtio-console): called with interrupts off, must not log. */
 void klog_set_sink(void (*sink)(const char *s, size_t n));
+#ifdef COAL_DEBUG_KERNEL
+/** Debug self test: runs fn the way the log runs its writers, holding the log lock with interrupts off. */
+void klog_locked_call(void (*fn)(void));
+#endif
 
 size_t klog_ring_size(void);
 size_t klog_ring_copy(char *buf, size_t len);

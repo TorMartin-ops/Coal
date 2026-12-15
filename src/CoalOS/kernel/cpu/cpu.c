@@ -16,6 +16,7 @@
 
 bool g_cpu_smap, g_cpu_fsgsbase;
 uint64_t g_percpu_lo, g_percpu_hi;                /* the per-CPU structures: what a kernel GS base can be (isr_paranoid) */
+volatile bool g_percpu_ready;
 
 struct percpu g_cpus[MAX_CPUS];
 static uint64_t boot_cr0, boot_cr4, boot_efer;
@@ -36,6 +37,7 @@ void cpu_init_boot(void) {
     gdt_init(cpu);                                  /* loads null into gs: set its base afterwards */
     wrmsr(MSR_GS_BASE, (uint64_t)cpu);
     wrmsr(MSR_KERNEL_GS_BASE, 0);
+    g_percpu_ready = true;
     bkl_init_boot();                                /* the boot CPU runs the kernel with the big lock */
 
     cpuid_count(0, 0, &max_leaf, &b, &c, &d);

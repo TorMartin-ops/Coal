@@ -15,6 +15,10 @@
 #include <kernel/sync/mutex.h>
 #include <kernel/lib/string.h>
 #include <kernel/fs/vfs/fs_errno.h>
+#include <kernel/core/log.h>
+#include <kernel/cpu/idt.h>
+#include <kernel/cpu/percpu.h>
+#include <kernel/drivers/timer/lapic.h>
 
 #define CHURN 300                       /* more than the quarantine holds */
 
@@ -58,6 +62,17 @@ static long lock_inversion(void) {
 }
 
 long virtio_selftest(void);
+
+static uint32_t g_nmi_before;
+static volatile int g_nmi_arrived;
+
+/* Runs inside the log writer: an NMI to this CPU, whose handler prints a stall dump through the same log. */
+static void nmi_inside_log(void) {
+    g_nmi_before = irq_count(2);
+    lapic_send_nmi(this_cpu()->apic_id);
+    for (unsigned long i = 0; i < 100000000ul && irq_count(2) == g_nmi_before; i++) asm volatile("pause");
+    g_nmi_arrived = irq_count(2) != g_nmi_before;
+}
 
 long sc_ksan_test(long op, long arg) {
     char *p;
@@ -172,6 +187,10 @@ long sc_ksan_test(long op, long arg) {
         return 0;
     case 100:                                           /* virtio: a device that lies must be failed, not believed */
         return virtio_selftest();
+    case 101:                                           /* an NMI (stall dump) landing while this CPU writes the log */
+        g_nmi_arrived = 0;
+        klog_locked_call(nmi_inside_log);
+        return g_nmi_arrived ? 0 : 1;
     default:
         return -EINVAL;
     }

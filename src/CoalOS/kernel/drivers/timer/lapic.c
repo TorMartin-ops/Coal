@@ -141,6 +141,8 @@ void lapic_set_tpr(uint32_t tpr) { wr(REG_TPR, tpr); }
 
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector) { icr_send(apic_id, 0x4000 | vector); }
 
+void lapic_send_nmi(uint32_t apic_id) { icr_send(apic_id, 0x4000 | 0x400); }
+
 void lapic_timer_local_init(void) {
     wr(REG_TIMER_DIV, DIV_BY_1);
     wr(REG_LVT_TIMER, s_timer_lvt);

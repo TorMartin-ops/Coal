@@ -437,6 +437,15 @@ static void test_virtio_liar(void) {
     CHECK(r == 0);
 }
 
+/* The stall dump the test kit asks for with an NMI must not stop a CPU that was writing the kernel log when it came:
+ * the log lock it held is not taken again (debug kernel only). */
+static void test_nmi_in_log(void) {
+    long r = __sc(0x1000, 101, 0, 0, 0, 0);
+
+    if (r == -ENOSYS) { printf("sec_test: nmi_in_log skipped (release kernel)\n"); return; }
+    CHECK(r == 0);
+}
+
 //============================================================================
 // M2: a failed vsock connect must give its receive ring back
 //============================================================================
@@ -662,7 +671,7 @@ int main(int argc, char **argv) {
         { "cmsg_wrap", test_cmsg_wrap }, { "scm_chain", test_scm_chain },
         { "sigreturn_forged", test_sigreturn_forged }, { "clone_bases", test_clone_bases }, { "gsbase_race", test_gsbase_race }, { "clone_live_bases", test_clone_live_bases },
         { "fpu_sigreturn_race", test_fpu_sigreturn_race },
-        { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
+        { "virtio_liar", test_virtio_liar }, { "nmi_in_log", test_nmi_in_log }, { "vsock_connect_leak", test_vsock_connect_leak },
         { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
         { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate }, { "listener_bind_address", test_listener_bind_address },
         { "tcp_orphan_zero_window", test_tcp_orphan_zero_window },
