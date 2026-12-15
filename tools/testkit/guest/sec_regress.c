@@ -329,6 +329,24 @@ static void epoll_loops(void) {
     for (int i = 0; i < 7; i++) { close(e[i]); close(f[i]); }
 }
 
+/* A raw ICMP socket sees every ICMP packet the system gets: only root may open one (Linux: CAP_NET_RAW). */
+static void raw_icmp_needs_root(void) {
+    if (geteuid() == 0) {
+        int fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+        CHECK(fd >= 0);
+        if (fd >= 0) close(fd);
+    }
+    pid_t kid = fork();
+    if (kid == 0) {
+        if (geteuid() == 0 && setuid(65534) != 0) _exit(2);
+        errno = 0;
+        int fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+        _exit(fd < 0 && errno == EPERM ? 0 : 1);
+    }
+    int st = 0;
+    CHECK(kid > 0 && waitpid(kid, &st, 0) == kid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 int main(int argc, char **argv) {
     self_path = argv[0];
     if (argc > 2 && !strcmp(argv[1], "--helper")) { setvbuf(stdout, NULL, _IONBF, 0); return helper(argv[2]); }
@@ -340,5 +358,6 @@ int main(int argc, char **argv) {
     RUN(recvmsg_name);
     RUN(vdso_shared_frames);
     RUN(epoll_loops);
+    RUN(raw_icmp_needs_root);
     REPORT("sec_regress");
 }

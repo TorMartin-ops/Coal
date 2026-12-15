@@ -192,7 +192,9 @@ int sock_create(int domain, int type, int protocol) {
     if (domain != AF_INET) return -EAFNOSUPPORT;
     if (kind == SOCK_STREAM && (protocol == 0 || protocol == IPPROTO_TCP)) protocol = IPPROTO_TCP;
     else if (kind == SOCK_DGRAM && (protocol == 0 || protocol == IPPROTO_UDP)) protocol = IPPROTO_UDP;
-    else if (kind == SOCK_RAW && protocol == IPPROTO_ICMP) { }
+    else if (kind == SOCK_RAW && protocol == IPPROTO_ICMP) {
+        if (!cred_is_root(get_current_process())) return -EPERM;      /* a raw socket sees every ICMP packet (Linux: CAP_NET_RAW) */
+    }
     else return kind == SOCK_STREAM || kind == SOCK_DGRAM || kind == SOCK_RAW ? -EPROTONOSUPPORT : -ESOCKTNOSUPPORT;
 
     uintptr_t irq = local_irq_save();
