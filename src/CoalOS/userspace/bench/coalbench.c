@@ -34,7 +34,8 @@
 #define MAX_REPS    201
 #define SAMPLE_PATH "/usr/bin/hello"
 #define NULL_PROG   "/usr/bin/coalbench_null"
-#define TMP_FILE    "/tmp/coalbench.tmp"
+#define TMP_FILE    "/tmp/coalbench.tmp"   /* tmpfs */
+#define EXT2_FILE   "/var/coalbench.tmp"   /* the ext2 root */
 #define CHUNK       65536u
 #define FILE_BYTES  (8u << 20)
 #define TCP_LAT_PORT 18001
@@ -367,8 +368,12 @@ static uint64_t t_signal(unsigned n) {
 
 /* --- files ------------------------------------------------------------------- */
 
+static const char *g_file = TMP_FILE;   /* the file tests' file: tmpfs, or ext2 for the *_ext2 tests */
+static int use_ext2(void) { g_file = EXT2_FILE; return 0; }
+static void use_tmp(void) { unlink(g_file); g_file = TMP_FILE; }
+
 static int make_file(int sync_it) {
-    int fd = open(TMP_FILE, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    int fd = open(g_file, O_CREAT | O_WRONLY | O_TRUNC, 0600);
     if (fd < 0) return -1;
     for (unsigned off = 0; off < FILE_BYTES; off += CHUNK)
         if (write(fd, iobuf, CHUNK) != (ssize_t)CHUNK) { close(fd); return -1; }
@@ -377,14 +382,14 @@ static int make_file(int sync_it) {
 }
 
 static uint64_t file_write(int sync_it) {
-    unlink(TMP_FILE);
+    unlink(g_file);
     sync();                                  /* start from a clean cache */
     uint64_t t0 = rdtsc();
     int fd = make_file(sync_it);
     if (fd < 0) return 0;
     close(fd);
     uint64_t t = rdtsc() - t0;
-    unlink(TMP_FILE);
+    unlink(g_file);
     return t;
 }
 static uint64_t t_file_write(unsigned n) { return file_write(1); }
@@ -397,10 +402,12 @@ static int file_read_setup(void) {
     sync();
     return 0;
 }
-static void file_read_teardown(void) { unlink(TMP_FILE); }
+static void file_read_teardown(void) { unlink(g_file); }
+static int file_read_ext2_setup(void) { use_ext2(); return file_read_setup(); }
+static void file_read_ext2_teardown(void) { use_tmp(); }
 static uint64_t t_file_read(unsigned n) {
     uint64_t t0 = rdtsc();
-    int fd = open(TMP_FILE, O_RDONLY);
+    int fd = open(g_file, O_RDONLY);
     if (fd < 0) return 0;
     for (unsigned off = 0; off < FILE_BYTES; off += CHUNK)
         if (read(fd, iobuf, CHUNK) != (ssize_t)CHUNK) { close(fd); return 0; }
@@ -658,6 +665,9 @@ static const struct test tests[] = {
     { "file_write_8m",  MBS,     1,       1, FILE_BYTES, NULL, t_file_write, NULL, 0 },
     { "file_write_8m_nosync", MBS, 1,     1, FILE_BYTES, NULL, t_file_write_nosync, NULL, 0 },
     { "file_read_8m",   MBS,     1,       1, FILE_BYTES, file_read_setup, t_file_read, file_read_teardown, 0 },
+    { "file_write_8m_ext2", MBS, 1,       1, FILE_BYTES, use_ext2, t_file_write, use_tmp, 0 },
+    { "file_write_8m_nosync_ext2", MBS, 1, 1, FILE_BYTES, use_ext2, t_file_write_nosync, use_tmp, 0 },
+    { "file_read_8m_ext2", MBS,  1,       1, FILE_BYTES, file_read_ext2_setup, t_file_read, file_read_ext2_teardown, 0 },
     { "tcp_latency",     NS,   128, 1 << 16, 0, tcp_lat_setup, t_tcp_lat, tcp_teardown, 0 },
     { "tcp_bw",         MBS,     1,      64, TCP_BURST, tcp_bw_setup, t_tcp_bw, tcp_teardown, 0 },
     { "malloc_free_64", NS,    256, 1 << 16, 0, NULL, t_malloc_free, NULL, 0 },
