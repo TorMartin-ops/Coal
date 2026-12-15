@@ -45,7 +45,8 @@ void bkl_init_boot(void) {
  * owe it a TLB flush off the host). Halting needs interrupts on: the task priority holds back every vector below the IPIs, so
  * only IPIs (which never take the lock) and the spurious vector (ignored) can arrive. The boot CPU also gets the PIC's
  * interrupts through ExtINT, which the task priority does not hold back: it only spins. Also only once the CPU takes IPIs. */
-#define BKL_SPIN_BEFORE_HALT 2000
+/* 100 (not 2000): thr_torture with 8 threads at 4 CPUs on 2 host cores 29.7 s -> 5.8 s, the holder keeps its host core; 2 CPUs about the same. */
+#define BKL_SPIN_BEFORE_HALT 100
 #define TPR_IPIS_ONLY        0xE0           /* class 0xE: vectors 0x00-0xEF held back, the IPIs (0xF0-0xF3) pass */
 
 static volatile uint32_t g_bkl_sleeper[MAX_CPUS];    /* ticket + 1 a halted CPU waits for, 0: not halted */
