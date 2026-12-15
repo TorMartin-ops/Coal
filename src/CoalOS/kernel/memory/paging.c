@@ -191,8 +191,13 @@ int paging_unmap_range(void *pd, uintptr_t vaddr, size_t size) {
             }
             /* Release a user table that no longer maps anything; kernel tables are shared and stay. */
             if (chunk_end <= USER_SPACE_MAX && table_is_empty(pt)) {
-                put_frame(*pde);
+                pte_t table = *pde;
+
+                /* Unlinked first, then every CPU with this address space flushes (also those only marked stale while they wait for the big
+                 * kernel lock, and those whose page walk cached the entry after the pages' shootdown), then the frame goes back. */
                 *pde = 0;
+                if (g_ncpus > 1) tlb_flush_remote_pd_all_cpus((uintptr_t)pd);
+                put_frame(table);
             }
         }
         a = chunk_end;

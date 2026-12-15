@@ -35,6 +35,8 @@ struct percpu {
     struct tss tss;
     uint8_t ist_stacks[3][IST_STACK_SIZE] __attribute__((aligned(16)));
     volatile uint64_t cr3;          /* the page directory this CPU has loaded (cpu_load_cr3): who a TLB shootdown for an address space must reach */
+    volatile uint8_t bkl_waiting;   /* in bkl_lock: touches no user mapping until it holds the lock (a shootdown may mark it instead, ipi.c) */
+    volatile uint8_t tlb_stale;     /* marked by a shootdown while waiting: flushes all its user entries once it holds the lock */
 };
 
 _Static_assert(offsetof(struct percpu, bkl_held) == 36 && offsetof(struct percpu, need_resched) == 37, "update PC_BKL_HELD, PC_NEED_RESCHED in cpu_defs.inc");

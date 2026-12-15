@@ -99,19 +99,38 @@ void cpu_load_cr3(uint64_t cr3) {
     asm volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
 }
 
-static uint32_t cpus_with(uintptr_t pd) {
+/* The CPUs that may hold entries of user address space `pd` and must flush before this CPU goes on. A CPU that waits for the big kernel lock
+ * (bkl_waiting), while this CPU holds it, runs no user code and touches no user mapping until it gets the lock: instead of an IPI and a
+ * wait for its ack it is marked tlb_stale and flushes everything when it gets the lock (bkl_lock), which is after this CPU has released it.
+ * Its flag was set before it took its ticket, so if we read 0 it is targeted and serves the IPI while it spins (ipi_poll) or halts.
+ * `lazy` false: every CPU is reached (the caller is about to free a page table, which a waiting CPU's paging-structure cache may hold). */
+uint64_t g_ipi_tlb_lazy;                        /* CPUs marked instead of interrupted (/proc/bklstat) */
+
+static uint32_t cpus_with(uintptr_t pd, bool lazy) {
     uint32_t others = 0, ipis = g_ipi_mask & ~(1u << this_cpu()->id);
 
+    if (!bkl_held()) lazy = false;              /* the argument above needs the lock */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* the page table entry was written before: a CPU that loads `pd` from here on reads the new one */
-    for (uint32_t i = 0; i < MAX_CPUS; i++)
-        if ((ipis & (1u << i)) && !((g_cpus[i].cr3 ^ pd) & ~0xFFFul)) others |= 1u << i;
+    for (uint32_t i = 0; i < MAX_CPUS; i++) {
+        if (!(ipis & (1u << i)) || ((g_cpus[i].cr3 ^ pd) & ~0xFFFul)) continue;
+        if (lazy && __atomic_load_n(&g_cpus[i].bkl_waiting, __ATOMIC_SEQ_CST)) {
+            g_cpus[i].tlb_stale = 1;            /* published by our bkl_unlock (release), read after its bkl_wait (acquire) */
+            g_ipi_tlb_lazy++;
+            continue;
+        }
+        others |= 1u << i;
+    }
     return others;
 }
 
+void tlb_flush_remote_pd_all_cpus(uintptr_t pd) {
+    tlb_shoot(cpus_with(pd, false), 0, true, 1);
+}
+
 void tlb_flush_remote_pd(uintptr_t pd, uintptr_t vaddr, bool all) {
-    tlb_shoot(cpus_with(pd), vaddr, all, 1);
+    tlb_shoot(cpus_with(pd, true), vaddr, all, 1);
 }
 
 void tlb_flush_remote_pd_range(uintptr_t pd, uintptr_t vaddr, uint32_t pages) {
-    tlb_shoot(cpus_with(pd), vaddr, false, pages);
+    tlb_shoot(cpus_with(pd, true), vaddr, false, pages);
 }

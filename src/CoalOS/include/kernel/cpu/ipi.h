@@ -31,6 +31,10 @@ void tlb_flush_remote_pd(uintptr_t pd, uintptr_t vaddr, bool all);
 /** The same for `pages` consecutive pages from `vaddr`: one request, one round of IPIs. */
 void tlb_flush_remote_range(uintptr_t vaddr, uint32_t pages);
 void tlb_flush_remote_pd_range(uintptr_t pd, uintptr_t vaddr, uint32_t pages);
+/** Full flush of user address space `pd` on every other CPU that has it loaded, also those that wait for the big kernel lock (before a page
+ *  table of `pd` is freed). */
+void tlb_flush_remote_pd_all_cpus(uintptr_t pd);
+extern uint64_t g_ipi_tlb_lazy;
 
 /** Handles an IPI vector on this CPU (lock-free) and acknowledges it. */
 void ipi_dispatch(uint32_t vector);

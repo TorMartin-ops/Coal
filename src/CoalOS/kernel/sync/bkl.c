@@ -77,10 +77,16 @@ void bkl_lock(void) {
     struct percpu *cpu = this_cpu();
 
     if (g_ncpus > 1) {
+        __atomic_store_n(&cpu->bkl_waiting, 1, __ATOMIC_SEQ_CST);     /* before the ticket: see tlb_targets() */
         uint32_t my = __atomic_fetch_add(&g_bkl_next, 1, __ATOMIC_RELAXED);
         uint64_t t0 = tsc();
 
         bkl_wait(cpu, my);
+        if (cpu->tlb_stale) {                   /* a holder changed mappings of our address space while we waited: drop them all */
+            cpu->tlb_stale = 0;
+            asm volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+        }
+        __atomic_store_n(&cpu->bkl_waiting, 0, __ATOMIC_RELAXED);
         cpu->bkl_held = 2;
         struct bkl_stat *st = &g_bkl_stat[cpu->id];
 
