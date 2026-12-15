@@ -2,6 +2,8 @@
 #include <kernel/cpu/percpu.h>
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/lib/assert.h>
+#include <kernel/core/log.h>
 
 volatile uint32_t g_ipi_mask = 1;
 volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;     /* /proc/bklstat */
@@ -109,6 +111,9 @@ uint64_t g_ipi_tlb_lazy;                        /* CPUs marked instead of interr
 static uint32_t cpus_with(uintptr_t pd, bool lazy) {
     uint32_t others = 0, ipis = g_ipi_mask & ~(1u << this_cpu()->id);
 
+#ifdef COAL_DEBUG_KERNEL
+    if (lazy && !bkl_held()) KERNEL_PANIC_HALT("tlb: shootdown of a user address space without the big kernel lock");
+#endif
     if (!bkl_held()) lazy = false;              /* the argument above needs the lock */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* the page table entry was written before: a CPU that loads `pd` from here on reads the new one */
     for (uint32_t i = 0; i < MAX_CPUS; i++) {
@@ -122,6 +127,18 @@ static uint32_t cpus_with(uintptr_t pd, bool lazy) {
     }
     return others;
 }
+
+#ifdef COAL_DEBUG_KERNEL
+void tlb_assert_fresh(const char *where) {
+    struct percpu *cpu = this_cpu();
+
+    if (g_ncpus > 1 && (cpu->tlb_stale || !bkl_held())) {
+        KLOG_ERROR("tlb", "%s on cpu %u: tlb_stale %u, big kernel lock held %u", where, (unsigned)cpu->id, (unsigned)cpu->tlb_stale,
+                   (unsigned)cpu->bkl_held);
+        KERNEL_PANIC_HALT("tlb: user memory touched or user mode entered with stale TLB entries");
+    }
+}
+#endif
 
 void tlb_flush_remote_pd_all_cpus(uintptr_t pd) {
     tlb_shoot(cpus_with(pd, false), 0, true, 1);

@@ -35,6 +35,14 @@ void tlb_flush_remote_pd_range(uintptr_t pd, uintptr_t vaddr, uint32_t pages);
  *  table of `pd` is freed). */
 void tlb_flush_remote_pd_all_cpus(uintptr_t pd);
 extern uint64_t g_ipi_tlb_lazy;
+/** Debug kernel: panics if this CPU is marked tlb_stale or does not hold the big kernel lock. Called where the CPU is about to touch
+ *  user memory (copy_from_user, copy_to_user) or to give up the lock on its way to user mode (bkl_unlock): a CPU marked while it
+ *  waited must have reloaded CR3 in bkl_lock before either. */
+#ifdef COAL_DEBUG_KERNEL
+void tlb_assert_fresh(const char *where);
+#else
+static inline void tlb_assert_fresh(const char *where) { (void)where; }
+#endif
 
 /** Handles an IPI vector on this CPU (lock-free) and acknowledges it. */
 void ipi_dispatch(uint32_t vector);

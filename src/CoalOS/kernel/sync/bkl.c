@@ -103,6 +103,7 @@ void bkl_unlock(void) {
     struct percpu *cpu = this_cpu();
     uint8_t how = cpu->bkl_held;
 
+    if (how == 2) tlb_assert_fresh("bkl_unlock");     /* every return to user mode passes here with a ticket */
     cpu->bkl_held = 0;
     if (how == 2) g_bkl_stat[cpu->id].held += tsc() - g_bkl_stat[cpu->id].since;
     if (how == 2) {
