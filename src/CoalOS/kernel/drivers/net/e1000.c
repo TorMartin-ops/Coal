@@ -1,6 +1,6 @@
 /**
  * @file e1000.c
- * @brief Intel 82540EM driver: one RX and one TX descriptor ring, interrupt driven receive.
+ * @brief Intel 8254x (82540EM, 82545EM, 82543GC, 82544GC) driver: one RX and one TX descriptor ring, interrupt driven receive.
  *
  * Receive is also polled every 10 ms (proto timer), so a missing or misrouted
  * interrupt only costs latency. The stack builds outgoing frames directly in the
@@ -170,13 +170,21 @@ static bool alloc_rings(void) {
 bool e1000_init(uint8_t mac[6]) {
     pci_dev_t dev;
 
-    if (!pci_find(VENDOR_INTEL, DEVICE_82540EM, &dev)) return false;
+    static const uint16_t ids[] = {                     /* the 8254x parts hypervisors emulate; same registers */
+        DEVICE_82540EM,                                 /* QEMU e1000, VirtualBox "PRO/1000 MT Desktop" */
+        0x100F,                                         /* 82545EM: VMware e1000, VirtualBox "MT Server", QEMU e1000-82545em */
+        0x1004,                                         /* 82543GC: VirtualBox "PRO/1000 T Server" */
+        0x100C,                                         /* 82544GC: QEMU e1000-82544gc */
+    };
+    unsigned k = 0;
+    while (k < sizeof(ids) / sizeof(ids[0]) && !pci_find(VENDOR_INTEL, ids[k], &dev)) k++;
+    if (k == sizeof(ids) / sizeof(ids[0])) return false;
     pci_write32(&dev, PCI_COMMAND, pci_read32(&dev, PCI_COMMAND) | PCI_CMD_MEMORY | PCI_CMD_MASTER);
     if (!map_registers(pci_read32(&dev, PCI_BAR0) & ~0xFu)) return false;
 
     wr(REG_IMC, 0xFFFFFFFFu);
     wr(REG_CTRL, rd(REG_CTRL) | CTRL_RST);
-    for (unsigned spin = 0; (rd(REG_CTRL) & CTRL_RST) && spin < 1000000; spin++) {}
+    for (unsigned spin = 0; (rd(REG_CTRL) & CTRL_RST) && spin < 1000000; spin++) asm volatile("pause");
     wr(REG_IMC, 0xFFFFFFFFu);
     wr(REG_CTRL, rd(REG_CTRL) | CTRL_SLU);
 

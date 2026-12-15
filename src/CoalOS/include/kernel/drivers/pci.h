@@ -19,7 +19,7 @@
 #define PCI_CMD_MASTER  0x4
 
 typedef struct pci_dev {
-    uint8_t slot, func;
+    uint8_t slot, func, bus;
 } pci_dev_t;
 
 uint32_t pci_read32(const pci_dev_t *d, uint8_t reg);

@@ -3,6 +3,7 @@
  * @brief Time, identity, arch_prctl, random, sysinfo, reboot and syslog system calls.
  */
 
+#include <kernel/core/acpi.h>
 #include "syscall_internal.h"
 #include <kernel/sync/spinlock.h>
 #include <kernel/cpu/percpu.h>
@@ -342,13 +343,10 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     case LINUX_REBOOT_CMD_POWER_OFF:
     case LINUX_REBOOT_CMD_HALT:
         vfs_shutdown();
-        outw(0x604, 0x2000);            /* QEMU ACPI PM1a */
-        outw(0xB004, 0x2000);           /* Bochs / old QEMU */
-        for (;;) __asm__ volatile("cli; hlt");
+        acpi_power_off();               /* ACPI S5 from the FADT/DSDT, then the fixed QEMU/Bochs/VirtualBox ports */
     case LINUX_REBOOT_CMD_RESTART:
         vfs_shutdown();
-        outb(0x64, 0xFE);               /* pulse the CPU reset line through the keyboard controller */
-        for (;;) __asm__ volatile("cli; hlt");
+        acpi_reboot();                  /* FADT reset register, 0xCF9, keyboard controller, triple fault */
     case COAL_REBOOT_CMD_STALL_DUMP:
         stall_dump("requested", NULL);
         return 0;

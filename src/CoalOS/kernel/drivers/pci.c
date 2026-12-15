@@ -5,7 +5,7 @@
 #define CONFIG_DATA    0xCFC
 
 static void select_reg(const pci_dev_t *d, uint8_t reg) {
-    outl(CONFIG_ADDRESS, 0x80000000u | ((uint32_t)d->slot << 11) | ((uint32_t)d->func << 8) | (reg & 0xFC));
+    outl(CONFIG_ADDRESS, 0x80000000u | ((uint32_t)d->bus << 16) | ((uint32_t)d->slot << 11) | ((uint32_t)d->func << 8) | (reg & 0xFC));
 }
 
 uint32_t pci_read32(const pci_dev_t *d, uint8_t reg) {
@@ -26,19 +26,40 @@ uint16_t pci_read16(const pci_dev_t *d, uint8_t reg) {
     return (uint16_t)(pci_read32(d, reg) >> (8 * (reg & 2)));
 }
 
-void pci_scan(bool (*visit)(const pci_dev_t *d, uint16_t vendor, uint16_t device, void *arg), void *arg) {
+#define PCI_HEADER_TYPE_BRIDGE 1
+#define PCI_SECONDARY_BUS      0x19
+#define PCI_MAX_BUSES          64
+
+/* Bus 0 first, then the buses behind PCI-to-PCI bridges (VMware puts its devices behind bridges and PCIe root
+ * ports; QEMU's pc and q35 machines have everything on bus 0, so for them the order is the old one). */
+static bool scan_bus(uint8_t bus, bool (*visit)(const pci_dev_t *, uint16_t, uint16_t, void *), void *arg,
+                     uint64_t *seen) {
+    seen[bus / 64] |= 1ull << (bus % 64);
     for (uint8_t slot = 0; slot < 32; slot++) {
         for (uint8_t func = 0; func < 8; func++) {
-            pci_dev_t d = { slot, func };
+            pci_dev_t d = { slot, func, bus };
             uint32_t id = pci_read32(&d, 0);
             if (id == 0xFFFFFFFFu) {
                 if (func == 0) break;               /* empty slot */
                 continue;
             }
-            if (visit(&d, (uint16_t)(id & 0xFFFF), (uint16_t)(id >> 16), arg)) return;
-            if (func == 0 && !(pci_read32(&d, 0x0C) & 0x800000)) break;   /* single-function device */
+            if (visit(&d, (uint16_t)(id & 0xFFFF), (uint16_t)(id >> 16), arg)) return true;
+            uint32_t hdr = pci_read32(&d, 0x0C) >> 16;
+            if ((hdr & 0x7F) == PCI_HEADER_TYPE_BRIDGE) {
+                uint8_t sec = pci_read8(&d, PCI_SECONDARY_BUS);
+                if (sec && sec < PCI_MAX_BUSES && !(seen[sec / 64] & (1ull << (sec % 64))) && scan_bus(sec, visit, arg, seen))
+                    return true;
+            }
+            if (func == 0 && !(hdr & 0x80)) break;  /* single-function device */
         }
     }
+    return false;
+}
+
+void pci_scan(bool (*visit)(const pci_dev_t *d, uint16_t vendor, uint16_t device, void *arg), void *arg) {
+    uint64_t seen[PCI_MAX_BUSES / 64 + 1] = { 0 };
+
+    scan_bus(0, visit, arg, seen);
 }
 
 struct find_args { uint16_t vendor, device; unsigned nth; pci_dev_t *out; bool found; };

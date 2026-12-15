@@ -23,6 +23,9 @@ uint32_t timer_tsc_khz(uint64_t *tsc0);
 /** Nanoseconds of the PIT periodic tick count (the clock when there is no TSC). */
 uint64_t pit_tick_ns(void);
 
+/** Where the TSC frequency came from: "pit", "pit x3" (median, under a hypervisor) or "hypervisor" (CPUID/MSR). */
+const char *timer_tsc_source(void);
+
 /** TSC frequency in kHz, 0 when the CPU has no TSC. */
 uint32_t clock_tsc_khz(void);
 

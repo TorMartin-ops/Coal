@@ -268,6 +268,21 @@ add_custom_target(image ALL DEPENDS ${ISO_IMAGE} ${ROOT_IMAGE} ${DISK_IMAGE})
 # Kernel only; leaves the disk image (and the files on it) untouched.
 add_custom_target(iso DEPENDS ${ISO_IMAGE})
 
+# --- Self-contained images for real virtual machines (KVM, VirtualBox, VMware, Hyper-V gen 1) -------------------
+# coal.iso: GRUB ISO with the root file system as a module (RAM disk). coal-disk.img: raw MBR disk with GRUB and one
+# ext2 root partition. Both boot with BIOS firmware and need nothing from the host. See docs/run-on-hypervisors.md.
+set(COAL_VM_ROOT_MB 64 CACHE STRING "Size of the root file system in the VM images, MiB")
+set(VM_ISO ${CMAKE_BINARY_DIR}/coal.iso)
+set(VM_DISK ${CMAKE_BINARY_DIR}/coal-disk.img)
+add_custom_command(
+    OUTPUT ${VM_ISO} ${VM_DISK}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/mkvmimage.py --kernel $<TARGET_FILE:kernel> --fat ${DISK_IMAGE}
+            --mkext2 ${CMAKE_SOURCE_DIR}/scripts/mkext2.py --root-mib ${COAL_VM_ROOT_MB} --iso ${VM_ISO} --disk ${VM_DISK}
+    DEPENDS kernel ${DISK_IMAGE} ${CMAKE_SOURCE_DIR}/scripts/mkvmimage.py ${CMAKE_SOURCE_DIR}/scripts/mkext2.py
+    COMMENT "Creating the VM images (coal.iso, coal-disk.img)"
+    VERBATIM)
+add_custom_target(vmimage DEPENDS ${VM_ISO} ${VM_DISK})
+
 set(COAL_MEMORY_MB 512 CACHE STRING "Guest RAM in MiB for the run target")
 add_custom_target(run
     COMMAND qemu-system-x86_64 -cpu max -cdrom ${ISO_IMAGE} -boot d -m ${COAL_MEMORY_MB}M -serial stdio

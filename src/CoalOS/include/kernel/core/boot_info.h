@@ -28,6 +28,9 @@ void boot_info_memmap(uint32_t magic, uintptr_t info_phys, struct boot_memmap *o
 const char *boot_info_cmdline(uint32_t magic, uintptr_t info_phys);
 
 /** The first boot module (qemu -initrd, PVH only): its physical range, which is not in the memory map. False if none. */
+/** Physical address of the ACPI RSDP the loader handed over (Multiboot2 ACPI tag or PVH start info), 0 if none. */
+uintptr_t boot_info_rsdp(uint32_t magic, uintptr_t info_phys);
+
 bool boot_info_initrd(uintptr_t *start, size_t *size);
 
 #endif

@@ -25,8 +25,13 @@ typedef struct disk {
     partition_t    partitions[MAX_PARTITIONS_PER_DISK];
 } disk_t;
 
-/** Probes the named drive ("hda".."hdd" ATA, "vda".. virtio) and reads its partition table. */
+/** Probes the named drive ("hda".."hdd" ATA, "sda".. AHCI, "vda".. virtio, "ram") and reads its partition table;
+ * a name with a digit 1..4 at the end ("sda1") is that primary MBR partition. */
 int disk_init(disk_t *disk, const char *device_name);
+
+/** Finds the disk whose MBR signature is disk_id among vdX, sdX and hdX; out becomes the name of its partition `part`
+ * (1..4), e.g. "sda1" (root=PARTUUID=xxxxxxxx-0N, as on Linux). */
+bool disk_find_partuuid(uint32_t disk_id, unsigned part, char out[5]);
 
 /** Whole-disk sector access (absolute LBA, partitions are ignored). */
 int disk_read_raw_sectors(disk_t *disk, uint64_t lba, void *buffer, size_t count);

@@ -5,6 +5,7 @@
 #include <kernel/drivers/storage/disk.h>
 #include <kernel/drivers/storage/ramdisk.h>
 #include <kernel/drivers/virtio/virtio_blk.h>
+#include <kernel/drivers/storage/ahci.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 
@@ -45,17 +46,119 @@ static void parse_mbr(disk_t *disk) {
     kfree(sector);
 }
 
+/* A whole disk by name: ram, vdX (virtio), sdX (AHCI), hdX (ATA). */
+static int whole_attach(const char *name, block_device_t *dev) {
+    switch (name[0]) {
+    case 'r': return ramdisk_attach(name, dev);
+    case 'v': return virtio_blk_attach(name, dev);
+    case 's': return ahci_attach(name, dev);
+    default:  return block_device_init(name, dev);
+    }
+}
+
+/* Whole disks that partitions sit on, attached once each and kept for good (the partitions point at them). */
+#define MAX_PARENTS 8
+static struct { char name[4]; block_device_t dev; int rc; } g_parents[MAX_PARENTS];
+static unsigned g_nparents;
+
+static block_device_t *parent_get(const char *name) {
+    for (unsigned i = 0; i < g_nparents; i++)
+        if (strcmp(g_parents[i].name, name) == 0) return g_parents[i].rc == BLOCK_ERR_OK ? &g_parents[i].dev : NULL;
+    if (g_nparents == MAX_PARENTS || strlen(name) != 3) return NULL;
+    unsigned i = g_nparents++;
+    strcpy(g_parents[i].name, name);
+    g_parents[i].rc = whole_attach(g_parents[i].name, &g_parents[i].dev);
+    return g_parents[i].rc == BLOCK_ERR_OK ? &g_parents[i].dev : NULL;
+}
+
+/* Sector 0 of a whole disk if it holds an MBR (into a heap buffer the caller frees), else NULL. */
+static uint8_t *read_mbr(block_device_t *dev) {
+    uint8_t *sector = kmalloc(dev->sector_size);
+
+    if (sector && block_device_read(dev, 0, sector, 1) == BLOCK_ERR_OK &&
+        (uint16_t)(sector[510] | (sector[511] << 8)) == MBR_SIGNATURE)
+        return sector;
+    kfree(sector);
+    return NULL;
+}
+
+struct part_priv { block_device_t *parent; uint64_t start; };
+
+static int part_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    struct part_priv *pp = dev->priv;
+    return block_device_rw(pp->parent, pp->start + lba, segs, nseg, write);
+}
+
+static int part_flush(block_device_t *dev) {
+    return block_device_flush(((struct part_priv *)dev->priv)->parent);
+}
+
+static const blk_ops_t part_ops = { .rw = part_rw, .flush = part_flush };
+
+/* "sda1": primary partition 1..4 of the MBR of sda, as a block device of its own. */
+static int partition_attach(const char *name, block_device_t *dev) {
+    char base[4];
+    unsigned idx = (unsigned)(name[3] - '1');
+
+    if (strlen(name) != 4 || idx > 3) return BLOCK_ERR_PARAMS;
+    memcpy(base, name, 3);
+    base[3] = 0;
+    block_device_t *parent = parent_get(base);
+    if (!parent) return BLOCK_ERR_NO_DEV;
+    uint8_t *mbr = read_mbr(parent);
+    if (!mbr) return BLOCK_ERR_NO_DEV;
+    mbr_entry_t e;
+    memcpy(&e, mbr + MBR_TABLE_OFFSET + idx * sizeof(e), sizeof(e));
+    kfree(mbr);
+    if (!e.type || !e.total_sectors || e.start_lba >= parent->total_sectors ||
+        e.total_sectors > parent->total_sectors - e.start_lba)
+        return BLOCK_ERR_NO_DEV;
+    struct part_priv *pp = kmalloc(sizeof(*pp));
+    if (!pp) return BLOCK_ERR_NO_DEV;
+    pp->parent = parent;
+    pp->start = e.start_lba;
+    memset(dev, 0, sizeof(*dev));
+    dev->ops = &part_ops;
+    dev->priv = pp;
+    dev->device_name = name;
+    dev->sector_size = parent->sector_size;
+    dev->total_sectors = e.total_sectors;
+    dev->lba48_supported = parent->lba48_supported;
+    dev->initialized = true;
+    return BLOCK_ERR_OK;
+}
+
+bool disk_find_partuuid(uint32_t disk_id, unsigned part, char out[5]) {
+    static const char *const names[] = { "vda", "vdb", "sda", "sdb", "sdc", "sdd", "hda", "hdb", "hdc", "hdd" };
+
+    if (part < 1 || part > 4) return false;
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        block_device_t *dev = parent_get(names[i]);
+        uint8_t *mbr = dev ? read_mbr(dev) : NULL;
+        if (!mbr) continue;
+        uint32_t id;
+        memcpy(&id, mbr + 440, 4);                          /* the disk signature */
+        kfree(mbr);
+        if (id != disk_id) continue;
+        memcpy(out, names[i], 3);
+        out[3] = (char)('0' + part);
+        out[4] = 0;
+        return true;
+    }
+    return false;
+}
+
 int disk_init(disk_t *disk, const char *device_name) {
     if (!disk || !device_name) return BLOCK_ERR_PARAMS;
 
     memset(disk, 0, sizeof(*disk));
-    int r = device_name[0] == 'r' ? ramdisk_attach(device_name, &disk->blk_dev) :
-            device_name[0] == 'v' ? virtio_blk_attach(device_name, &disk->blk_dev)
-                                  : block_device_init(device_name, &disk->blk_dev);
+    size_t len = strlen(device_name);
+    bool part = len == 4 && device_name[3] >= '1' && device_name[3] <= '4';
+    int r = part ? partition_attach(device_name, &disk->blk_dev) : whole_attach(device_name, &disk->blk_dev);
     if (r != BLOCK_ERR_OK) return r;
 
     disk->initialized = true;
-    parse_mbr(disk);
+    if (!part) parse_mbr(disk);
     return BLOCK_ERR_OK;
 }
 

@@ -85,7 +85,22 @@ static void read_multiboot2(uintptr_t info, struct boot_memmap *m, size_t *size)
             if (me->type == MULTIBOOT_MEMORY_AVAILABLE)
                 add_ram(m, me->addr, me->addr + me->len);
         }
-        return;
+        break;
+    }
+    /* GRUB module2: the first module is the RAM disk (the root image of the bootable ISO); every module stays out of
+     * the allocator. */
+    for (struct multiboot_tag *t = (void *)(base + 8); (uintptr_t)t < base + total && t->type != MULTIBOOT_TAG_TYPE_END;
+         t = (void *)((uintptr_t)t + ALIGN_UP(t->size, 8))) {
+        if (t->type != MULTIBOOT_TAG_TYPE_MODULE)
+            continue;
+        struct multiboot_tag_module *mod = (void *)t;
+        if (mod->mod_end <= mod->mod_start)
+            continue;
+        if (!g_initrd_size) {
+            g_initrd_start = mod->mod_start;
+            g_initrd_size = mod->mod_end - mod->mod_start;
+        }
+        carve(m, ALIGN_DOWN((uintptr_t)mod->mod_start, PAGE_SIZE), ALIGN_UP((uintptr_t)mod->mod_end, PAGE_SIZE));
     }
 }
 
@@ -139,6 +154,25 @@ void boot_info_memmap(uint32_t magic, uintptr_t info_phys, struct boot_memmap *o
     carve(out, (uintptr_t)_kernel_start_phys, ALIGN_UP((uintptr_t)_kernel_end_phys, PAGE_SIZE));
     if (!out->count)
         KERNEL_PANIC_HALT("no usable memory");
+}
+
+uintptr_t boot_info_rsdp(uint32_t magic, uintptr_t info_phys) {
+    if (magic == PVH_START_MAGIC) {
+        struct pvh_start_info *si = phys_to_virt(info_phys);
+        return (uintptr_t)si->rsdp_paddr;
+    }
+    if (magic != MULTIBOOT2_BOOTLOADER_MAGIC)
+        return 0;
+    uintptr_t base = (uintptr_t)phys_to_virt(info_phys), found = 0;
+    uint32_t total = *(uint32_t *)base;
+    for (struct multiboot_tag *t = (void *)(base + 8); (uintptr_t)t < base + total && t->type != MULTIBOOT_TAG_TYPE_END;
+         t = (void *)((uintptr_t)t + ALIGN_UP(t->size, 8))) {
+        if (t->type == MULTIBOOT_TAG_TYPE_ACPI_NEW)          /* GRUB copies the RSDP into the tag; ACPI 2.0+ wins */
+            return virt_to_phys(((struct multiboot_tag_new_acpi *)t)->rsdp);
+        if (t->type == MULTIBOOT_TAG_TYPE_ACPI_OLD && !found)
+            found = virt_to_phys(((struct multiboot_tag_old_acpi *)t)->rsdp);
+    }
+    return found;
 }
 
 bool boot_info_initrd(uintptr_t *start, size_t *size) {

@@ -2,9 +2,9 @@
  * @file smp.c
  * @brief Application processor bring-up: INIT-SIPI-SIPI with the real-mode trampoline (ap_trampoline.asm).
  *
- * `coal.smp=N` on the kernel command line starts N-1 more CPUs (QEMU -smp N). They only reach their idle loop for now: they
- * run no tasks and take no interrupts, so the rest of the kernel behaves as on one CPU. The local APIC id is assumed to equal
- * the CPU index, which QEMU does.
+ * `coal.smp=N` on the kernel command line starts up to N-1 more CPUs; `coal.smp=all` starts every CPU of the machine. The
+ * CPUs and their local APIC ids come from the ACPI MADT (ids need not be 0..N-1 on a hypervisor); without a MADT the ids
+ * are taken to be 0..N-1, as QEMU numbers them.
  */
 #define LOG_MODULE "smp"
 #include <kernel/cpu/smp.h>
@@ -12,6 +12,7 @@
 #include <kernel/cpu/idt.h>
 #include <kernel/cpu/msr.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/core/acpi.h>
 #include <kernel/core/log.h>
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/drivers/timer/pit.h>
@@ -49,24 +50,35 @@ void smp_init(void) {
     size_t len = (size_t)(ap_tramp_end - ap_tramp_start);
     unsigned up = 1;
 
-    if (!cmdline_get("coal.smp", 0, word, sizeof(word)) || !cmdline_number(word, NULL, &want) || want <= 1) return;
+    if (!cmdline_get("coal.smp", 0, word, sizeof(word))) return;
+    if (strcmp(word, "all") == 0) want = MAX_CPUS;
+    else if (!cmdline_number(word, NULL, &want)) return;
     if (want > MAX_CPUS) want = MAX_CPUS;
+    if (acpi_cpu_count() && want > acpi_cpu_count()) want = acpi_cpu_count();     /* no INIT/SIPI to CPUs that are not there */
+    if (want <= 1) return;
     if (!lapic_ready()) { LOG_WARN("no local APIC: staying on one CPU"); return; }
     cpu_save_boot_state();
     g_cpus[0].apic_id = lapic_id();
     memcpy(tramp, ap_tramp_start, len);
-    for (uint32_t i = 1; i < want; i++) {
+    for (uint32_t i = 1, next = 0; i < want; i++) {
+        uint32_t target = i;
+
+        if (acpi_cpu_count()) {                     /* the next MADT entry that is not the boot CPU */
+            while (next < acpi_cpu_count() && acpi_cpu_apic_id(next) == g_cpus[0].apic_id) next++;
+            if (next == acpi_cpu_count()) break;
+            target = acpi_cpu_apic_id(next++);
+        }
         *(volatile uint64_t *)(tramp + (ap_tramp_stack - ap_tramp_start)) = (uint64_t)(ap_stacks[i] + AP_STACK_SIZE);
         *(volatile uint32_t *)(tramp + (ap_tramp_cr3 - ap_tramp_start)) = (uint32_t)(uintptr_t)boot_pml4;
         *(volatile uint32_t *)(tramp + (ap_tramp_index - ap_tramp_start)) = i;
         asm volatile("mfence" ::: "memory");
-        lapic_start_ap(i, (uint8_t)(AP_TRAMPOLINE_PHYS >> 12));
+        lapic_start_ap(target, (uint8_t)(AP_TRAMPOLINE_PHYS >> 12));
         for (unsigned t = 0; t < AP_WAIT_MS * 10 && !__atomic_load_n(&g_cpus[i].online, __ATOMIC_ACQUIRE); t++) {
             uint64_t t0 = tsc_read(), span = (uint64_t)clock_tsc_khz() / 10;   /* 100 us */
 
             while (tsc_read() - t0 < span) asm volatile("pause");
         }
-        if (!g_cpus[i].online) { LOG_WARN("cpu %u did not start", i); break; }
+        if (!g_cpus[i].online) { LOG_WARN("cpu %u (apic id %u) did not start", i, target); break; }
         up++;
     }
     LOG_INFO("%u of %u CPUs up", up, (unsigned)want);

@@ -12,6 +12,7 @@
 #define MSR_APIC_BASE     0x1B
 #define MSR_TSC_DEADLINE  0x6E0
 #define APIC_BASE_ENABLE  (1u << 11)
+#define APIC_BASE_X2APIC  (1u << 10)
 
 #define REG_TPR        0x080
 #define REG_EOI        0x0B0
@@ -88,7 +89,7 @@ static uint32_t calibrate(void) {
     wr(REG_LVT_TIMER, LVT_MASKED | LAPIC_TIMER_VECTOR);
     wr(REG_TIMER_INIT, 0xFFFFFFFFu);
     t0 = tsc_read();
-    while (tsc_read() - t0 < span) { }
+    while (tsc_read() - t0 < span) asm volatile("pause");
     uint32_t elapsed = 0xFFFFFFFFu - rd(REG_TIMER_CUR);
     wr(REG_TIMER_INIT, 0);
     return elapsed / CALIBRATE_MS;
@@ -166,6 +167,10 @@ const struct clockevent *lapic_clockevent_init(void) {
     if ((edx & (CPUID1_EDX_MSR | CPUID1_EDX_APIC)) != (CPUID1_EDX_MSR | CPUID1_EDX_APIC)) return NULL;
 
     base_lo = (uint32_t)rdmsr(MSR_APIC_BASE);
+    if (base_lo & APIC_BASE_X2APIC) {                   /* firmware left x2APIC on (many-CPU VMs): back to xAPIC, which */
+        base_lo &= ~(APIC_BASE_X2APIC | APIC_BASE_ENABLE);      /* goes through "disabled" (SDM 10.12.5) */
+        wrmsr(MSR_APIC_BASE, base_lo);
+    }
     if (!(base_lo & APIC_BASE_ENABLE)) wrmsr(MSR_APIC_BASE, (uint64_t)(base_lo | APIC_BASE_ENABLE));
     if (paging_map_single_4k((uint32_t *)g_kernel_page_directory_phys, LAPIC_VADDR, base_lo & 0xFFFFF000u,
                              PAGE_PRESENT | PAGE_RW | PAGE_PCD | PAGE_PWT) != 0)

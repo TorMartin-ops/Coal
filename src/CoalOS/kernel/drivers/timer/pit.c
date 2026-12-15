@@ -8,6 +8,7 @@
 #include <kernel/cpu/idt.h>
 #include <kernel/lib/div64.h>
 #include <kernel/lib/port_io.h>
+#include <kernel/lib/string.h>
 
 #define PIT_BASE_HZ  1193182u
 #define PIT_CH0      0x40
@@ -21,6 +22,7 @@
 
 static uint32_t s_tsc_khz;              /* 0: no TSC, the clock counts PIT ticks */
 static uint64_t s_tsc0;
+static const char *s_tsc_source = "pit";
 static volatile uint32_t s_pit_ticks;   /* only counted in periodic mode */
 
 static uint16_t pit0_count(void) {
@@ -29,23 +31,80 @@ static uint16_t pit0_count(void) {
     return (uint16_t)(lo | inb(PIT_CH0) << 8);
 }
 
-/* Channel 0 counts down from 0xFFFF (54 ms) without its output being used. Only channel 0 is needed, which
- * every PC-like machine has, also microvm (it has no port 0x61 and so no channel 2 gate). */
-void timer_early_init(void) {
-    uint32_t edx, want = PIT_BASE_HZ / 1000 * CALIBRATE_MS;
-
-    asm volatile("cpuid" : "=d"(edx) : "a"(1) : "ebx", "ecx");
-    if (!(edx & (1u << 4))) return;                         /* CPUID.1:EDX bit 4: TSC */
+/* Channel 0 counts down from 0xFFFF (54 ms) without its output being used; returns the TSC rate in kHz over
+ * CALIBRATE_MS of PIT time, and the TSC at the start in *t0. */
+static uint32_t pit_calibrate(uint64_t *t0) {
+    uint32_t want = PIT_BASE_HZ / 1000 * CALIBRATE_MS;
 
     outb(PIT_CMD, PIT_CMD_CH0_ONESHOT);
     outb(PIT_CH0, 0xFF);
     outb(PIT_CH0, 0xFF);
     uint16_t start = pit0_count(), now;
-    s_tsc0 = tsc_read();
+    *t0 = tsc_read();
     while ((uint16_t)(start - (now = pit0_count())) < want) { }
-    uint64_t tsc = tsc_read() - s_tsc0;
-    s_tsc_khz = (uint32_t)(tsc * PIT_BASE_HZ / ((uint16_t)(start - now) * 1000ull));
+    uint64_t tsc = tsc_read() - *t0;
+    return (uint32_t)(tsc * PIT_BASE_HZ / ((uint16_t)(start - now) * 1000ull));
+}
+
+static void cpuid4(uint32_t leaf, uint32_t r[4]) {
+    asm volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(0));
+}
+
+/* The TSC rate a hypervisor states: CPUID 0x40000010 (VMware; KVM when QEMU knows the rate, e.g. -cpu host,+invtsc)
+ * or Hyper-V's frequency MSR. 0 when there is none; *hv is set when the CPU runs under a hypervisor other than
+ * QEMU's TCG (whose PIT and TSC both follow the instruction count, so one calibration is exact). */
+static uint32_t hypervisor_tsc_khz(bool *hv) {
+    uint32_t r[4], max;
+    char sig[13];
+
+    *hv = false;
+    cpuid4(1, r);
+    if (!(r[2] & (1u << 31))) return 0;                     /* CPUID.1:ECX bit 31: running under a hypervisor */
+    cpuid4(0x40000000u, r);
+    max = r[0];
+    memcpy(sig, &r[1], 4);
+    memcpy(sig + 4, &r[2], 4);
+    memcpy(sig + 8, &r[3], 4);
+    sig[12] = 0;
+    *hv = strcmp(sig, "TCGTCGTCGTCG") != 0;
+    if (max >= 0x40000010u && max < 0x40000100u) {
+        cpuid4(0x40000010u, r);
+        if (r[0] >= 100000u && r[0] < 100000000u) return r[0];
+    }
+    if (strcmp(sig, "Microsoft Hv") == 0 && max >= 0x40000003u) {
+        cpuid4(0x40000003u, r);
+        if (r[0] & (1u << 11)) {                            /* AccessFrequencyMsrs */
+            uint32_t lo, hi;
+            asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x40000022u));      /* HV_X64_MSR_TSC_FREQUENCY, Hz */
+            uint64_t khz = (((uint64_t)hi << 32) | lo) / 1000;
+            if (khz >= 100000u && khz < 100000000u) return (uint32_t)khz;
+        }
+    }
+    return 0;
+}
+
+void timer_early_init(void) {
+    uint32_t edx, khz;
+    bool hv;
+
+    asm volatile("cpuid" : "=d"(edx) : "a"(1) : "ebx", "ecx");
+    if (!(edx & (1u << 4))) return;                         /* CPUID.1:EDX bit 4: TSC */
+
+    s_tsc_khz = pit_calibrate(&s_tsc0);
+    if ((khz = hypervisor_tsc_khz(&hv))) {
+        s_tsc_source = "hypervisor";
+        s_tsc_khz = khz;
+    } else if (hv) {                                        /* a vCPU can be descheduled inside one run: median of three */
+        uint64_t t;
+        uint32_t a = s_tsc_khz, b = pit_calibrate(&t), c = pit_calibrate(&t);
+        s_tsc_khz = a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b));
+        s_tsc_source = "pit x3";
+    }
     clock_calibrate();
+}
+
+const char *timer_tsc_source(void) {
+    return s_tsc_source;
 }
 
 uint32_t timer_tsc_khz(uint64_t *tsc0) {

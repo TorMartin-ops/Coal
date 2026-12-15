@@ -85,10 +85,26 @@ int fs_init(void) {
     if (rc == 0) rc = ctxfs_init();
     if (rc < 0) { LOG_ERROR("driver registration failed: %d", rc); return rc; }
 
-    char root[NAME_LEN + 5];                                /* root=/dev/vda or root=vda; else the virtio disk, else the first ATA disk */
+    char root[32];                                          /* root=/dev/vda or root=vda; else the virtio disk, else the first ATA disk */
     if (!cmdline_get("root", 0, root, sizeof(root))) strcpy(root, attach("vda") ? "vda" : "hda");
     else if (strncmp(root, "/dev/", 5) == 0) memmove(root, root + 5, strlen(root) - 4);
-    if (!attach(root)) rc = -ENODEV;
+    if (strncmp(root, "PARTUUID=", 9) == 0) {               /* PARTUUID=<MBR signature, 8 hex digits>-<partition, 2 digits> */
+        uint32_t id = 0;
+        unsigned part = 0, i = 9;
+        for (; i < 17 && root[i]; i++) {
+            char c = root[i];
+            unsigned v = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10)
+                       : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16u;
+            if (v > 15) break;
+            id = id << 4 | v;
+        }
+        if (i == 17 && root[17] == '-') for (i = 18; root[i] >= '0' && root[i] <= '9'; i++) part = part * 10 + (unsigned)(root[i] - '0');
+        char name[5];
+        if (!disk_find_partuuid(id, part, name)) { LOG_ERROR("no disk with %s", root); return -ENODEV; }
+        LOG_INFO("%s is %s", root, name);
+        strcpy(root, name);
+    }
+    if (strlen(root) >= NAME_LEN || !attach(root)) rc = -ENODEV;
     if (rc == 0) {
         char type[8];                                       /* rootfstype=ext2|fat, else whatever the disk holds */
 
