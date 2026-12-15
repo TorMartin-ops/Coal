@@ -131,9 +131,9 @@ static size_t render(const struct node *n, char *out) {
         struct bkl_totals t;
 
         bkl_stat_get(&t);
-        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\ntlb_shootdowns %lu\ntlb_ipis %lu\nresched_ipis %lu\nhalts %lu\n",
+        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\ntlb_shootdowns %lu\ntlb_ipis %lu\nresched_ipis %lu\nhalts %lu\ntlb_wait_tsc %lu\n",
                           g_ncpus, (unsigned long)t.wall, (unsigned long)t.held, (unsigned long)t.wait, (unsigned long)t.acquires,
-                          (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent, (unsigned long)g_bkl_halts);
+                          (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent, (unsigned long)g_bkl_halts, (unsigned long)g_ipi_tlb_wait_tsc);
     }
     case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
         stall_dump("proc", NULL);

@@ -19,6 +19,7 @@ extern volatile uint32_t g_ipi_mask;
 
 /** Counters for /proc/bklstat: TLB shootdown requests, TLB IPIs sent (one per target CPU), reschedule IPIs sent. */
 extern volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;
+extern volatile uint64_t g_ipi_tlb_wait_tsc;
 
 /** Loads a page directory on this CPU and records which, so that shootdowns for an address space go only to the CPUs that have it loaded
  *  (no PCID: a switch drops every non-global entry, so a CPU that left the address space holds nothing of it). Callers hold the BKL or have interrupts off. */

@@ -5,6 +5,14 @@
 
 volatile uint32_t g_ipi_mask = 1;
 volatile uint64_t g_ipi_tlb_requests, g_ipi_tlb_sent, g_ipi_resched_sent;     /* /proc/bklstat */
+volatile uint64_t g_ipi_tlb_wait_tsc;          /* TSC ticks initiators spent waiting for flush acks (/proc/bklstat) */
+
+static inline uint64_t rdtsc_now(void) {
+    uint32_t lo, hi;
+
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
 
 static volatile uintptr_t g_req_addr;
 static volatile uint32_t g_req_all;
@@ -71,7 +79,10 @@ static void tlb_shoot(uint32_t others, uintptr_t vaddr, bool all, uint32_t pages
     __atomic_store_n(&g_req_pending, others, __ATOMIC_RELEASE);
     for (uint32_t i = 0; i < MAX_CPUS; i++)
         if (others & (1u << i)) { lapic_send_ipi(g_cpus[i].apic_id, IPI_TLB); g_ipi_tlb_sent++; }
+    uint64_t t0 = rdtsc_now();
+
     while (__atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE)) asm volatile("pause" ::: "memory");
+    g_ipi_tlb_wait_tsc += rdtsc_now() - t0;     /* under the BKL */
 }
 
 void tlb_flush_remote(uintptr_t vaddr, bool all) {

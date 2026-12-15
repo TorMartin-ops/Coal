@@ -10,7 +10,7 @@ from .qemu import GuestSpec
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), "guest")
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
-PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "bkl_pingpong", "pipe_writers", "sleep_spurious", "futex_fork", "tlb_cow", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file", "sec_regress"]
+PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "bkl_pingpong", "pipe_writers", "sleep_spurious", "futex_fork", "tlb_cow", "tlb_unmap", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file", "sec_regress"]
 LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
 FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]
 
@@ -49,6 +49,11 @@ def tests():
         out.append(Test("threads", "fork_cost_time_%s" % libc, guest=GuestSpec(argv=[path, "time"], files=files, budget_s=300),
                         deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", LIBCS[libc][0]),
                         expect=r"fork_cost: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    path = "/thr/tlb_unmap_musl"        # shootdowns, IPIs and ack wait per munmap/mprotect, printed (not deterministic, bench tag)
+    files = Files(lambda g=path: {g: _build("tlb_unmap", "musl")})
+    out.append(Test("threads", "tlb_unmap_count_musl", guest=GuestSpec(argv=[path, "count"], files=files, budget_s=300),
+                    deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", "musl-gcc"),
+                    expect=r"tlb_unmap: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     path = "/thr/sched_fair_musl"       # the share the CPU-bound thread gets, printed (timing: not deterministic, bench tag)
     files = Files(lambda g=path: {g: _build("sched_fair", "musl")})
     out.append(Test("threads", "sched_fair_share_musl", guest=GuestSpec(argv=[path, "share"], files=files, budget_s=300),
