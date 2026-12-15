@@ -318,15 +318,15 @@ volatile void *ioremap(uint64_t phys, size_t size) {
 /* --- Per-process address spaces -------------------------------------------- */
 
 uintptr_t paging_new_directory(void) {
-    uintptr_t pd = frame_alloc_zeroed();
+    uintptr_t pd = frame_alloc();
     if (!pd)
         return 0;
     pte_t *root = phys_to_virt(pd), *kernel = g_kernel_page_directory_virt;
     struct page *pg = ptmap_page(root);
     if (pg)
         ptmap_set(pg, KERNEL_HALF_MAP);
-    for (unsigned i = KERNEL_PML4_FIRST; i < PTES_PER_TABLE; i++)
-        root[i] = kernel[i];
+    memset(root, 0, KERNEL_PML4_FIRST * sizeof(pte_t));               /* user half empty, kernel half shared */
+    memcpy(root + KERNEL_PML4_FIRST, kernel + KERNEL_PML4_FIRST, (PTES_PER_TABLE - KERNEL_PML4_FIRST) * sizeof(pte_t));
     return pd;
 }
 

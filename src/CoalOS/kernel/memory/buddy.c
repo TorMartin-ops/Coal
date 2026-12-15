@@ -29,6 +29,15 @@ static size_t g_zone_pages[ZONE_COUNT];
 static size_t g_zone_free[ZONE_COUNT];
 static spinlock_t g_lock;
 
+/* Hot pages: up to HOT_MAX single pages per zone that were freed and not merged, handed out first by the next single-page
+ * allocations. A fork or exit frees and allocates page tables, stacks and data pages one at a time; without this list every
+ * free merges a page up through the orders and the next allocation splits it down again. Hot pages count as free, have
+ * meta 0 (a second free of one is caught as a double free) and are linked through next. They are merged when a larger
+ * block cannot be found otherwise. */
+#define HOT_MAX 64
+static uint32_t g_hot[ZONE_COUNT];
+static unsigned g_hot_n[ZONE_COUNT];
+
 static inline unsigned zone_of(size_t idx) { return g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT) >= ZONE_HIGH_START_PHYS ? ZONE_HIGH : ZONE_LOW; }
 
 static void push_free(size_t idx, unsigned order) {
@@ -128,6 +137,14 @@ int buddy_order_of(uintptr_t phys) {
 
 /* Take a block of 2^order pages from the given zone; (size_t)-1 if it has none. */
 static size_t take(unsigned zone, unsigned order) {
+    if (order == 0 && g_hot_n[zone]) {
+        size_t idx = g_hot[zone];
+        g_hot[zone] = g_buddy_pages[idx].next;
+        g_hot_n[zone]--;
+        g_buddy_pages[idx].meta = META_ALLOC;
+        g_zone_free[zone]--;
+        return idx;
+    }
     unsigned o = order;
     while (o <= BUDDY_MAX_ORDER && g_free[zone][o] == NONE)
         o++;
@@ -145,13 +162,45 @@ static size_t take(unsigned zone, unsigned order) {
     return idx;
 }
 
+/* Puts the free block idx of `order` on the free lists, merged with its buddies while they are free. g_lock held. */
+static void merge_free(size_t idx, unsigned order, unsigned zone) {
+    while (order < BUDDY_MAX_ORDER) {   /* merge with the buddy while it is free */
+        size_t buddy = idx ^ ((size_t)1 << order);
+        if (buddy >= g_buddy_count || zone_of(buddy) != zone || g_buddy_pages[buddy].meta != (META_FREE | order))
+            break;
+        unlink_free(buddy, order);
+        if (buddy < idx)
+            idx = buddy;
+        order++;
+    }
+    push_free(idx, order);
+}
+
+/* Merges every hot page of every zone; true if there was one. g_lock held. */
+static bool drain_hot(void) {
+    bool any = false;
+    for (unsigned z = 0; z < ZONE_COUNT; z++) {
+        while (g_hot_n[z]) {
+            size_t idx = g_hot[z];
+            g_hot[z] = g_buddy_pages[idx].next;
+            g_hot_n[z]--;
+            merge_free(idx, 0, z);
+            any = true;
+        }
+    }
+    return any;
+}
+
 static uintptr_t alloc(unsigned order, bool high_ok) {
     if (order > BUDDY_MAX_ORDER)
         return 0;
     uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
-    size_t idx = high_ok ? take(ZONE_HIGH, order) : (size_t)-1;
-    if (idx == (size_t)-1)
-        idx = take(ZONE_LOW, order);
+    size_t idx;
+    do {
+        idx = high_ok && g_zone_free[ZONE_HIGH] ? take(ZONE_HIGH, order) : (size_t)-1;   /* no scan of an empty zone */
+        if (idx == (size_t)-1)
+            idx = take(ZONE_LOW, order);
+    } while (idx == (size_t)-1 && order && drain_hot());
     spinlock_release_irqrestore(&g_lock, flags);
 #ifdef COAL_DEBUG_KERNEL
     if (idx != (size_t)-1)
@@ -179,20 +228,15 @@ void buddy_free_pages(uintptr_t phys) {
 #endif
     pg->meta = 0;
     g_zone_free[zone] += (size_t)1 << order;
-
-    while (order < BUDDY_MAX_ORDER) {   /* merge with the buddy while it is free */
-        size_t buddy = idx ^ ((size_t)1 << order);
-        if (buddy >= g_buddy_count || zone_of(buddy) != zone || g_buddy_pages[buddy].meta != (META_FREE | order))
-            break;
-        unlink_free(buddy, order);
-        if (buddy < idx)
-            idx = buddy;
-        order++;
+    if (order == 0 && g_hot_n[zone] < HOT_MAX) {
+        pg->next = g_hot[zone];
+        g_hot[zone] = (uint32_t)idx;
+        g_hot_n[zone]++;
+    } else {
+        merge_free(idx, order, zone);
     }
-    push_free(idx, order);
     spinlock_release_irqrestore(&g_lock, flags);
 }
-
 
 size_t buddy_total_pages(unsigned zone) { return g_zone_pages[zone]; }
 size_t buddy_free_pages_count(unsigned zone) { return g_zone_free[zone]; }
