@@ -20,7 +20,16 @@ void schedlat_irqs_off(uintptr_t ip, uintptr_t fp);    /* fp: the frame of the f
 void schedlat_irqs_on(void);
 void schedlat_irq_entry(void);
 size_t schedlat_format(char *out, size_t cap);
+/* After a raw sti (the idle loop): if interrupts are on, they are on from here, so no stretch goes on. Without it a task that sleeps with
+ * interrupts saved off was charged for the idle time until it ran again. */
+static inline void schedlat_sti(void) {
+    uintptr_t fl;
+
+    asm volatile("pushfq\n\tpopq %0" : "=r"(fl));
+    if ((fl & 0x200) && g_schedlat_on) schedlat_irq_entry();
+}
 #else
+static inline void schedlat_sti(void) { }
 static inline size_t schedlat_format(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 #endif
 

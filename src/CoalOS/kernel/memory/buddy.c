@@ -120,9 +120,7 @@ static void check_pages(size_t idx, unsigned order) {
             continue;
         pg->dbg = 0;
         const uint8_t *p = phys_to_virt(g_buddy_base + ((uintptr_t)(idx + i) << PAGE_SHIFT));
-        size_t off = 0;
-        while (off < PAGE_SIZE && p[off] == DBG_POISON)
-            off++;
+        size_t off = memspan(p, DBG_POISON, PAGE_SIZE);     /* a byte loop made each allocation of pages cost ms */
         if (off < PAGE_SIZE)
             ksan_report(KSAN_MEM, "freed page %#lx was written after it was freed (first byte at offset %lu, value %#x)",
                         (unsigned long)(g_buddy_base + ((uintptr_t)(idx + i) << PAGE_SHIFT)), (unsigned long)off, p[off]);

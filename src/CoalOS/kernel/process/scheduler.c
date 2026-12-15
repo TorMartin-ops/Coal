@@ -512,6 +512,7 @@ static bool steal_task(void);
 
 static void idle_loop(void) {
     for (;;) {
+        schedlat_sti();                         /* idle runs with interrupts on (raw sti below, or the switch that got here) */
         process_reap_orphans();
         if (frame_refill_zeroed()) {            /* idle time pays for the pool of zeroed frames */
             if (g_need_reschedule) schedule();
@@ -528,6 +529,7 @@ static void idle_loop(void) {
             asm volatile("cli");
             bkl_lock();
             asm volatile("sti");
+            schedlat_sti();
         }
     }
 }

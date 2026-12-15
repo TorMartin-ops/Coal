@@ -15,6 +15,27 @@ void *memset(void *dest, int c, size_t n) {
     return dest;
 }
 
+size_t memspan(const void *s, int c, size_t n) {
+    const uint8_t *p = s;
+    uint64_t v = (uint8_t)c * 0x0101010101010101ull;
+    size_t i = 0;
+
+    while (i < n && ((uintptr_t)(p + i) & 7)) {             /* up to the first aligned word */
+        if (p[i] != (uint8_t)c) return i;
+        i++;
+    }
+    if (n - i >= 8) {
+        size_t words = (n - i) / 8, left = words;
+        const void *d = p + i;
+
+        asm volatile("repe scasq" : "+D"(d), "+c"(left) : "a"(v) : "memory", "cc");
+        if (((const uint64_t *)(p + i))[words - left - 1] != v) left++;    /* stopped on a word that differs */
+        i += (words - left) * 8;
+    }
+    while (i < n && p[i] == (uint8_t)c) i++;
+    return i;
+}
+
 void *memcpy(void *dest, const void *src, size_t n) {
     void *d = dest;
     size_t words = n >> 3, tail = n & 7;

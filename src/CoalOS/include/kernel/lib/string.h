@@ -21,6 +21,11 @@
   * @return A pointer to the memory area s.
   */
  void *memset(void *s, int c, size_t n);
+/**
+ * Length of the leading run of bytes equal to (unsigned char)c in the n bytes at s: n when all are. Scans words with
+ * one string instruction (the debug heap checks freed blocks and pages against their poison with it).
+ */
+ size_t memspan(const void *s, int c, size_t n);
  
  /**
   * @brief Copies n bytes from memory area src to memory area dest.

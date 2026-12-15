@@ -20,11 +20,7 @@ static void save_bt(uintptr_t *dst, const uintptr_t *bt, unsigned n) {
 
 /* Index of the first byte that differs from `pat`, or `len`. */
 static size_t first_diff(const uint8_t *p, uint8_t pat, size_t len) {
-    size_t i = 0;
-
-    while (i < len && p[i] == pat)
-        i++;
-    return i;
+    return memspan(p, pat, len);
 }
 
 static void report(const char *what, void *obj, const struct hd_trailer *t, const char *fmt, size_t arg) {
