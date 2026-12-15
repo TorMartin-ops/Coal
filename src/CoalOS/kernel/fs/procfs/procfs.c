@@ -2,6 +2,7 @@
  * @file procfs.c
  * @brief Read-only /proc. Each open renders a small text snapshot.
  */
+#include <kernel/debug/schedlat.h>
 #include <kernel/fs/procfs.h>
 #include <kernel/core/vmgen.h>
 #include <kernel/fs/vfs/vfs.h>
@@ -25,11 +26,11 @@
 #include <libc/stdarg.h>
 
 #define MAX_PIDS 64
-#define SNAPSHOT_MAX 640
+#define SNAPSHOT_MAX 1024
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT };
 
 struct node {
     enum kind kind;
@@ -136,6 +137,8 @@ static size_t render(const struct node *n, char *out) {
                           (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent, (unsigned long)g_bkl_halts, (unsigned long)g_ipi_tlb_wait_tsc, (unsigned long)g_ipi_tlb_lazy,
                           (unsigned)__atomic_load_n(&g_bkl_next, __ATOMIC_RELAXED), (unsigned long)g_bkl_wait_rounds_max);
     }
+    case K_SCHEDLAT:                                /* debug kernel: the longest overdue clock event and where (schedlat.h) */
+        return schedlat_format(out, SNAPSHOT_MAX);
     case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
         stall_dump("proc", NULL);
         return 0;
@@ -216,6 +219,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
         if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "cpuinfo", 7)) kind = K_CPUINFO;
         else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "stalldump", 9)) kind = K_STALL;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "bklstat", 7)) kind = K_BKLSTAT;
+        else if (nc == 1 && cl[0] == 8 && !strncmp(c[0], "schedlat", 8)) kind = K_SCHEDLAT;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;

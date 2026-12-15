@@ -35,6 +35,7 @@
 #include <kernel/memory/frame.h>
 #include <kernel/memory/paging.h>
 #include <kernel/debug/lockdep.h>
+#include <kernel/debug/schedlat.h>
 #include <kernel/sync/bkl.h>
 #include <kernel/cpu/ipi.h>
 #include <kernel/drivers/timer/lapic.h>
@@ -578,6 +579,9 @@ void scheduler_start(void) {
     if (!next) next = IDLE;
     else queue_del(&rq, next);
     g_started = true;
+#ifdef COAL_DEBUG_KERNEL
+    g_schedlat_on = 1;                       /* per-CPU data and the clock work from here */
+#endif
     next->exec_start = now;
     start_running(&rq, next, now);
     switch_to(NULL, next);

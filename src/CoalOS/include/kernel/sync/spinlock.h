@@ -34,13 +34,28 @@ void spinlock_release_irqrestore(spinlock_t *lock, uintptr_t flags);
 void spinlock_acquire(spinlock_t *lock);
 void spinlock_release(spinlock_t *lock);
 
-static inline uintptr_t local_irq_save(void) {
+#ifdef COAL_DEBUG_KERNEL
+#include <kernel/debug/schedlat.h>
+#endif
+
+static inline __attribute__((always_inline)) uintptr_t local_irq_save(void) {
     uintptr_t flags;
     asm volatile("pushfq\n\tpopq %0\n\tcli" : "=r"(flags) : : "memory");
+#ifdef COAL_DEBUG_KERNEL
+    if ((flags & 0x200) && g_schedlat_on) {     /* a stretch with interrupts off begins here */
+        uintptr_t ip;
+
+        asm volatile("lea (%%rip), %0" : "=r"(ip));
+        schedlat_irqs_off(ip);
+    }
+#endif
     return flags;
 }
 
-static inline void local_irq_restore(uintptr_t flags) {
+static inline __attribute__((always_inline)) void local_irq_restore(uintptr_t flags) {
+#ifdef COAL_DEBUG_KERNEL
+    if ((flags & 0x200) && g_schedlat_on) schedlat_irqs_on();
+#endif
     asm volatile("pushq %0\n\tpopfq" : : "r"(flags) : "memory", "cc");
 }
 

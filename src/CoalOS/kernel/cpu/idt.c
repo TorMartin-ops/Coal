@@ -19,6 +19,7 @@
 #include <kernel/debug/lockdep.h>
 #include <kernel/sync/bkl.h>
 #include <kernel/cpu/ipi.h>
+#include <kernel/debug/schedlat.h>
 #include <kernel/drivers/timer/lapic.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
@@ -156,6 +157,10 @@ void isr_common_handler(isr_frame_t *frame) {
     interrupt_handler_info_t *entry = &interrupt_c_handlers[frame->int_no];
     bool took = false;                  /* entered from user mode or from idle's hlt: this handler owns the big kernel lock */
     bool ipi = frame->int_no >= IPI_VECTOR_FIRST && frame->int_no <= IPI_VECTOR_LAST;
+
+#ifdef COAL_DEBUG_KERNEL
+    if (g_schedlat_on && (frame->rflags & 0x200)) schedlat_irq_entry();     /* interrupts were on: no stretch spans this */
+#endif
 
     if (frame->int_no == LAPIC_SPURIOUS_VECTOR) {      /* not acknowledged, no work; may arrive while bkl_lock halts (TPR raised) */
         irq_counts[frame->int_no]++;
