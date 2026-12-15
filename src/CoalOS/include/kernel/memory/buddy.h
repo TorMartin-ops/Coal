@@ -22,7 +22,10 @@
 #define ZONE_COUNT  2
 
 struct page {
-    uint32_t next, prev;                    /* free-list links (page indexes) */
+    union {
+        struct { uint32_t next, prev; };    /* free: free-list links (page indexes) */
+        uint32_t ptmap[2];                  /* a user page table (paging.c): bit g is set if entries 8g..8g+7 may be non-zero */
+    };
     uint16_t refcount;                      /* frame.c: references by page-table entries */
     uint8_t  meta;                          /* free/allocated flag and block order */
 #ifdef COAL_DEBUG_KERNEL
@@ -56,8 +59,19 @@ void buddy_free_pages(uintptr_t phys);
 int buddy_order_of(uintptr_t phys);
 #endif
 
-/** Page descriptor for a managed (not reserved) address, or NULL. */
-struct page *buddy_page(uintptr_t phys);
+#define META_RESERVED 0x20u                 /* struct page.meta: not managed (holes, the kernel image, boot structures) */
+
+extern struct page *g_buddy_pages;          /* buddy.c: one per page of the span */
+extern uintptr_t g_buddy_base;
+extern size_t g_buddy_count;
+
+/** Page descriptor for a managed (not reserved) address, or NULL. Inline: every page-table entry copied or dropped asks. */
+static inline struct page *buddy_page(uintptr_t phys) {
+    if (phys < g_buddy_base || phys - g_buddy_base >= ((uintptr_t)g_buddy_count << 12))
+        return NULL;
+    struct page *pg = &g_buddy_pages[(phys - g_buddy_base) >> 12];
+    return (pg->meta & META_RESERVED) ? NULL : pg;
+}
 
 size_t buddy_total_pages(unsigned zone);
 size_t buddy_free_pages_count(unsigned zone);

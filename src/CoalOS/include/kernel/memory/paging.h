@@ -114,6 +114,9 @@ int paging_get_physical_address_and_flags(void *pd, uintptr_t vaddr,
 /** Pointer to the PTE for vaddr in pd, or NULL if a table is absent
  *  (and create is false) or cannot be allocated. */
 pte_t *paging_pte(void *pd, uintptr_t vaddr, bool create);
+/** Records in its table's occupancy map that a user page-table entry is about to become non-zero (paging_pte() does this for
+ *  the entry it returns; code that writes a neighbour through that pointer calls this first). */
+void paging_pte_mark(pte_t *entry);
 
 /** Maps size bytes of device registers at phys uncached into the MMIO window; NULL if the window is full.
  *  The window is never freed. The mapping keeps phys' offset within its page. */

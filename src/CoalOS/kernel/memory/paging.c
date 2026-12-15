@@ -15,6 +15,11 @@
 #include <kernel/memory/frame.h>
 #include <kernel/cpu/msr.h>
 #include <kernel/lib/string.h>
+#include <kernel/memory/buddy.h>
+#include <kernel/lib/assert.h>
+#ifdef COAL_DEBUG_KERNEL
+#include <kernel/debug/ksan.h>
+#endif
 
 void *g_kernel_page_directory_virt;
 uintptr_t g_kernel_page_directory_phys;
@@ -31,6 +36,48 @@ static inline unsigned index_at(uintptr_t vaddr, unsigned level) {
 
 static inline pte_t *root_of(void *pd) {
     return phys_to_virt((uintptr_t)pd);
+}
+
+/* Occupancy maps. Each user page table (and the user half of each root) has a 64-bit map in its struct page: bit g is set
+ * whenever entries 8g..8g+7 may be non-zero. A bit is set before the entry is written (paging_pte() marks the entry it returns,
+ * next_table() and the clone mark what they install, fault_around() through paging_pte_mark()) and is only cleared when the
+ * table is emptied, so fork and exit visit the few groups in use instead of all 64 of every table. A table without a struct
+ * page reports every group. The debug kernel checks the map against the whole table. */
+#define USER_HALF_MAP   ((1ull << (KERNEL_PML4_FIRST / 8)) - 1)   /* the root entries of user space */
+#define KERNEL_HALF_MAP (~USER_HALF_MAP)
+
+static inline struct page *ptmap_page(const pte_t *table) {
+    return buddy_page(virt_to_phys(table) & ~(uintptr_t)(PAGE_SIZE - 1));
+}
+
+void paging_pte_mark(pte_t *entry) {
+    struct page *pg = ptmap_page(entry);
+    unsigned g = ((uintptr_t)entry & (PAGE_SIZE - 1)) >> 6;
+    if (pg)
+        __atomic_fetch_or(&pg->ptmap[g >> 5], 1u << (g & 31), __ATOMIC_RELEASE);
+}
+
+static inline void ptmap_set(struct page *pg, uint64_t m) {
+    __atomic_store_n(&pg->ptmap[0], (uint32_t)m, __ATOMIC_RELAXED);
+    __atomic_store_n(&pg->ptmap[1], (uint32_t)(m >> 32), __ATOMIC_RELEASE);
+}
+
+static inline void ptmap_clear(uintptr_t table_phys) {
+    struct page *pg = buddy_page(table_phys);
+    if (pg)
+        ptmap_set(pg, 0);
+}
+
+static inline uint64_t ptmap_get(const pte_t *table) {
+    struct page *pg = ptmap_page(table);
+    uint64_t m = pg ? (uint64_t)__atomic_load_n(&pg->ptmap[1], __ATOMIC_ACQUIRE) << 32 | __atomic_load_n(&pg->ptmap[0], __ATOMIC_ACQUIRE)
+                    : ~0ull;
+#ifdef COAL_DEBUG_KERNEL
+    for (unsigned i = 0; i < PTES_PER_TABLE; i++)
+        if (table[i] && !(m & (1ull << (i >> 3))))
+            ksan_report(KSAN_MEM, "paging: entry %u of table %p is set but not in its occupancy map", i, (const void *)table);
+#endif
+    return m;
 }
 
 /* Every flush below runs its local part and its shootdown with interrupts off. With them on, a clock event could switch the task
@@ -112,6 +159,9 @@ static pte_t *next_table(pte_t *entry, uintptr_t vaddr, bool create) {
         uintptr_t table = frame_alloc_zeroed();
         if (!table)
             return NULL;
+        ptmap_clear(table);
+        if (vaddr < USER_SPACE_MAX)
+            paging_pte_mark(entry);
         pte_t want = table | PAGE_PRESENT | PAGE_RW | (vaddr < USER_SPACE_MAX ? PAGE_USER : 0);
         pte_t none = 0;
 
@@ -136,7 +186,10 @@ pte_t *paging_pte(void *pd, uintptr_t vaddr, bool create) {
         if (!table)
             return NULL;
     }
-    return &table[index_at(vaddr, 0)];
+    pte_t *pte = &table[index_at(vaddr, 0)];
+    if (create && vaddr < USER_SPACE_MAX)
+        paging_pte_mark(pte);               /* the caller may fill it (callers that pass create=false only change or clear present entries) */
+    return pte;
 }
 
 int paging_map_single_4k(void *pd, uintptr_t vaddr, uintptr_t paddr, uint64_t flags) {
@@ -269,71 +322,81 @@ uintptr_t paging_new_directory(void) {
     if (!pd)
         return 0;
     pte_t *root = phys_to_virt(pd), *kernel = g_kernel_page_directory_virt;
+    struct page *pg = ptmap_page(root);
+    if (pg)
+        ptmap_set(pg, KERNEL_HALF_MAP);
     for (unsigned i = KERNEL_PML4_FIRST; i < PTES_PER_TABLE; i++)
         root[i] = kernel[i];
     return pd;
 }
 
-/* Unused entries are always zero, so a table is mostly skipped eight entries at a time. */
-static inline bool empty8(const pte_t *t) {
-    return !(t[0] | t[1] | t[2] | t[3] | t[4] | t[5] | t[6] | t[7]);
-}
-
 /* Drops every frame below `table` (a table at `level`, 0 = page table) and the tables themselves. */
 static void free_table(pte_t *table, unsigned level) {
-    for (unsigned i = 0; i < PTES_PER_TABLE; i++) {
-        if (!(i & 7) && empty8(&table[i])) {
-            i += 7;
-            continue;
+    for (uint64_t m = ptmap_get(table); m; m &= m - 1) {
+        for (unsigned i = (unsigned)__builtin_ctzll(m) * 8, end = i + 8; i < end; i++) {
+            pte_t e = table[i];
+            if (!(e & PAGE_PRESENT))
+                continue;
+            if (level)
+                free_table(table_at(e), level - 1);
+            put_frame(e);                       /* the leaf frame, or the table below */
+            table[i] = 0;
         }
-        pte_t e = table[i];
-        if (!(e & PAGE_PRESENT))
-            continue;
-        if (level)
-            free_table(table_at(e), level - 1);
-        put_frame(e);                           /* the leaf frame, or the table below */
-        table[i] = 0;
     }
 }
 
 void paging_free_user_space(void *pd) {
     pte_t *root = root_of(pd);
 
-    for (unsigned i = 0; i < KERNEL_PML4_FIRST; i++) {
-        if (!(root[i] & PAGE_PRESENT))
-            continue;
-        free_table(table_at(root[i]), 2);
-        put_frame(root[i]);
-        root[i] = 0;
+    for (uint64_t m = ptmap_get(root) & USER_HALF_MAP; m; m &= m - 1) {
+        for (unsigned i = (unsigned)__builtin_ctzll(m) * 8, end = i + 8; i < end; i++) {
+            if (!(root[i] & PAGE_PRESENT))
+                continue;
+            free_table(table_at(root[i]), 2);
+            put_frame(root[i]);
+            root[i] = 0;
+        }
     }
+    struct page *pg = ptmap_page(root);
+    if (pg)
+        ptmap_set(pg, KERNEL_HALF_MAP);
 }
 
-/* Copies the table `src` at `level` into `dst`; leaf frames are shared and made copy-on-write (PAGE_SHARED ones stay writable). */
+/* Copies the table `src` at `level` into `dst`; leaf frames are shared and made copy-on-write (PAGE_SHARED ones stay writable).
+ * dst is a zeroed frame with a clear map. */
 static bool clone_table(pte_t *dst, pte_t *src, unsigned level) {
-    for (unsigned i = 0; i < PTES_PER_TABLE; i++) {
-        if (!(i & 7) && empty8(&src[i])) {     /* dst is a zeroed frame: nothing to copy */
-            i += 7;
-            continue;
-        }
-        pte_t e = src[i];
-        if (!(e & PAGE_PRESENT))
-            continue;
-        if (level == 0) {
-            if ((e & PAGE_RW) && !(e & PAGE_SHARED)) {   /* both sides copy on first write */
-                e = (e & ~PAGE_RW) | PAGE_COW;
-                src[i] = e;
+    uint64_t m = ptmap_get(src), used = 0;
+    struct page *dpg = ptmap_page(dst);
+
+    if (dpg)
+        ptmap_set(dpg, m);                      /* dst is filled only in the groups of src */
+    for (; m; m &= m - 1) {
+        unsigned g = (unsigned)__builtin_ctzll(m);
+        for (unsigned i = g * 8, end = i + 8; i < end; i++) {
+            pte_t e = src[i];
+            if (!(e & PAGE_PRESENT))
+                continue;
+            used |= 1ull << g;
+            if (level == 0) {
+                if ((e & PAGE_RW) && !(e & PAGE_SHARED)) {   /* both sides copy on first write */
+                    e = (e & ~PAGE_RW) | PAGE_COW;
+                    src[i] = e;
+                }
+                get_frame(e);
+                dst[i] = e;
+                continue;
             }
-            get_frame(e);
-            dst[i] = e;
-            continue;
+            uintptr_t child = frame_alloc_zeroed();
+            if (!child)
+                return false;
+            ptmap_clear(child);
+            dst[i] = child | (e & PAGING_FLAG_MASK);   /* owned now: freed with the rest if cloning fails below */
+            if (!clone_table(phys_to_virt(child), table_at(e), level - 1))
+                return false;
         }
-        uintptr_t child = frame_alloc_zeroed();
-        if (!child)
-            return false;
-        dst[i] = child | (e & PAGING_FLAG_MASK);   /* owned now: freed with the rest if cloning fails below */
-        if (!clone_table(phys_to_virt(child), table_at(e), level - 1))
-            return false;
     }
+    if (dpg)
+        ptmap_set(dpg, used);                   /* exact: groups the parent emptied are dropped */
     return true;
 }
 
@@ -343,22 +406,26 @@ uintptr_t paging_clone_directory(void *src_pd) {
         return 0;
     pte_t *src = root_of(src_pd), *dst = phys_to_virt(child);
 
-    for (unsigned i = 0; i < KERNEL_PML4_FIRST; i++) {
-        if (!(src[i] & PAGE_PRESENT))
-            continue;
-        uintptr_t pdpt = frame_alloc_zeroed();
-        if (!pdpt) {
-            paging_free_user_space((void *)child);
-            put_frame(child);
-            paging_flush_tlb_pd(src_pd);
-            return 0;
-        }
-        dst[i] = pdpt | (src[i] & PAGING_FLAG_MASK);
-        if (!clone_table(phys_to_virt(pdpt), table_at(src[i]), 2)) {
-            paging_free_user_space((void *)child);
-            put_frame(child);
-            paging_flush_tlb_pd(src_pd);
-            return 0;
+    for (uint64_t m = ptmap_get(src) & USER_HALF_MAP; m; m &= m - 1) {
+        for (unsigned i = (unsigned)__builtin_ctzll(m) * 8, end = i + 8; i < end; i++) {
+            if (!(src[i] & PAGE_PRESENT))
+                continue;
+            uintptr_t pdpt = frame_alloc_zeroed();
+            if (!pdpt) {
+                paging_free_user_space((void *)child);
+                put_frame(child);
+                paging_flush_tlb_pd(src_pd);
+                return 0;
+            }
+            ptmap_clear(pdpt);
+            paging_pte_mark(&dst[i]);
+            dst[i] = pdpt | (src[i] & PAGING_FLAG_MASK);
+            if (!clone_table(phys_to_virt(pdpt), table_at(src[i]), 2)) {
+                paging_free_user_space((void *)child);
+                put_frame(child);
+                paging_flush_tlb_pd(src_pd);
+                return 0;
+            }
         }
     }
     paging_flush_tlb_pd(src_pd);                /* the parent's PTEs lost write access */

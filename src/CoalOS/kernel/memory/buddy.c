@@ -18,38 +18,37 @@
 
 #define META_FREE  0x80u
 #define META_ALLOC 0x40u
-#define META_RESERVED 0x20u
 #define META_ORDER 0x1Fu
 #define NONE       0xFFFFFFFFu
 
 static uint32_t g_free[ZONE_COUNT][BUDDY_MAX_ORDER + 1];
-static struct page *g_pages;
-static uintptr_t g_base;
-static size_t g_count;                  /* pages in the span */
+struct page *g_buddy_pages;
+uintptr_t g_buddy_base;
+size_t g_buddy_count;                  /* pages in the span */
 static size_t g_zone_pages[ZONE_COUNT];
 static size_t g_zone_free[ZONE_COUNT];
 static spinlock_t g_lock;
 
-static inline unsigned zone_of(size_t idx) { return g_base + ((uintptr_t)idx << PAGE_SHIFT) >= ZONE_HIGH_START_PHYS ? ZONE_HIGH : ZONE_LOW; }
+static inline unsigned zone_of(size_t idx) { return g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT) >= ZONE_HIGH_START_PHYS ? ZONE_HIGH : ZONE_LOW; }
 
 static void push_free(size_t idx, unsigned order) {
     uint32_t *head = &g_free[zone_of(idx)][order];
-    g_pages[idx].prev = NONE;
-    g_pages[idx].next = *head;
+    g_buddy_pages[idx].prev = NONE;
+    g_buddy_pages[idx].next = *head;
     if (*head != NONE)
-        g_pages[*head].prev = idx;
+        g_buddy_pages[*head].prev = idx;
     *head = idx;
-    g_pages[idx].meta = META_FREE | order;
+    g_buddy_pages[idx].meta = META_FREE | order;
 }
 
 static void unlink_free(size_t idx, unsigned order) {
-    struct page *p = &g_pages[idx];
+    struct page *p = &g_buddy_pages[idx];
     if (p->prev != NONE)
-        g_pages[p->prev].next = p->next;
+        g_buddy_pages[p->prev].next = p->next;
     else
         g_free[zone_of(idx)][order] = p->next;
     if (p->next != NONE)
-        g_pages[p->next].prev = p->prev;
+        g_buddy_pages[p->next].prev = p->prev;
     p->meta = 0;
 }
 
@@ -59,10 +58,10 @@ void buddy_init(uintptr_t base, uintptr_t end, struct page *pages) {
     if (end <= base)
         KERNEL_PANIC_HALT("buddy_init: empty region");
     spinlock_init(&g_lock);
-    g_pages = pages;
-    g_base = base;
-    g_count = (end - base) >> PAGE_SHIFT;
-    for (size_t i = 0; i < g_count; i++) {
+    g_buddy_pages = pages;
+    g_buddy_base = base;
+    g_buddy_count = (end - base) >> PAGE_SHIFT;
+    for (size_t i = 0; i < g_buddy_count; i++) {
         pages[i].refcount = 0;
         pages[i].meta = META_RESERVED;
     }
@@ -72,13 +71,13 @@ void buddy_init(uintptr_t base, uintptr_t end, struct page *pages) {
 }
 
 void buddy_add_range(uintptr_t start, uintptr_t end) {
-    size_t idx = (PAGE_ALIGN_UP(start) - g_base) >> PAGE_SHIFT;
-    size_t stop = (PAGE_ALIGN_DOWN(end) - g_base) >> PAGE_SHIFT;
+    size_t idx = (PAGE_ALIGN_UP(start) - g_buddy_base) >> PAGE_SHIFT;
+    size_t stop = (PAGE_ALIGN_DOWN(end) - g_buddy_base) >> PAGE_SHIFT;
 
-    if (stop > g_count || start < g_base)
+    if (stop > g_buddy_count || start < g_buddy_base)
         KERNEL_PANIC_HALT("buddy_add_range: outside the managed span");
     for (size_t i = idx; i < stop; i++)
-        g_pages[i].meta = 0;
+        g_buddy_pages[i].meta = 0;
     while (idx < stop) {                /* carve the largest naturally aligned blocks */
         unsigned order = BUDDY_MAX_ORDER;
         while (order > 0 && ((idx & (((size_t)1 << order) - 1)) || idx + ((size_t)1 << order) > stop))
@@ -96,29 +95,29 @@ void buddy_add_range(uintptr_t start, uintptr_t end) {
 #define DBG_POISON 0x6b
 
 static void poison_pages(size_t idx, unsigned order) {
-    uintptr_t lo = g_base + ((uintptr_t)idx << PAGE_SHIFT), cr3;
+    uintptr_t lo = g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT), cr3;
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
     cr3 &= ~(uintptr_t)(PAGE_SIZE - 1);
     if (cr3 >= lo && cr3 < lo + (PAGE_SIZE << order))
         ksan_report(KSAN_MEM, "freeing page %#lx, the page directory loaded in CR3", (unsigned long)lo);
-    memset(phys_to_virt(g_base + ((uintptr_t)idx << PAGE_SHIFT)), DBG_POISON, PAGE_SIZE << order);
+    memset(phys_to_virt(g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT)), DBG_POISON, PAGE_SIZE << order);
     for (size_t i = 0; i < ((size_t)1 << order); i++)
-        g_pages[idx + i].dbg = 1;
+        g_buddy_pages[idx + i].dbg = 1;
 }
 
 static void check_pages(size_t idx, unsigned order) {
     for (size_t i = 0; i < ((size_t)1 << order); i++) {
-        struct page *pg = &g_pages[idx + i];
+        struct page *pg = &g_buddy_pages[idx + i];
         if (!pg->dbg)
             continue;
         pg->dbg = 0;
-        const uint8_t *p = phys_to_virt(g_base + ((uintptr_t)(idx + i) << PAGE_SHIFT));
+        const uint8_t *p = phys_to_virt(g_buddy_base + ((uintptr_t)(idx + i) << PAGE_SHIFT));
         size_t off = 0;
         while (off < PAGE_SIZE && p[off] == DBG_POISON)
             off++;
         if (off < PAGE_SIZE)
             ksan_report(KSAN_MEM, "freed page %#lx was written after it was freed (first byte at offset %lu, value %#x)",
-                        (unsigned long)(g_base + ((uintptr_t)(idx + i) << PAGE_SHIFT)), (unsigned long)off, p[off]);
+                        (unsigned long)(g_buddy_base + ((uintptr_t)(idx + i) << PAGE_SHIFT)), (unsigned long)off, p[off]);
     }
 }
 
@@ -142,7 +141,7 @@ static size_t take(unsigned zone, unsigned order) {
         o--;
         push_free(idx + ((size_t)1 << o), o);
     }
-    g_pages[idx].meta = META_ALLOC | order;
+    g_buddy_pages[idx].meta = META_ALLOC | order;
     g_zone_free[zone] -= (size_t)1 << order;
     return idx;
 }
@@ -159,7 +158,7 @@ static uintptr_t alloc(unsigned order, bool high_ok) {
     if (idx != (size_t)-1)
         check_pages(idx, order);
 #endif
-    return idx == (size_t)-1 ? 0 : g_base + ((uintptr_t)idx << PAGE_SHIFT);
+    return idx == (size_t)-1 ? 0 : g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT);
 }
 
 uintptr_t buddy_alloc_pages(unsigned order) { return alloc(order, false); }
@@ -169,7 +168,7 @@ void buddy_free_pages(uintptr_t phys) {
     struct page *pg = buddy_page(phys);
     if (!pg || (phys & (PAGE_SIZE - 1)))
         KERNEL_PANIC_HALT("buddy_free_pages: address not managed");
-    size_t idx = (size_t)(pg - g_pages);
+    size_t idx = (size_t)(pg - g_buddy_pages);
 
     uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
     if (!(pg->meta & META_ALLOC))
@@ -184,7 +183,7 @@ void buddy_free_pages(uintptr_t phys) {
 
     while (order < BUDDY_MAX_ORDER) {   /* merge with the buddy while it is free */
         size_t buddy = idx ^ ((size_t)1 << order);
-        if (buddy >= g_count || zone_of(buddy) != zone || g_pages[buddy].meta != (META_FREE | order))
+        if (buddy >= g_buddy_count || zone_of(buddy) != zone || g_buddy_pages[buddy].meta != (META_FREE | order))
             break;
         unlink_free(buddy, order);
         if (buddy < idx)
@@ -195,12 +194,6 @@ void buddy_free_pages(uintptr_t phys) {
     spinlock_release_irqrestore(&g_lock, flags);
 }
 
-struct page *buddy_page(uintptr_t phys) {
-    if (phys < g_base || phys - g_base >= ((uintptr_t)g_count << PAGE_SHIFT))
-        return NULL;
-    struct page *pg = &g_pages[(phys - g_base) >> PAGE_SHIFT];
-    return (pg->meta & META_RESERVED) ? NULL : pg;
-}
 
 size_t buddy_total_pages(unsigned zone) { return g_zone_pages[zone]; }
 size_t buddy_free_pages_count(unsigned zone) { return g_zone_free[zone]; }

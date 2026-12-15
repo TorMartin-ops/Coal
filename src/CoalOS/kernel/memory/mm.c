@@ -627,6 +627,8 @@ static void fault_around(pte_t *pte, uint64_t prot, uintptr_t page, uintptr_t en
         uintptr_t frame = frame_alloc_user_zeroed_spare();
         if (!frame)
             return;
+        if (!(((uintptr_t)&pte[i]) & 63))
+            paging_pte_mark(&pte[i]);           /* first entry of a new group of 8 (the faulting one's group is marked) */
         pte[i] = frame | prot;
     }
 }
