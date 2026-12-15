@@ -13,6 +13,7 @@
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/dma.h>
 #include <kernel/lib/string.h>
 
 #define QSIZE 8
@@ -63,7 +64,7 @@ static void teardown(virtio_device_t *d) { (void)d; /* the ring memory stays: th
 long virtio_selftest(void) {
     virtio_device_t d;
     virtqueue_t *vq;
-    uint8_t *a = kmalloc(64), *b = kmalloc(64);
+    uint8_t *a = dma_kmalloc(64), *b = dma_kmalloc(64);  /* a KFENCE-sampled kmalloc is not direct mapped: vq_add refuses it */
     uint32_t len = 0;
     vq_sg_t out = { a, 16 }, in = { b, 32 }, two[2];
 
