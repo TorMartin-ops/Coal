@@ -68,7 +68,7 @@ The last line of the script is `demo: all checks passed`.
 ## Measured run time
 
 One full run from a clean `build/` directory (no previous build, image cache warm) took 59 s on a 2-core host with the QEMU TCG
-accelerator: the build about 30 s of that, then the script prints the time of each phase: closing the recording (with its first replay) 5 s, the explicit replay 5 s, the fork 4 s, each branch 2 to 3 s. The earlier, first run on this host took 21 s for the explicit replay. The first
+accelerator: the build about 30 s of that, then the script prints the time of each phase: closing the recording (with its first replay) 5 s, the explicit replay 5 s, the fork 4 s, each branch 2 to 3 s. A second run, after a partial rebuild and on a busier host (other jobs shared the 2 cores), took 94 s: the fork took 21 s and each branch replay 8 s. Budget a few minutes. The first
 run on a new machine also builds the guest root image, which adds a few seconds. These are single runs, not averages.
 
 ## What the demo does not show
