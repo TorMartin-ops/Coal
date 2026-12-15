@@ -10,6 +10,12 @@ programs such as bash, git, gcc, make, python3, node 22 and cargo. It is written
 It started as a student project (IKT218, University of Agder, 2025) and is now maintained by one person.
 It is not a security boundary: see [SECURITY.md](SECURITY.md).
 
+## Why Coal
+
+- What is unusual: an agent session on a kernel written from scratch can be recorded and replayed with the same console bytes and the same instruction count, and forked after any step into branches that are recorded on their own. The kernel and the recorder are built for that; see the [five-minute demo](docs/demo.md), which runs `git` and `gcc` in the guest.
+- Who it is for: people building or testing agent tooling who need to rerun a session exactly, compare two continuations of it, or study how a program uses the Linux system call interface, and people who want a small kernel they can read (about 47,600 lines of C in all).
+- What it is not: not a hardened sandbox (see the [threat model](docs/security/model.md)), not fast (QEMU TCG only, one big kernel lock, no KVM mode; see [limits](docs/limits.md)), not a Linux replacement (some system calls are missing), and not a service: it is maintained by one person.
+
 ## Try it
 
 Needs CMake 3.22+, NASM, an x86_64 GCC, `grub-mkrescue` with `xorriso` and `grub-pc-bin`, `mtools`,
