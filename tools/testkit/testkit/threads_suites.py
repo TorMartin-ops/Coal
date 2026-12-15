@@ -55,6 +55,11 @@ def tests():
     out.append(Test("threads", "tlb_unmap_count_musl", guest=GuestSpec(argv=[path, "count"], files=files, budget_s=300),
                     deterministic=False, cost_s=8, tags=("guest", "threads", "bench"), needs=("qemu", "mtools", "musl-gcc"),
                     expect=r"tlb_unmap: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
+    path = "/thr/sched_fair_musl"       # a 24 MiB parent: each fork copies thousands of page table entries (preemption points in dup_mm)
+    files = Files(lambda g=path: {g: _build("sched_fair", "musl")})
+    out.append(Test("threads", "sched_fair_big_musl", guest=GuestSpec(argv=[path, "big"], files=files, budget_s=300),
+                    deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", "musl-gcc"),
+                    expect=r"sched_fair: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed")))
     path = "/thr/sched_fair_musl"       # the share the CPU-bound thread gets, printed (timing: not deterministic, bench tag)
     files = Files(lambda g=path: {g: _build("sched_fair", "musl")})
     out.append(Test("threads", "sched_fair_share_musl", guest=GuestSpec(argv=[path, "share"], files=files, budget_s=300),
