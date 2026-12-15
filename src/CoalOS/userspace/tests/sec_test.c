@@ -622,6 +622,38 @@ static void test_listener_bind_address(void) {
     close(c1); close(c2); close(l);
 }
 
+//============================================================================
+// R3-L6: a closed connection whose peer keeps its window shut is reset after a few probes
+//============================================================================
+
+static void test_tcp_orphan_zero_window(void) {
+    struct { unsigned short fam; unsigned char port[2], ip[4]; unsigned char zero[8]; } sa = { 2, { 0x1f, 0x93 }, { 127, 0, 0, 1 }, { 0 } };
+    int l = (int)__sc(SYS_SOCKET, 2, SOCK_STREAM, 0, 0, 0), c = (int)__sc(SYS_SOCKET, 2, SOCK_STREAM, 0, 0, 0);
+    static char buf[4096];
+    long sent = 0, n, got = 0;
+
+    CHECK(l >= 0 && c >= 0);
+    CHECK(__sc(SYS_BIND, l, (long)&sa, sizeof sa, 0, 0) == 0);
+    CHECK(__sc(SYS_LISTEN, l, 1, 0, 0, 0) == 0);
+    CHECK(inet_connect(c, 127, 0, 0, 1, 0x1f93) == 0);
+    int s = (int)__sc(SYS_ACCEPT, l, 0, 0, 0, 0);
+    CHECK(s >= 0);
+    for (int i = 0; i < 4096; i++) {                                    /* fill the peer's window and our send buffer */
+        n = __sc(SYS_SENDTO, c, (long)buf, sizeof buf, MSG_DONTWAIT, 0);
+        if (n <= 0) break;
+        sent += n;
+    }
+    CHECK(n == -EAGAIN && sent > 0);
+    close(c);                                                           /* unsent data left: the connection is orphaned */
+    msleep(20000);                                                      /* guest time: probes, then the reset */
+    while ((n = __sc(SYS_RECVFROM, s, (long)buf, sizeof buf, 0, 0)) > 0) got += n;
+    printf("  orphan: sent %ld, received %ld, then %ld\n", sent, got, n);
+    CHECK(n == -ECONNRESET);                                            /* not a clean end: the rest was never delivered */
+    CHECK(got < sent);
+    close(s);
+    close(l);
+}
+
 typedef void (*test_fn)(void);
 
 int main(int argc, char **argv) {
@@ -633,6 +665,7 @@ int main(int argc, char **argv) {
         { "virtio_liar", test_virtio_liar }, { "vsock_connect_leak", test_vsock_connect_leak },
         { "unix_empty_messages", test_unix_empty_messages }, { "getdents_padding", test_getdents_padding },
         { "wait_nanosleep_edges", test_wait_nanosleep_edges }, { "elf_bss", test_elf_bss }, { "tmpfs_fallocate", test_tmpfs_fallocate }, { "listener_bind_address", test_listener_bind_address },
+        { "tcp_orphan_zero_window", test_tcp_orphan_zero_window },
     };
 
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) {

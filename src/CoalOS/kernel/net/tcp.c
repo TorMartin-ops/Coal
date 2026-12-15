@@ -51,6 +51,7 @@
 #define QUICK_ACKS      16                  /* segments acknowledged at once after a gap or at the start, so slow start is not slowed */
 #define PTO_ACK_DELAY   DACK_MS             /* receiver's worst-case ACK delay, added when one segment is in flight */
 #define MAX_RETRIES     6
+#define ORPHAN_PROBES   8                   /* window probes an orphaned connection sends before it is reset (Linux: tcp_orphan_retries) */
 #define TIME_WAIT_MS    4000u
 #define FIN_WAIT2_MS    30000u
 
@@ -393,6 +394,8 @@ static void enter_recovery(struct tcp_conn *c) {
     send_lost(c, true);
 }
 
+static void abort_conn(struct tcp_conn *c);
+
 static void timeout(struct tcp_conn *c) {
     if (c->state == TCP_TIME_WAIT || c->state == TCP_FIN_WAIT2) {
         finish(c, 0);
@@ -413,6 +416,10 @@ static void timeout(struct tcp_conn *c) {
     c->reo_on = false;
     if (!probing && ++c->retries > MAX_RETRIES) {
         finish(c, ETIMEDOUT);
+        return;
+    }
+    if (probing && orphan(c) && ++c->retries > ORPHAN_PROBES) {     /* nobody will ever read or close it: the peer's window stays shut */
+        abort_conn(c);
         return;
     }
     if (probing) {
@@ -856,8 +863,11 @@ void tcp_set_nodelay(struct tcp_conn *c, bool on) {
 }
 
 static void abort_conn(struct tcp_conn *c) {
+    /* The sequence number must be one the peer accepts: snd_nxt, unless a window probe went past a shut window. */
+    uint32_t seq = SEQ_LEQ(c->snd_nxt, c->snd_una + c->snd_wnd) ? c->snd_nxt : c->snd_una + c->snd_wnd;
+
     if (c->state >= TCP_ESTABLISHED && c->state != TCP_TIME_WAIT)
-        emit(NULL, c->laddr, c->rip, c->lport, c->rport, c->snd_nxt, c->rcv_nxt, RST | ACK, 0, 0, 0);
+        emit(NULL, c->laddr, c->rip, c->lport, c->rport, seq, c->rcv_nxt, RST | ACK, 0, 0, 0);
     release(c);
 }
 
