@@ -5,7 +5,7 @@
  * Fork recipe:
  *   child_mm = dup_mm(parent_mm);   // mm.h: clones the page tables and the VMAs
  * or, at the paging level only:
- *   child_pd = paging_clone_directory(parent_pd);
+ *   child_pd = paging_clone_directory(parent_pd, NULL, NULL, NULL);
  */
 #ifndef PAGING_PROCESS_H
 #define PAGING_PROCESS_H
@@ -25,7 +25,7 @@ uintptr_t paging_new_directory(void);
  *  the parent stays valid.
  *  The caller must also duplicate the VMAs (dup_mm() does both).
  *  @return physical address of the new root, or 0 on failure. */
-uintptr_t paging_clone_directory(void *src_pd);
+uintptr_t paging_clone_directory(void *src_pd, bool (*yield)(void *), void *ctx, uintptr_t *abandoned);   /* yield: every 64 PTEs, false = abandon: the half-built directory goes to *abandoned (see dup_mm) */
 
 /** Drop every user mapping and user page table of an address space. The PML4 frame
  *  itself is not freed; the owner releases it with put_frame(). */

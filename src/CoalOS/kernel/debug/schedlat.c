@@ -23,6 +23,7 @@ static int pf(char *buf, size_t size, const char *fmt, ...) {
 #define FRAMES 10
 
 volatile int g_schedlat_on;
+extern uint64_t g_mm_clone_windows, g_mm_clone_restarts;
 
 static struct {
     uint64_t max_tsc, over10, over50, sections;
@@ -79,9 +80,10 @@ size_t schedlat_format(char *out, size_t cap) {
     uint64_t khz = clock_tsc_khz();
     uintptr_t boff, bsize;
     const char *bname = ksym_lookup(g_lat.begin_ip, &boff, &bsize);
-    int k = pf(out, cap, "max_us %lu cpu %u sections %lu over_10ms %lu over_50ms %lu\nbegin %s+%#lx\n",
+    int k = pf(out, cap, "max_us %lu cpu %u sections %lu over_10ms %lu over_50ms %lu\nfork_windows %lu fork_restarts %lu\nbegin %s+%#lx\n",
                (unsigned long)(khz ? g_lat.max_tsc * 1000 / khz : 0), (unsigned)g_lat.cpu, (unsigned long)g_lat.sections,
-               (unsigned long)g_lat.over10, (unsigned long)g_lat.over50, bname ? bname : "?", (unsigned long)boff);
+               (unsigned long)g_lat.over10, (unsigned long)g_lat.over50,
+               (unsigned long)g_mm_clone_windows, (unsigned long)g_mm_clone_restarts, bname ? bname : "?", (unsigned long)boff);
 
     if (k > 0) len = (size_t)k < cap ? (size_t)k : cap - 1;
     for (uint32_t i = 0; i < g_lat.n && len + 1 < cap; i++) {

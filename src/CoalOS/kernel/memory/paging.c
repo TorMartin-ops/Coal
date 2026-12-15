@@ -362,16 +362,31 @@ void paging_free_user_space(void *pd) {
         ptmap_set(pg, KERNEL_HALF_MAP);
 }
 
-/* Copies the table `src` at `level` into `dst`; leaf frames are shared and made copy-on-write (PAGE_SHARED ones stay writable).
- * dst is a zeroed frame with a clear map. */
-static bool clone_table(pte_t *dst, pte_t *src, unsigned level) {
-    uint64_t m = ptmap_get(src), used = 0;
+/* Copies the table `src` at `level` into `dst`; leaf frames are shared and made
+ * copy-on-write (PAGE_SHARED ones stay writable). dst is a zeroed frame with a clear map. Only the groups of src's occupancy map
+ * are visited, in ascending order. Every 8 groups visited (64 entries, at every level) the caller's `yield` may let other tasks
+ * run; false: the source may have changed, give up. Others may fill src while the copy
+ * is out: its map is read again after every yield and every table below, for groups above the one being copied (that group's
+ * entries are read as the copy reaches them), and dst's map always covers what dst holds, so a copy given up half-way is freed
+ * by its maps. Returns CLONE_OK, CLONE_OOM or CLONE_ABANDONED. */
+enum { CLONE_OK, CLONE_OOM, CLONE_ABANDONED };
+
+static int clone_table(pte_t *dst, pte_t *src, unsigned level, bool (*yield)(void *), void *ctx) {
+    uint64_t m = ptmap_get(src), covered = m, used = 0;
     struct page *dpg = ptmap_page(dst);
+    unsigned visited = 0;
 
     if (dpg)
-        ptmap_set(dpg, m);                      /* dst is filled only in the groups of src */
-    for (; m; m &= m - 1) {
+        ptmap_set(dpg, covered);                /* dst is filled only in the groups of src */
+    while (m) {
         unsigned g = (unsigned)__builtin_ctzll(m);
+        uint64_t above = ~((2ull << g) - 1);    /* the groups after g (g = 63: none) */
+
+        if (yield && !(visited++ & 7)) {
+            if (!yield(ctx))
+                return CLONE_ABANDONED;
+            m = (m & ~above) | (ptmap_get(src) & above);   /* groups filled while others ran */
+        }
         for (unsigned i = g * 8, end = i + 8; i < end; i++) {
             pte_t e = src[i];
             if (!(e & PAGE_PRESENT))
@@ -388,45 +403,63 @@ static bool clone_table(pte_t *dst, pte_t *src, unsigned level) {
             }
             uintptr_t child = frame_alloc_zeroed();
             if (!child)
-                return false;
+                return CLONE_OOM;
             ptmap_clear(child);
             dst[i] = child | (e & PAGING_FLAG_MASK);   /* owned now: freed with the rest if cloning fails below */
-            if (!clone_table(phys_to_virt(child), table_at(e), level - 1))
-                return false;
+            int rc = clone_table(phys_to_virt(child), table_at(e), level - 1, yield, ctx);
+            if (rc != CLONE_OK)
+                return rc;
+            if (yield)
+                m = (m & ~above) | (ptmap_get(src) & above);
+        }
+        m &= ~(1ull << g);
+        if (dpg && (m & ~covered)) {            /* dst may get entries in the new groups: its map covers them first */
+            covered |= m;
+            ptmap_set(dpg, covered);
         }
     }
     if (dpg)
         ptmap_set(dpg, used);                   /* exact: groups the parent emptied are dropped */
-    return true;
+    return CLONE_OK;
 }
 
-uintptr_t paging_clone_directory(void *src_pd) {
+uintptr_t paging_clone_directory(void *src_pd, bool (*yield)(void *), void *ctx, uintptr_t *abandoned) {
     uintptr_t child = paging_new_directory();
     if (!child)
         return 0;
     pte_t *src = root_of(src_pd), *dst = phys_to_virt(child);
+    uint64_t m = ptmap_get(src) & USER_HALF_MAP;
 
-    for (uint64_t m = ptmap_get(src) & USER_HALF_MAP; m; m &= m - 1) {
-        for (unsigned i = (unsigned)__builtin_ctzll(m) * 8, end = i + 8; i < end; i++) {
+    while (m) {
+        unsigned g = (unsigned)__builtin_ctzll(m);
+        uint64_t above = ~((2ull << g) - 1) & USER_HALF_MAP;
+
+        for (unsigned i = g * 8, end = i + 8; i < end; i++) {
             if (!(src[i] & PAGE_PRESENT))
                 continue;
             uintptr_t pdpt = frame_alloc_zeroed();
-            if (!pdpt) {
+            int rc = CLONE_OOM;
+
+            if (pdpt) {
+                ptmap_clear(pdpt);
+                paging_pte_mark(&dst[i]);
+                dst[i] = pdpt | (src[i] & PAGING_FLAG_MASK);
+                rc = clone_table(phys_to_virt(pdpt), table_at(src[i]), 2, yield, ctx);
+            }
+            if (rc == CLONE_ABANDONED && abandoned) {
+                *abandoned = child;             /* the caller frees the half-built copy, outside its lock (that takes long) */
+                return 0;
+            }
+            if (rc != CLONE_OK) {
                 paging_free_user_space((void *)child);
                 put_frame(child);
                 paging_flush_tlb_pd(src_pd);
                 return 0;
             }
-            ptmap_clear(pdpt);
-            paging_pte_mark(&dst[i]);
-            dst[i] = pdpt | (src[i] & PAGING_FLAG_MASK);
-            if (!clone_table(phys_to_virt(pdpt), table_at(src[i]), 2)) {
-                paging_free_user_space((void *)child);
-                put_frame(child);
-                paging_flush_tlb_pd(src_pd);
-                return 0;
-            }
+            if (yield)
+                m = (m & ~above) | (ptmap_get(src) & above);   /* root entries made while others ran */
         }
+        m &= ~(1ull << g);
     }
     paging_flush_tlb_pd(src_pd);                /* the parent's PTEs lost write access */
     return child;

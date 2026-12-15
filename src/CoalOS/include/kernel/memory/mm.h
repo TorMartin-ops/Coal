@@ -16,6 +16,7 @@
 #include <kernel/core/types.h>
 #include <kernel/memory/paging.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/sync/mutex.h>
 #include <kernel/lib/rbtree.h>
 
 #define VM_READ         0x00000001
@@ -53,6 +54,8 @@ typedef struct mm_struct {
     struct rb_tree vma_tree;    /* ordered by vm_start */
     void *pgd_phys;             /* physical address of the PML4 */
     spinlock_t lock;            /* protects the VMA tree */
+    uint64_t seq;               /* mm_changed() count: dup_mm sees whether the parent changed while it let others run */
+    mutex_t fork_lock;          /* dup_mm of this address space, one at a time (zeroed = unlocked) */
     int map_count;
     int users;                  /* threads and vfork parents sharing this address space */
     uintptr_t start_code, end_code;
@@ -61,6 +64,10 @@ typedef struct mm_struct {
     uintptr_t start_stack;
     uintptr_t mmap_base;        /* where the search for free address space starts (randomised by exec) */
 } mm_struct_t;
+
+/** With mm->lock held, after a change of the VMA tree, of VMA rights or of which page tables and frames are mapped (not a fault that
+ *  fills or copies a page): dup_mm() then abandons a copy it let others interrupt. */
+static inline void mm_changed(mm_struct_t *mm) { mm->seq++; }
 
 /** New empty address space around an existing page directory. */
 mm_struct_t *create_mm(void *pgd_phys);

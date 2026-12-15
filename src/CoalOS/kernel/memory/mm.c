@@ -9,6 +9,8 @@
 #include <kernel/memory/mapcache.h>
 #include <kernel/memory/paging_fault.h>
 #include <kernel/process/oom.h>
+#include <kernel/process/scheduler.h>
+#include <kernel/drivers/timer/pit.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
 #include <kernel/cpu/vdso_abi.h>
@@ -38,6 +40,7 @@ static bool user_range_ok(uintptr_t start, uintptr_t end) {
 /* --- Tree helpers (mm->lock held) ------------------------------------------ */
 
 static void vma_link(mm_struct_t *mm, vma_struct_t *v) {
+    mm_changed(mm);                         /* dup_mm: the parent changed */
     struct rb_node **link = &mm->vma_tree.root;
     struct rb_node *parent = NULL;
     bool left = true;
@@ -52,6 +55,7 @@ static void vma_link(mm_struct_t *mm, vma_struct_t *v) {
 }
 
 static void vma_unlink(mm_struct_t *mm, vma_struct_t *v) {
+    mm_changed(mm);                         /* dup_mm: the parent changed */
     rb_tree_remove(&mm->vma_tree, &v->rb_node);
     mm->map_count--;
 }
@@ -172,15 +176,81 @@ static bool populate_shared(mm_struct_t *mm) {
     return true;
 }
 
-mm_struct_t *dup_mm(mm_struct_t *parent) {
+/* The page-table copy of fork runs under the parent's mm->lock with interrupts off: tens of milliseconds for a big process on the
+ * debug kernel, with no task switch possible (sched_fair's 100 ms windows). clone_yield() is called every 64 entries: once the lock
+ * has been held for CLONE_SLICE_NS it opens a window (parent TLBs flushed, lock dropped, interrupts on, schedule() if a switch is
+ * due) and takes the lock back.
+ * - If the parent changed meanwhile (mm_changed(): VMAs, rights, unmapped pages or tables, a grown stack), the half-built copy is
+ *   abandoned (freed outside the lock) and the copy starts again: the copy never follows a page table that was freed, and its
+ *   PTEs match the VMAs copied at the end.
+ * - A fault of another thread in a window (a page filled, or a copy-on-write broken) is no change: it frees no table, and each page
+ *   is copied as it is when the copy reaches it, which is what a thread writing during fork may see anyway (its writes through
+ *   still-writable TLB entries were never ordered against the copy either). A page the copy already shared stays shared
+ *   (refcount 2), so the parent's write fault copies it.
+ * - The flush before the window: PTEs already made copy-on-write must not stay writable in a TLB while other code runs (before,
+ *   the flush came only at the end, with no window).
+ * - Forks of the same parent take turns (fork_lock below), so they do not abandon each other's copy.
+ * After CLONE_RESTARTS abandoned copies the copy runs without windows, as before. */
+#define CLONE_SLICE_NS  2000000ull
+#define CLONE_RESTARTS  4
+
+uint64_t g_mm_clone_windows, g_mm_clone_restarts;     /* /proc/schedlat (debug kernel) */
+
+struct clone_ctx {
+    mm_struct_t *mm;
+    uintptr_t *flags;
+    uint64_t since;
+    bool restart;
+};
+
+static bool clone_yield(void *arg) {
+    struct clone_ctx *c = arg;
+    uint64_t now = clock_ns();
+
+    if (now - c->since < CLONE_SLICE_NS) return true;
+    uint64_t seq = c->mm->seq;
+
+    g_mm_clone_windows++;
+
+    paging_flush_tlb_pd(c->mm->pgd_phys);
+    spinlock_release_irqrestore(&c->mm->lock, *c->flags);   /* interrupts back on: a due clock event switches tasks here */
+    if (g_need_reschedule) schedule();
+    *c->flags = spinlock_acquire_irqsave(&c->mm->lock);     /* taking it back is no change (mm_changed) */
+    c->since = clock_ns();
+    if (c->mm->seq == seq) return true;
+    c->restart = true;
+    g_mm_clone_restarts++;
+    return false;
+}
+
+static mm_struct_t *dup_mm_serialised(mm_struct_t *parent) {
     uintptr_t flags = spinlock_acquire_irqsave(&parent->lock);
+    uint64_t locked_at = clock_ns();
 
     if (!populate_shared(parent)) {
         spinlock_release_irqrestore(&parent->lock, flags);
         return NULL;
     }
 
-    uintptr_t pgd = paging_clone_directory(parent->pgd_phys);
+    struct clone_ctx cc = { parent, &flags, locked_at, false };
+    uintptr_t pgd;
+
+    for (int attempt = 0;; attempt++) {
+        uintptr_t abandoned = 0;
+
+        cc.restart = false;
+        pgd = paging_clone_directory(parent->pgd_phys, attempt < CLONE_RESTARTS ? clone_yield : NULL, &cc, &abandoned);
+        if (pgd || !abandoned) break;
+        spinlock_release_irqrestore(&parent->lock, flags);  /* the half-built copy is the child's alone: freed preemptibly */
+        paging_free_user_space((void *)abandoned);
+        put_frame(abandoned);
+        flags = spinlock_acquire_irqsave(&parent->lock);    
+        cc.since = clock_ns();
+        if (!populate_shared(parent)) {                     /* the parent may have new shared mappings now */
+            spinlock_release_irqrestore(&parent->lock, flags);
+            return NULL;
+        }
+    }
     mm_struct_t *child = pgd ? create_mm((void *)pgd) : NULL;
     if (!child) {
         spinlock_release_irqrestore(&parent->lock, flags);
@@ -214,6 +284,16 @@ mm_struct_t *dup_mm(mm_struct_t *parent) {
         }
     }
     spinlock_release_irqrestore(&parent->lock, flags);
+    return child;
+}
+
+/* Two threads that fork at once would abandon each other's copy at every window (each takes mm->lock): forks of one address
+ * space take turns on a sleeping mutex instead, which does not count as a change of the parent. */
+mm_struct_t *dup_mm(mm_struct_t *parent) {
+    mutex_lock(&parent->fork_lock);
+    mm_struct_t *child = dup_mm_serialised(parent);
+
+    mutex_unlock(&parent->fork_lock);
     return child;
 }
 
@@ -303,6 +383,7 @@ size_t mm_render_maps(mm_struct_t *mm, char *out, size_t cap) {
  * section as the VMAs: once the range is free in the tree another thread may map it again, and must not find the old
  * pages (or have its new ones unmapped by us). */
 static int remove_locked(mm_struct_t *mm, uintptr_t start, uintptr_t end, vma_struct_t **spare) {
+    mm_changed(mm);                         /* dup_mm: the parent changed */
     vma_struct_t *v;
 
     while ((v = overlap(mm, start, end)) != NULL) {
@@ -458,6 +539,7 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
         }
         if (lo < hi) paging_flush_user_range_pd(mm->pgd_phys, lo, (hi - lo) / PAGE_SIZE);
     }
+    mm_changed(mm);                         /* dup_mm: the parent may have changed */
     spinlock_release_irqrestore(&mm->lock, flags);
     kfree(spare[0]);
     kfree(spare[1]);
@@ -500,6 +582,7 @@ uintptr_t mm_brk(mm_struct_t *mm, uintptr_t new_brk) {
         result = mm->end_brk = new_brk;
     }
 out:
+    mm_changed(mm);                         /* dup_mm: the parent may have changed */
     spinlock_release_irqrestore(&mm->lock, flags);
     kfree(spare);
     return result;
@@ -575,6 +658,7 @@ void mm_zap_file(mm_struct_t *mm, struct inode *ino, uint64_t first) {
             put_frame(phys);
         }
     }
+    mm_changed(mm);                         /* dup_mm: the parent may have changed */
     spinlock_release_irqrestore(&mm->lock, flags);
 }
 
@@ -613,6 +697,7 @@ static vma_struct_t *grow_stack(mm_struct_t *mm, uintptr_t addr) {
     uintptr_t gap = low > STACK_GUARD_GAP ? low - STACK_GUARD_GAP : 0;
     if (rbtree_find_overlap(mm->vma_tree.root, gap, low)) return NULL;     /* like Linux: keep a gap below a growing stack */
     v->vm_start = low;      /* no VMA lies between addr and v, so tree order is unchanged */
+    mm_changed(mm);
     return v;
 }
 
@@ -943,6 +1028,7 @@ int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length, bool drop) {
     }
     if (!rc && drop)
         rc = paging_unmap_range(mm->pgd_phys, start, length) ? -EINVAL : 0;     /* the next touch faults in a zero page */
+    mm_changed(mm);                         /* dup_mm: the parent may have changed */
     spinlock_release_irqrestore(&mm->lock, flags);
     return rc;
 }
@@ -1012,6 +1098,7 @@ intptr_t mm_remap(mm_struct_t *mm, uintptr_t old, size_t oldlen, size_t newlen, 
             }
         }
     }
+    mm_changed(mm);                         /* dup_mm: the parent may have changed */
     spinlock_release_irqrestore(&mm->lock, flags);
     kfree(spare);
     return rc;
