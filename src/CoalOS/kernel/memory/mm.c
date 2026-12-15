@@ -416,7 +416,12 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
         }
     }
     if (!rc) {
-        /* Present pages get the new rights; copy-on-write pages stay read-only so that the write fault copies. */
+        /* Present pages get the new rights; copy-on-write pages stay read-only so that the write fault copies. Only a page that loses
+         * rights (write, user, execute, present) can be used through a stale entry on another CPU: those pages get ONE flush for the
+         * whole call, after the loop and before mm->lock is dropped and the call returns. A page that gains rights needs none: a
+         * stale entry with fewer rights faults, a fault drops the entry (x86), and mm_fault finds the page table allows the access. */
+        uintptr_t lo = end, hi = start;
+
         for (uintptr_t a = start; a < end; a += PAGE_SIZE) {
             pte_t *pte = paging_pte(mm->pgd_phys, a, false);
             if (!pte || !(*pte & PAGE_PRESENT))
@@ -432,9 +437,15 @@ int mm_protect(mm_struct_t *mm, uintptr_t start, size_t length, uint32_t prot_fl
             }
             /* A shared file page that is not writable yet stays so: the write fault makes it writable and marks it dirty. */
             bool clean_shared = pv && pv->inode && (pv->vm_flags & VM_SHARED) && !(*pte & PAGE_RW);
-            *pte = keep | (cow || clean_shared ? prot & ~PAGE_RW : prot);
-            paging_invalidate_page_pd(mm->pgd_phys, (void *)a);
+            pte_t old = *pte, now = keep | (cow || clean_shared ? prot & ~PAGE_RW : prot);
+
+            *pte = now;
+            if (((old & ~now) & (PAGE_PRESENT | PAGE_RW | PAGE_USER)) || ((now & ~old) & PAGE_NX)) {
+                if (a < lo) lo = a;
+                hi = a + PAGE_SIZE;
+            }
         }
+        if (lo < hi) paging_flush_user_range_pd(mm->pgd_phys, lo, (hi - lo) / PAGE_SIZE);
     }
     spinlock_release_irqrestore(&mm->lock, flags);
     kfree(spare[0]);

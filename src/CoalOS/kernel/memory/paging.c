@@ -56,6 +56,18 @@ void paging_invalidate_range_pd(void *pd, void *vaddr, uint32_t pages) {
     else tlb_flush_remote_pd_range((uintptr_t)pd, (uintptr_t)vaddr, pages);
 }
 
+/* Past this many pages one full flush is cheaper than an invlpg per page (here and on every CPU it reaches). */
+#define FLUSH_ALL_PAGES 32
+
+void paging_flush_user_range_pd(void *pd, uintptr_t vaddr, uint32_t pages) {
+    if (pages <= FLUSH_ALL_PAGES) {
+        paging_invalidate_range_pd(pd, (void *)vaddr, pages);
+        return;
+    }
+    if (!((read_cr3() ^ (uintptr_t)pd) & ~0xFFFul)) write_cr3(read_cr3());
+    if (g_ncpus > 1) tlb_flush_remote_pd((uintptr_t)pd, 0, true);
+}
+
 void paging_invalidate_page(void *vaddr) {
     asm volatile("invlpg (%0)" : : "r"(vaddr) : "memory");
     if (g_ncpus > 1) tlb_flush_remote((uintptr_t)vaddr, false);
