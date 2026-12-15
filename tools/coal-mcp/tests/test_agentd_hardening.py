@@ -3,6 +3,7 @@
 Run: python3 tools/coal-mcp/tests/test_agentd_hardening.py
 
 - Commands get descriptors 0-2 and nothing else of agentd's, even a descriptor agentd inherited without close-on-exec.
+- Command output that agentd keeps (exec spill files, job output) is readable by its owner only.
 """
 import base64
 import json
@@ -68,6 +69,18 @@ class AgentdHardening(AgentdFuzz):
         self.event("job.exit")
         with open(os.path.join(self.spill, "j%d.stdout" % r["job_id"])) as f:
             self.assertEqual(f.read().split(), ["0", "1", "2"])
+
+    def test_kept_output_is_private(self):
+        self.assertEqual(stat.S_IMODE(os.stat(self.spill).st_mode), 0o700)
+        r = self.request(op="exec", cmd="seq 1 5000")
+        self.assertTrue(r.get("ok"), r)
+        self.assertIn("path", r["stdout"])
+        self.assertEqual(stat.S_IMODE(os.stat(r["stdout"]["path"]).st_mode), 0o600)
+        r = self.request(op="spawn", cmd="echo job")
+        self.assertTrue(r.get("ok"), r)
+        self.event("job.exit")
+        for s in ("stdout", "stderr"):
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.spill, "j%d.%s" % (r["job_id"], s))).st_mode), 0o600)
 
 
 def load_tests(loader, tests, pattern):                                  # this file's tests only, not the inherited fuzz cases

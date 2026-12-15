@@ -959,7 +959,7 @@ static void spill_start(struct job *j, struct stream *s, const char *suffix) {
         make_spill_path(old, sizeof old, "x", j->exec_n - KEEP_SPILLS, ".stderr"); SYS1(SYS_UNLINK, old);
     }
     make_spill_path(s->path, sizeof s->path, "x", j->exec_n, suffix);
-    long fd = SYS3(SYS_OPEN, s->path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    long fd = SYS3(SYS_OPEN, s->path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) { s->spill_err = 1; return; }
     s->spill = (int)fd;
     u32 hlen = umin(s->total, s->H), tlen = s->total - hlen;     /* the ring has not wrapped yet */
@@ -1214,8 +1214,8 @@ static void op_spawn(const struct req *r) {
     if (!j) return fail(r, "EAGAIN", "job table is full", -11);
     j->id = next_job_id++;
     make_job_paths(j);
-    long fo = SYS3(SYS_OPEN, j->paths[0], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    long fe = fo < 0 ? fo : SYS3(SYS_OPEN, j->paths[1], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    long fo = SYS3(SYS_OPEN, j->paths[0], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    long fe = fo < 0 ? fo : SYS3(SYS_OPEN, j->paths[1], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fe < 0) {
         if (fo >= 0) SYS1(SYS_CLOSE, fo);
         mzero(j, sizeof *j);
@@ -2597,7 +2597,7 @@ static void link_input(void) {
 }
 
 static void clean_spill_dir(void) {
-    long rc = SYS2(SYS_MKDIR, spill_dir, 0755);
+    long rc = SYS2(SYS_MKDIR, spill_dir, 0700);           /* command output is root's alone */
     if (rc < 0 && rc != -17) return;
     long fd = SYS2(SYS_OPEN, spill_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
