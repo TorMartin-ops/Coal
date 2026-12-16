@@ -19,8 +19,8 @@ QEMU user networking (DHCP), no SMP, no users (everything is root). Boot to agen
 512 MiB RAM by default, about 1.7 MB in use after boot.
 
 FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
-  /bin/coalbox   one multi-call binary; applets: [ basename cat chmod clear cmp cp cut date df diff dirname dmesg
-                 du echo edit env expr false find fold free grep halt head hexdump ifconfig kill ln ls mkdir mount mv
+  /bin/coalbox   one multi-call binary; applets: [ basename cat chmod clear cmp cp cut date dd df diff dirname
+                 dmesg du echo edit env expr false find fold free grep halt head hexdump ifconfig kill ln ls mkdir mount mv
                  nc nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir seq sleep sort stat sync tail tee
                  test top touch tr true umount uname uptime wc wget which xxd yes
                  edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys;

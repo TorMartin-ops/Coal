@@ -231,6 +231,7 @@ add_custom_command(
     COMMAND mcopy ${IMG} ${ROOTFS_ETC} ::/etc/
     ${KSAN_TEST_COPY}
     DEPENDS ${KSAN_TEST_DEP} hello snake shell coalbox init agentd libc_test syscall_test abi_test memtest fault_test fs_stress ext2_test ext2_crash ext2_verify ext2_walk ext2_full kernel_test seed_test sec_test coalbench coalbench_null ${ROOTFS_ETC}
+            ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/sh_test.sh ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/applet_test.sh
     COMMENT "Creating FAT16 disk image"
     VERBATIM)
 

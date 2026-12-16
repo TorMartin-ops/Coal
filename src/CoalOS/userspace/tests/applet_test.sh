@@ -1,5 +1,6 @@
 #!/bin/sh
-# Tests for the coalbox applets (test [ tee cut tr seq ln xxd find diff du df stat chmod cmp nl rev fold printf expr).
+# Tests for the coalbox applets (test [ tee cut tr seq ln xxd find diff du df stat chmod cmp nl rev fold printf expr
+# grep ls head tail dd).
 # Runs under Coal's sh as /usr/bin/applet_test.sh; the expected values match GNU coreutils output
 # (xxd, diff, stat, df and du are only checked for what is common).
 
@@ -82,6 +83,68 @@ t chmod-bad   "chmod: invalid mode 'z'|" 'chmod z in1'
 t ln-note     'y|'              'ln -s in1 l1 2>/dev/null; echo y'
 t basename    'file.c|file|'    'basename /a/b/file.c; basename /a/b/file.c .c'
 t nc-timeout  'rc=1|'           'nc -l -w 1 -p 9999; echo rc=$?'
+
+
+# --- grep -r and friends, ls -R, head/tail -c, dd: what an agent types without thinking
+mkdir -p g/sub g/.hid
+printf 'alpha\nBeta\ngamma\n' > g/a.txt
+printf 'beta\nalpha beta\n' > g/sub/b.txt
+printf 'nothing\n' > g/sub/c.txt
+t grep-r      'g/a.txt:alpha|g/sub/b.txt:alpha beta|' 'grep -r alpha g | sort'
+t grep-rl     'g/a.txt|g/sub/b.txt|' 'grep -rl alpha g | sort'
+t grep-rn     'g/sub/b.txt:1:beta|g/sub/b.txt:2:alpha beta|' 'grep -rn beta g'
+t grep-ri     'g/a.txt:Beta|g/sub/b.txt:alpha beta|g/sub/b.txt:beta|' 'grep -r -i beta g | sort'
+t grep-rc     'g/a.txt:1|g/sub/b.txt:1|g/sub/c.txt:0|' 'grep -rc alpha g | sort'
+t grep-rv     'g/sub/c.txt:nothing|' 'grep -rv a g'
+t grep-rq     'rc=0|rc=1|'      'grep -rq gamma g; echo rc=$?; grep -rq zzz g; echo rc=$?'
+t grep-rli    'g/a.txt|g/sub/b.txt|' 'grep -rli BETA g | sort'
+t grep-rh     'alpha|alpha beta|' 'grep -rh alpha g | sort'
+t grep-R      'g/a.txt:gamma|'  'grep -R gamma g'
+t grep-r-file 'gamma|'          'grep -r gamma g/a.txt'
+t grep-r-cwd  'a.txt:gamma|'    'cd g && grep -r gamma'
+t grep-l      'g/a.txt|'        'grep -l alpha g/a.txt g/sub/c.txt'
+t grep-lc     'in1|'            'grep -l -e a -n in1'
+t grep-H      'in1:foo|'        'grep -H foo in1'
+t grep-dir    'grep: g: Is a directory|rc=2|' 'grep alpha g; echo rc=$?'
+t grep-rs     'g/a.txt:alpha|rc=2|' 'grep -rs alpha g/missing g/a.txt; echo rc=$?'
+t grep-plain  'd:e|rc=0|rc=1|'  'grep -n e in1 | cut -d: -f2-; grep -q foo in1; echo rc=$?; grep zzz in1; echo rc=$?'
+t grep-bad    "grep: invalid option -- 'Z'|grep: usage: grep [-ivncqlrsHhF] PATTERN [FILE...]|rc=2|" 'grep -Z x in1; echo rc=$?'
+t ls-R        'g:|a.txt|sub||g/sub:|b.txt|c.txt|' 'ls -R g'
+t ls-aR       'g:|.|..|.hid|a.txt|sub||g/.hid:|.|..||g/sub:|.|..|b.txt|c.txt|' 'ls -aR g'
+t ls-R-cwd    '.:|a.txt|sub||./sub:|b.txt|c.txt|' 'cd g && ls -R'
+t ls-lR       'g:|g/sub:|3|'    'ls -lR g | grep ":$"; ls -lR g | grep -c "^-rw"'
+t ls-la       '5|'              'ls -la g | grep -c "^[d-]"'
+t ls-d        'g|g/sub|d|.|'    'ls -d g g/sub; ls -ld g | cut -c1; ls -d'
+printf '%2048s' x > k2
+t ls-lh       '1|1|'            'ls -lh k2 | grep -c " 2.0K "; ls -l k2 | grep -c " 2048 "'
+t ls-bad      "ls: invalid option -- 'Z'|ls: usage: ls [-la1Rdh] [FILE...]|rc=2|" 'ls -Z; echo rc=$?'
+t head-c      'a:b:c'           'head -c 5 in1'
+t head-c-att  'a:b:c|d'         'head -c7 in1'
+t head-c-in   'a:b'             'head -c 3 < in1'
+t head-c-k    '1024|'           'yes | head -c 2k | grep -c y'
+t head-n      'a:b:c|a:b:c|d:e|' 'head -n 1 in1; head -2 in1'
+t head-bad    "head: invalid option or number of lines: '-x'|rc=1|" 'head -x in1; echo rc=$?'
+t head-c-bad  "head: invalid option or number of bytes: 'x'|rc=1|" 'head -c x in1; echo rc=$?'
+t tail-c      'foo|'            'tail -c 4 in1'
+t tail-c-all  'a:b:c|d:e|foo|'  'tail -c 100 in1'
+t tail-c-plus 'foo|'            'tail -c +11 in1'
+t tail-n-plus 'd:e|foo|'        'tail -n +2 in1'
+t tail-n      'foo|d:e|foo|'    'tail -n 1 in1; tail -2 in1'
+t tail-bad    "tail: invalid option or number of lines: '-x'|rc=1|" 'tail -x in1; echo rc=$?'
+t dd-copy     'rc=0|'           'dd if=in1 of=o3 2>/dev/null; cmp in1 o3; echo rc=$?'
+t dd-status   '3+1 records in|3+1 records out|14 bytes copied|' 'dd if=in1 of=o3 bs=4'
+t dd-window   'd:e|'            'dd if=in1 bs=2 skip=3 count=2 2>/dev/null'
+t dd-notrunc  '012AB56789'      'printf 0123456789 > o4; printf AB | dd of=o4 bs=1 seek=3 conv=notrunc 2>/dev/null; cat o4'
+t dd-seek     '012AB'           'printf 0123456789 > o5; printf AB | dd of=o5 bs=1 seek=3 2>/dev/null; cat o5'
+t dd-trunc    'AB'              'printf 0123456789 > o6; printf AB | dd of=o6 2>/dev/null; cat o6'
+t dd-zero     '3072|'           'dd if=/dev/zero bs=1k count=3 status=none | wc -c'
+t wc-stdin    '4|3|14|      2       3      14|14 in1|' 'wc -l < in2; wc -w < in1; cat in1 | wc -c; printf "one two\\nthree\\n" | wc; wc -c in1'
+t dd-full     '2+0 records in|2+0 records out|2000 bytes copied|' 'yes | dd of=o7 bs=1000 count=2 iflag=fullblock'
+t dd-pipe-skip 'foo|'           'cat in1 | dd bs=5 skip=2 status=none'
+t dd-bad      "dd: unrecognized operand 'foo=1'|rc=1|" 'dd foo=1; echo rc=$?'
+t dd-bad-bs   "dd: invalid number '0'|rc=1|" 'dd bs=0; echo rc=$?'
+t dd-bad-conv "dd: invalid argument 'wat' for 'conv'|rc=1|" 'dd conv=wat; echo rc=$?'
+t dd-missing  "dd: cannot open '/nonexistent': No such file or directory|rc=1|" 'dd if=/nonexistent; echo rc=$?'
 
 cd /
 rm -rf "$T"

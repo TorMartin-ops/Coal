@@ -1,12 +1,13 @@
-/* File and directory applets: ls cat cp mv rm mkdir rmdir touch pwd sync */
+/* File and directory applets: ls cat dd cp mv rm mkdir rmdir touch pwd sync */
 
 #include "cb.h"
 #include <libc/time.h>
 #include <libc/syscall.h>
+#include <libc/limits.h>
 
 /* --- ls --- */
 
-static int ls_long, ls_all, ls_one;
+static int ls_long, ls_all, ls_one, ls_recursive, ls_self, ls_human;
 
 static int cmp_names(const void *a, const void *b) {
     return strcmp(*(char *const *)a, *(char *const *)b);
@@ -26,8 +27,18 @@ static void print_long(const char *name, const struct stat *st) {
     char who[2][12];
     snprintf(who[0], sizeof who[0], st->st_uid ? "%u" : "root", st->st_uid);
     snprintf(who[1], sizeof who[1], st->st_gid ? "%u" : "root", st->st_gid);
-    printf("%s %3lu %-5s %-5s %8llu %s %s\n", mode, (unsigned long)st->st_nlink, who[0], who[1],
-           (unsigned long long)st->st_size, when, name);
+    char size[24];
+    unsigned long long b = (unsigned long long)st->st_size;
+    int unit = 0;
+    while (ls_human && (b >> (10 * unit)) >= 1024 && unit < 6) unit++;
+    if (!unit) {
+        snprintf(size, sizeof size, "%llu", b);
+    } else {                                    /* like GNU -h: rounded up, one decimal below ten units */
+        unsigned long long one = 1ull << (10 * unit), tenths = (b * 10 + one - 1) / one;
+        if (tenths < 100) snprintf(size, sizeof size, "%llu.%llu%c", tenths / 10, tenths % 10, "KMGTPE"[unit - 1]);
+        else snprintf(size, sizeof size, "%llu%c", (b + one - 1) / one, "KMGTPE"[unit - 1]);
+    }
+    printf("%s %3lu %-5s %-5s %8s %s %s\n", mode, (unsigned long)st->st_nlink, who[0], who[1], size, when, name);
 }
 
 /* Prints names in columns on a terminal, one per line otherwise. */
@@ -49,8 +60,10 @@ static void print_names(char **v, int n) {
     }
 }
 
+/* Lists one directory; with -R also the directories in it, each under a "path:" heading as GNU ls prints them
+ * (symbolic links to directories are not followed). */
 static int ls_dir(const char *path) {
-    int n;
+    int n, rc = 0;
     char **v = cb_list_dir(path, &n);
     if (!v) return 2 * cb_err("cannot open directory", path);
     if (ls_all) {
@@ -75,20 +88,36 @@ static int ls_dir(const char *path) {
             free(full);
         }
     }
+    for (int i = 0; ls_recursive && i < k; i++) {
+        char *full = cb_join(path, v[i]);
+        struct stat st;
+        if (strcmp(v[i], ".") && strcmp(v[i], "..") && lstat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            printf("\n%s:\n", full);
+            if (ls_dir(full)) rc = 2;
+        }
+        free(full);
+    }
     cb_free_names(v, k);
-    return 0;
+    return rc;
 }
 
 int ls_main(int argc, char **argv) {
     int c, rc = 0;
-    while ((c = getopt(argc, argv, "la1")) != -1) {
+    while ((c = getopt(argc, argv, "la1Rdh")) != -1) {
         if (c == 'l') ls_long = 1;
         else if (c == 'a') ls_all = 1;
         else if (c == '1') ls_one = 1;
-        else return 2;
+        else if (c == 'R') ls_recursive = 1;
+        else if (c == 'd') ls_self = 1;
+        else if (c == 'h') ls_human = 1;
+        else return cb_usage("[-la1Rdh] [FILE...]"), 2;
     }
+    const char *here[] = { "." };
     int nargs = argc - optind;
-    if (!nargs) return ls_dir(".");
+    if (!nargs) {                               /* no operand means ".", also for -d and for the heading of -R */
+        argv = (char **)here - optind;
+        argc = optind + 1;
+    }
 
     /* files first, then directories, like GNU ls */
     int first = 1;
@@ -99,12 +128,12 @@ int ls_main(int argc, char **argv) {
                 if (!pass) rc = 2 * cb_err("cannot access", argv[i]);
                 continue;
             }
-            if (S_ISDIR(st.st_mode) != pass) continue;
+            if ((S_ISDIR(st.st_mode) && !ls_self) != pass) continue;
             if (!pass) {
                 if (ls_long) print_long(argv[i], &st);
                 else puts(argv[i]);
             } else {
-                if (nargs > 1) printf("%s%s:\n", first ? "" : "\n", argv[i]);
+                if (nargs > 1 || ls_recursive) printf("%s%s:\n", first ? "" : "\n", argv[i]);
                 if (ls_dir(argv[i])) rc = 2;
             }
             first = 0;
@@ -141,6 +170,117 @@ int cat_main(int argc, char **argv) {
         if (cat_fd(fd, argv[i])) rc = 1;
         if (fd) close(fd);
     }
+    return rc;
+}
+
+/* --- dd --- */
+
+/* A dd number: digits and an optional unit (c 1, w 2, b 512, k or K 1024, M, G, also written KiB...; kB, MB and GB are
+ * the decimal ones). -1 when it is not a number or does not fit. */
+static long long dd_number(const char *s) {
+    char *end;
+    unsigned long long v = strtoull(s, &end, 10), mul = 1, step = 1024;
+    if (!isdigit(*s)) return -1;
+    if (*end == 'c' || *end == 'w' || *end == 'b') {
+        mul = *end == 'c' ? 1 : *end == 'w' ? 2 : 512;
+        end++;
+    } else if (*end && strchr("kKMG", *end)) {
+        int power = *end == 'M' ? 2 : *end == 'G' ? 3 : 1;
+        end++;
+        if (*end == 'B') step = 1000, end++;
+        else if (end[0] == 'i' && end[1] == 'B') end += 2;
+        while (power--) mul *= step;
+    }
+    return *end || v > (unsigned long long)LLONG_MAX / mul ? -1 : (long long)(v * mul);
+}
+
+/* One block of input: a single read, or with iflag=fullblock as many as it takes to fill it (a pipe returns less). */
+static ssize_t dd_read(int fd, char *buf, size_t bs, int fullblock) {
+    size_t have = 0;
+    while (have < bs) {
+        ssize_t n = read(fd, buf + have, bs - have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        have += (size_t)n;
+        if (n == 0 || !fullblock) break;
+    }
+    return (ssize_t)have;
+}
+
+int dd_main(int argc, char **argv) {
+    const char *in = NULL, *out = NULL;
+    long long bs = 512, count = -1, skip = 0, seek = 0;
+    int notrunc = 0, sync_out = 0, quiet = 0, fullblock = 0, rc = 0;
+
+    for (int i = 1; i < argc; i++) {
+        const char *eq = strchr(argv[i], '='), *v = eq ? eq + 1 : "";
+        size_t kl = eq ? (size_t)(eq - argv[i]) : 0;
+        long long *num = NULL;
+#define KEY(k) (kl == sizeof(k) - 1 && !memcmp(argv[i], k, kl))
+        if (KEY("if")) in = v;
+        else if (KEY("of")) out = v;
+        else if (KEY("bs")) num = &bs;
+        else if (KEY("count")) num = &count;
+        else if (KEY("skip")) num = &skip;
+        else if (KEY("seek")) num = &seek;
+        else if (KEY("conv") || KEY("iflag") || KEY("status")) {
+            for (const char *w = v; ; w += strcspn(w, ",") + 1) {             /* a comma-separated list of words */
+                size_t wl = strcspn(w, ",");
+#define WORD(k, word) (argv[i][0] == k && wl == sizeof(word) - 1 && !memcmp(w, word, wl))
+                if (WORD('c', "notrunc")) notrunc = 1;
+                else if (WORD('c', "fsync")) sync_out = 1;
+                else if (WORD('i', "fullblock")) fullblock = 1;
+                else if (WORD('s', "none") || WORD('s', "noxfer")) quiet = 1;
+                else return fprintf(stderr, "dd: invalid argument '%.*s' for '%.*s'\n", (int)wl, w, (int)kl, argv[i]), 1;
+#undef WORD
+                if (!w[wl]) break;
+            }
+        } else {
+            return fprintf(stderr, "dd: unrecognized operand '%s'\n", argv[i]), 1;
+        }
+#undef KEY
+        if (num && ((*num = dd_number(v)) < 0 || (num == &bs && (!bs || bs > LONG_MAX / 2))))
+            return fprintf(stderr, "dd: invalid number '%s'\n", v), 1;
+    }
+    if (skip > LLONG_MAX / bs || seek > LLONG_MAX / bs) return fprintf(stderr, "dd: offset too large\n"), 1;
+
+    int ifd = in ? open(in, O_RDONLY) : 0;
+    if (ifd < 0) return cb_err("cannot open", in);
+    /* Like GNU dd: an output that is written from its start is emptied first; with seek= it is cut at that offset. */
+    int ofd = out ? open(out, O_WRONLY | O_CREAT | (notrunc || seek ? 0 : O_TRUNC), 0666) : 1;
+    if (ofd < 0) return cb_err("cannot open", out);
+    char *buf = malloc((size_t)bs);
+    if (!buf) return fprintf(stderr, "dd: no memory for a block of %lld bytes\n", bs), 1;
+    if (skip && lseek(ifd, skip * bs, SEEK_CUR) < 0) {                        /* not seekable: read past the blocks */
+        for (long long left = skip; left > 0; left--)
+            if (dd_read(ifd, buf, (size_t)bs, 1) <= 0) break;
+    }
+    if (seek) {
+        struct stat st;
+        if (out && !notrunc && fstat(ofd, &st) == 0 && S_ISREG(st.st_mode) && __sc(SYS_FTRUNCATE, ofd, seek * bs, 0, 0, 0) < 0) {
+            errno = EIO;
+            return cb_err("cannot truncate", out);
+        }
+        if (lseek(ofd, seek * bs, SEEK_CUR) < 0) return cb_err("cannot seek in", out ? out : "standard output");
+    }
+
+    unsigned long long full_in = 0, part_in = 0, full_out = 0, part_out = 0, bytes = 0;
+    while (count < 0 || full_in + part_in < (unsigned long long)count) {
+        ssize_t n = dd_read(ifd, buf, (size_t)bs, fullblock);
+        if (n < 0) { rc = cb_err("error reading", in ? in : "standard input"); break; }
+        if (n == 0) break;
+        if (n == bs) full_in++;
+        else part_in++;
+        if (cb_write_all(ofd, buf, (size_t)n) < 0) { rc = cb_err("error writing", out ? out : "standard output"); break; }
+        if (n == bs) full_out++;
+        else part_out++;
+        bytes += (unsigned long long)n;
+    }
+    if (sync_out && fsync(ofd) < 0 && errno != EINVAL) rc = cb_err("cannot sync", out ? out : "standard output");
+    if (out && close(ofd) < 0) rc = cb_err("error writing", out);
+    if (!quiet)
+        fprintf(stderr, "%llu+%llu records in\n%llu+%llu records out\n%llu bytes copied\n", full_in, part_in, full_out, part_out, bytes);
+    free(buf);
     return rc;
 }
 

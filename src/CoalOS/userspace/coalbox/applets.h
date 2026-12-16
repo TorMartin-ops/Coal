@@ -9,6 +9,6 @@
     X(sleep) X(sort) X(sync) X(tail) X(touch) X(true) X(umount) X(uname)        \
     X(uptime) X(wc) X(wget) X(which) X(yes)                                     \
     X(cmp) X(cut) X(diff) X(expr) X(fold) X(nl) X(printf) X(rev) X(seq) X(tee)  \
-    X(test) X(tr) X(xxd) X(ln) X(chmod) X(stat) X(find) X(du) X(df) X(edit) X(top)
+    X(test) X(tr) X(xxd) X(ln) X(chmod) X(stat) X(find) X(du) X(df) X(edit) X(top) X(dd)
 
 #endif

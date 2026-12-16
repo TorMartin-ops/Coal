@@ -48,20 +48,31 @@ int echo_main(int argc, char **argv) {
 
 /* --- head / tail --- */
 
-/* Parses -n N, -nN and -N; returns the index of the first operand. */
-static int parse_count(int argc, char **argv, long *n) {
+static long line_count = 10;
+static int by_bytes, from_start;        /* -c: count bytes; tail +N: start at line or byte N instead of N from the end */
+
+/* Parses -n N, -nN, -N, -c N and -cN (for tail also +N); returns the index of the first operand. */
+static int parse_count(int argc, char **argv, int tail) {
     int i = 1;
     for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         const char *a = argv[i] + 1;
         if (!strcmp(argv[i], "--")) { i++; break; }
-        if (*a == 'n') {
+        if (*a == 'n' || *a == 'c') {
+            by_bytes = *a == 'c';
             a = a[1] ? a + 1 : (i + 1 < argc ? argv[++i] : "");
+            from_start = tail && *a == '+';
+            a += from_start;
         }
-        if (!isdigit(*a)) {
-            fprintf(stderr, "%s: invalid option or number of lines: '%s'\n", prog, argv[i]);
+        char *end;
+        line_count = strtol(a, &end, 10);
+        if (by_bytes && *end && strchr("kKM", *end) && !end[1]) {             /* -c 4k, -c 1M */
+            line_count <<= *end == 'M' ? 20 : 10;
+            end++;
+        }
+        if (!isdigit(*a) || *end) {
+            fprintf(stderr, "%s: invalid option or number of %s: '%s'\n", prog, by_bytes ? "bytes" : "lines", argv[i]);
             exit(1);
         }
-        *n = strtol(a, NULL, 10);
     }
     return i;
 }
@@ -84,25 +95,31 @@ static int each_file(int argc, char **argv, int first, int (*fn)(FILE *, const c
     return rc;
 }
 
-static long line_count = 10;
-
 static int head_file(FILE *f, const char *name) {
     int c;
     for (long n = line_count; n > 0 && (c = fgetc(f)) != EOF;) {
         putchar(c);
-        if (c == '\n') n--;
+        if (by_bytes || c == '\n') n--;
     }
     return 0;
 }
 
 int head_main(int argc, char **argv) {
-    return each_file(argc, argv, parse_count(argc, argv, &line_count), head_file);
+    return each_file(argc, argv, parse_count(argc, argv, 0), head_file);
 }
 
 static int tail_file(FILE *f, const char *name) {
     size_t len = 0, cap = 4096;
     char *buf = malloc(cap);
     int c;
+    if (from_start) {                           /* +N: everything from line (or byte) N on, nothing to remember */
+        for (long skip = line_count > 0 ? line_count - 1 : 0; (c = fgetc(f)) != EOF;) {
+            if (skip == 0) putchar(c);
+            else if (by_bytes || c == '\n') skip--;
+        }
+        free(buf);
+        return 0;
+    }
     while (buf && (c = fgetc(f)) != EOF) {
         if (len == cap) {
             char *nb = realloc(buf, cap *= 2);
@@ -114,7 +131,9 @@ static int tail_file(FILE *f, const char *name) {
     if (!buf) return 1;
     /* a final newline ends the last line; it does not start another */
     size_t i = len && buf[len - 1] == '\n' ? len - 1 : len, start = len;
-    if (line_count > 0) {
+    if (by_bytes) {
+        start = (size_t)line_count < len ? len - (size_t)line_count : 0;
+    } else if (line_count > 0) {
         long seen = 0;
         for (; i > 0; i--)
             if (buf[i - 1] == '\n' && ++seen == line_count) break;
@@ -126,7 +145,7 @@ static int tail_file(FILE *f, const char *name) {
 }
 
 int tail_main(int argc, char **argv) {
-    return each_file(argc, argv, parse_count(argc, argv, &line_count), tail_file);
+    return each_file(argc, argv, parse_count(argc, argv, 1), tail_file);
 }
 
 /* --- wc --- */
@@ -151,7 +170,7 @@ int wc_main(int argc, char **argv) {
     }
     if (!wc_l && !wc_w && !wc_c) wc_l = wc_w = wc_c = 1;
     int nfiles = argc - optind;
-    wc_width = (wc_l + wc_w + wc_c > 1 || nfiles > 1 || !nfiles) ? 7 : 0;
+    wc_width = (wc_l + wc_w + wc_c > 1 || nfiles > 1) ? 7 : 0;      /* one number alone is not padded, as in GNU wc: $(... | wc -l) */
     unsigned long tl = 0, tw = 0, tc = 0;
     for (int i = optind; i < argc || i == optind; i++) {
         const char *name = i < argc ? argv[i] : NULL;
@@ -231,51 +250,118 @@ static int match(const char *re, const char *t) {
     return 0;
 }
 
-int grep_main(int argc, char **argv) {
-    int o, invert = 0, number = 0, count = 0, quiet = 0, rc = 1;
-    const char *re = NULL;
-    while ((o = getopt(argc, argv, "ivncqFe:")) != -1) {
-        if (o == 'i') g_icase = 1;
-        else if (o == 'v') invert = 1;
-        else if (o == 'n') number = 1;
-        else if (o == 'c') count = 1;
-        else if (o == 'q') quiet = 1;
-        else if (o == 'F') g_fixed = 1;
-        else if (o == 'e') re = optarg;
-        else return 2;
+static int g_invert, g_number, g_count, g_quiet, g_list, g_names, g_quiet_errors, g_rc = 1;
+static const char *g_re;
+
+/* Searches one open file. Returns the number of selected lines (at most 1 with -l). */
+static long grep_file(FILE *f, const char *name) {
+    static char *line;
+    static size_t cap;
+    long ln = 0, hits = 0;
+    ssize_t len;
+    while ((len = getline(&line, &cap, f)) >= 0) {
+        ln++;
+        if (len && line[len - 1] == '\n') line[len - 1] = 0;
+        if (match(g_re, line) == g_invert) continue;
+        hits++;
+        if (g_rc != 2) g_rc = 0;
+        if (g_quiet) exit(0);
+        if (g_list) break;                              /* the name is all that is printed: no need to read on */
+        if (g_count) continue;
+        if (g_names) printf("%s:", name);
+        if (g_number) printf("%ld:", ln);
+        puts(line);
     }
-    if (!re) {
-        if (optind == argc) return cb_usage("[-ivncqF] PATTERN [FILE...]");
-        re = argv[optind++];
+    if (g_list) {
+        if (hits) puts(name);
+    } else if (g_count) {
+        if (g_names) printf("%s:", name);
+        printf("%ld\n", hits);
+    }
+    return hits;
+}
+
+static void grep_error(const char *path) {
+    g_rc = 2;
+    if (!g_quiet_errors) cb_err(NULL, path);
+}
+
+static int cmp_names(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* -r: every regular file below path, in name order. Symbolic links and special files found on the way are left
+ * alone (a FIFO or a device would block or never end); a link named on the command line (`top`) is followed.
+ * `shown` is the path without the "./" of an implied ".". */
+static void grep_tree(const char *path, const char *shown, int top) {
+    struct stat st;
+    if ((top ? stat(path, &st) : lstat(path, &st)) < 0) { grep_error(path); return; }
+    if (S_ISREG(st.st_mode)) {
+        FILE *f = fopen(path, "r");
+        if (!f) { grep_error(path); return; }
+        grep_file(f, shown);
+        fclose(f);
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) return;
+    int n;
+    char **v = cb_list_dir(path, &n);
+    if (!v) { grep_error(path); return; }
+    qsort(v, (size_t)n, sizeof *v, cmp_names);
+    for (int i = 0; i < n; i++) {
+        char *child = cb_join(path, v[i]), *name = shown ? cb_join(shown, v[i]) : NULL;
+        grep_tree(child, name ? name : v[i], 0);
+        free(child);
+        free(name);
+    }
+    cb_free_names(v, n);
+}
+
+int grep_main(int argc, char **argv) {
+    int o, recursive = 0, names = -1;
+    while ((o = getopt(argc, argv, "ivncqlrRsHhFe:")) != -1) {
+        if (o == 'i') g_icase = 1;
+        else if (o == 'v') g_invert = 1;
+        else if (o == 'n') g_number = 1;
+        else if (o == 'c') g_count = 1;
+        else if (o == 'q') g_quiet = 1;
+        else if (o == 'l') g_list = 1;
+        else if (o == 'r' || o == 'R') recursive = 1;
+        else if (o == 's') g_quiet_errors = 1;
+        else if (o == 'H') names = 1;
+        else if (o == 'h') names = 0;
+        else if (o == 'F') g_fixed = 1;
+        else if (o == 'e') g_re = optarg;
+        else return cb_usage("[-ivncqlrsHhF] PATTERN [FILE...]"), 2;
+    }
+    if (!g_re) {
+        if (optind == argc) return cb_usage("[-ivncqlrsHhF] PATTERN [FILE...]"), 2;
+        g_re = argv[optind++];
     }
     int nfiles = argc - optind;
-    char *line = NULL;
-    size_t cap = 0;
-    for (int i = optind; i < argc || i == optind; i++) {
-        const char *name = i < argc ? argv[i] : "(standard input)";
-        FILE *f = i >= argc || !strcmp(argv[i], "-") ? stdin : fopen(argv[i], "r");
-        if (!f) { cb_err(NULL, argv[i]); rc = 2; continue; }
-        long ln = 0, hits = 0;
-        ssize_t len;
-        while ((len = getline(&line, &cap, f)) >= 0) {
-            ln++;
-            if (len && line[len - 1] == '\n') line[len - 1] = 0;
-            if (match(re, line) == invert) continue;
-            hits++;
-            rc = rc == 2 ? 2 : 0;
-            if (quiet) exit(0);
-            if (count) continue;
-            if (nfiles > 1) printf("%s:", name);
-            if (number) printf("%ld:", ln);
-            puts(line);
-        }
-        if (count) {
-            if (nfiles > 1) printf("%s:", name);
-            printf("%ld\n", hits);
-        }
-        if (f != stdin) fclose(f);
+    if (recursive && !nfiles) {                         /* like GNU grep: the current directory, names without "./" */
+        g_names = names != 0;
+        grep_tree(".", NULL, 1);
+        return g_rc;
     }
-    return rc;
+    for (int i = optind; i < argc || i == optind; i++) {
+        const char *name = i < argc && strcmp(argv[i], "-") ? argv[i] : NULL;
+        struct stat st;
+        int dir = name && stat(name, &st) == 0 && S_ISDIR(st.st_mode);
+        g_names = names >= 0 ? names : nfiles > 1 || (dir && recursive);
+        if (dir && recursive) {
+            grep_tree(name, name, 1);
+        } else if (dir) {
+            errno = EISDIR;
+            grep_error(name);
+        } else {
+            FILE *f = name ? fopen(name, "r") : stdin;
+            if (!f) { grep_error(name); continue; }
+            grep_file(f, name ? name : "(standard input)");
+            if (f != stdin) fclose(f);
+        }
+    }
+    return g_rc;
 }
 
 /* --- sort --- */
