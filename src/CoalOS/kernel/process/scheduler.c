@@ -436,6 +436,16 @@ static void switch_to(tcb_t *prev, tcb_t *next) {
     scheduler_finish_switch();              /* we are `prev` again, switched back in (by whichever CPU) */
 }
 
+/* CPU time the group can still use before its limit acts, as of `now`. update_curr() only notes the time it charged in the run
+ * queue (rlimit_charge runs at the unlock: it can send a signal), so that time is still missing from the group's account here.
+ * Without it the limit's clock event was armed late by the time since the group's last charge: a process that span alone on a
+ * CPU got SIGXCPU up to a second late whenever some other timer fired on its CPU first (cpu_clock, 4 CPUs). */
+static uint64_t cpu_limit_left_ns(const struct runq *q, const tgroup_t *tg) {
+    uint64_t left = rlimit_cpu_left_ns(tg), pending = q->charge_tg == tg ? q->charge_ns : 0;
+
+    return left > pending ? left - pending : 0;     /* 0: the charge at the unlock acts; the event that follows arms the next limit */
+}
+
 /* Makes `next` the running task: protects its slice and, if someone waits, arms the slice timer. */
 static void start_running(struct runq *q, tcb_t *next, uint64_t now) {
     next->state = TASK_RUNNING;
@@ -443,7 +453,7 @@ static void start_running(struct runq *q, tcb_t *next, uint64_t now) {
     next->protect = true;
     if (queued(q)) clockevent_request(now + slice_left_ns(next));
     if (next->process->tg && next->process->tg->cpu_next != RLIMIT_CPU_NEVER)
-        clockevent_request(now + rlimit_cpu_left_ns(next->process->tg));
+        clockevent_request(now + cpu_limit_left_ns(q, next->process->tg));
 }
 
 
@@ -749,7 +759,8 @@ void scheduler_timer_event(uint64_t now) {
         if (used_up && queued(&rq)) set_need_resched(true);
         else if (queued(&rq)) clockevent_request(now + slice_left_ns(cur));
         /* The event that fired may have been the slice end: arm the next CPU limit again. */
-        if (cur->process->tg->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(cur->process->tg));
+        if (cur->process->tg && cur->process->tg->cpu_next != RLIMIT_CPU_NEVER)
+            clockevent_request(now + cpu_limit_left_ns(&rq, cur->process->tg));
     }
     rq_unlock(&rq);
     if (need_resched()) schedule();
