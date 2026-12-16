@@ -63,6 +63,15 @@ void scheduler_init(void);
  *  did; -EBUSY for a third caller. */
 long scheduler_pingpong_test(uint32_t ms);
 
+/** Test hook (reboot COAL_REBOOT_CMD_CPUCHECK, test sched_migrate): for `ms` (at most 1000) the caller stays in the kernel with
+ *  interrupts on, yields and sleeps, and checks after every step that what it reads of "this CPU" belongs to the CPU it is on now: the big
+ *  kernel lock is held, and this_cpu() names the CPU whose current task is the caller. Returns the number of times it found itself
+ *  on another CPU, capped at SCHED_CPUCHECK_MOVES, with SCHED_CPUCHECK_BKL or SCHED_CPUCHECK_PTR set when a check failed. */
+#define SCHED_CPUCHECK_MOVES 0xFFFFF
+#define SCHED_CPUCHECK_BKL   0x100000
+#define SCHED_CPUCHECK_PTR   0x200000
+long scheduler_cpucheck_test(uint32_t ms);
+
 /** Number of task switches so far: the stall watchdog's sign of life. */
 extern uint64_t g_switch_count;
 
@@ -110,7 +119,10 @@ bool scheduler_is_ready(void);
 /** Logs the run queue sums (diagnostics). */
 void scheduler_log_state(void);
 
-#define g_need_reschedule (this_cpu()->need_resched)   /* polled by syscall.asm and the interrupt exit on return to user mode */
+/* A better task is runnable on this CPU: polled by syscall.asm and the interrupt exit on return to user mode. One instruction
+ * each, so code with interrupts on reads and sets the flag of the CPU it is on at that instant (percpu.h). */
+static inline bool need_resched(void) { return percpu_read(need_resched) != 0; }
+static inline void set_need_resched(bool on) { percpu_write(need_resched, (uint8_t)on); }
 
 /**
  * Lays out a first-run switch frame just below frame_top so that switching to

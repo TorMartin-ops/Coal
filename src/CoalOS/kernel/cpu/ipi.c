@@ -2,6 +2,7 @@
 #include <kernel/cpu/percpu.h>
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/sync/spinlock.h>
 #include <kernel/lib/assert.h>
 #include <kernel/core/log.h>
 
@@ -156,11 +157,15 @@ static uint32_t cpus_with(uintptr_t pd, bool lazy) {
 
 #ifdef COAL_DEBUG_KERNEL
 void tlb_assert_fresh(const char *where) {
-    struct percpu *cpu = this_cpu();
+    /* copy_from_user and copy_to_user call this with interrupts on: one instruction per flag (percpu.h), no pointer to "this CPU"
+     * that a task switch in between would leave pointing at a CPU that waits for the lock and may well be marked stale */
+    if (g_ncpus > 1 && (percpu_read(tlb_stale) || !bkl_held())) {
+        uintptr_t flags = local_irq_save();
+        struct percpu *cpu = this_cpu();
 
-    if (g_ncpus > 1 && (cpu->tlb_stale || !bkl_held())) {
         KLOG_ERROR("tlb", "%s on cpu %u: tlb_stale %u, big kernel lock held %u", where, (unsigned)cpu->id, (unsigned)cpu->tlb_stale,
                    (unsigned)cpu->bkl_held);
+        local_irq_restore(flags);
         KERNEL_PANIC_HALT("tlb: user memory touched or user mode entered with stale TLB entries");
     }
 }

@@ -456,7 +456,7 @@ void schedule(void) {
     tcb_t *prev = g_current, *next;
     uint64_t now = clock_ns();
 
-    g_need_reschedule = false;
+    set_need_resched(false);
     if (prev != IDLE) update_curr(q, prev, now);
     if (prev == IDLE) {
         next = pick(q, NULL);
@@ -515,12 +515,12 @@ static void idle_loop(void) {
         schedlat_sti();                         /* idle runs with interrupts on (raw sti below, or the switch that got here) */
         process_reap_orphans();
         if (frame_refill_zeroed()) {            /* idle time pays for the pool of zeroed frames */
-            if (g_need_reschedule) schedule();
+            if (need_resched()) schedule();
             continue;
         }
         asm volatile("cli");
-        if (!g_need_reschedule && g_ncpus > 1 && steal_task()) g_need_reschedule = true;
-        if (g_need_reschedule) {
+        if (!need_resched() && g_ncpus > 1 && steal_task()) set_need_resched(true);
+        if (need_resched()) {
             asm volatile("sti");
             schedule();
         } else {
@@ -599,7 +599,7 @@ static void check_preempt(void) {
 
     if (!g_started) return;
     if (IS_IDLE(cur) || (cur->state == TASK_RUNNING && !cur->protect)) {
-        g_need_reschedule = true;
+        set_need_resched(true);
     } else if (cur->state == TASK_RUNNING) {
         clockevent_request(cur->exec_start + slice_left_ns(cur));
     }
@@ -630,9 +630,11 @@ static void enqueue_task(tcb_t *t, bool is_new) {
     place(q, t, is_new);
     t->state = TASK_READY;
     queue_add(q, t);
-    if (t->cpu == this_cpu()->id) CHECK_QUEUE(q, g_current, "enqueue");
+    bool here = t->cpu == this_cpu()->id;           /* read while interrupts are off: afterwards the caller may be moved */
+
+    if (here) CHECK_QUEUE(q, g_current, "enqueue");
     rq_unlock_irqrestore(q, flags);
-    if (t->cpu == this_cpu()->id) {
+    if (here) {
         check_preempt();
         if (g_started && g_ncpus > 1 && q->nr && !IS_IDLE(g_current))            /* work is waiting here: wake an idle CPU to take it */
             for (unsigned i = 0; i < MAX_CPUS; i++)
@@ -744,13 +746,13 @@ void scheduler_timer_event(uint64_t now) {
     if (cur != IDLE) {
         bool used_up = update_curr(&rq, cur, now);
 
-        if (used_up && queued(&rq)) g_need_reschedule = true;
+        if (used_up && queued(&rq)) set_need_resched(true);
         else if (queued(&rq)) clockevent_request(now + slice_left_ns(cur));
         /* The event that fired may have been the slice end: arm the next CPU limit again. */
         if (cur->process->tg->cpu_next != RLIMIT_CPU_NEVER) clockevent_request(now + rlimit_cpu_left_ns(cur->process->tg));
     }
     rq_unlock(&rq);
-    if (g_need_reschedule) schedule();
+    if (need_resched()) schedule();
 }
 
 /* The running task's CPU time is charged at scheduling events only, so a thread that runs undisturbed on its CPU (nothing else queued: no slice
@@ -762,7 +764,7 @@ void scheduler_charge_current(void) {
     if (!g_started || cur == IDLE) return;
     struct runq *q = this_rq_lock_irqsave(&flags);
 
-    if (update_curr(q, cur, clock_ns()) && queued(q)) g_need_reschedule = true;
+    if (update_curr(q, cur, clock_ns()) && queued(q)) set_need_resched(true);
     rq_unlock_irqrestore(q, flags);
 }
 
@@ -853,4 +855,35 @@ long scheduler_pingpong_test(uint32_t ms) {
     if (--g_pp.left == 0) g_pp.n = 0;           /* both are out: the hook is free again */
     local_irq_restore(flags);
     return rounds;
+}
+
+/* ---- test hook: per-CPU reads of a task that changes CPU inside the kernel (test sched_migrate) ---- */
+
+long scheduler_cpucheck_test(uint32_t ms) {
+    uint64_t end = clock_ns() + (uint64_t)(ms > 1000 ? 1000 : ms) * 1000000ull;
+    tcb_t *self = g_current;
+    long moves = 0, bad = 0;
+    uint32_t last = MAX_CPUS, round = 0;
+
+    /* Interrupts are on: a clock event may switch the caller out at any instruction of the loop, and yield() does so whenever
+     * another task waits; an idle CPU then takes the caller over. Every fourth round it sleeps a millisecond instead: its CPU
+     * may fall idle and take a waiting caller from another CPU, and the wake-up puts it on the CPU that suits then. Nothing read
+     * before a switch may be used for "this CPU" after it. */
+    do {
+        for (unsigned i = 0; i < 64; i++) {
+            if (!bkl_held()) bad |= SCHED_CPUCHECK_BKL;         /* a task in the kernel holds the lock wherever it runs */
+            uintptr_t flags = local_irq_save();
+            struct percpu *cpu = this_cpu();
+
+            if (cpu->self != cpu || cpu->current != self || !cpu->bkl_held) bad |= SCHED_CPUCHECK_PTR;
+            if (cpu->id != last) {
+                if (last != MAX_CPUS && moves < SCHED_CPUCHECK_MOVES) moves++;
+                last = cpu->id;
+            }
+            local_irq_restore(flags);
+        }
+        if (++round % 4) yield();
+        else sleep_ms(1);
+    } while (clock_ns() < end);
+    return moves | bad;
 }

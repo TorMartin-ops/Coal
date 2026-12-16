@@ -169,7 +169,7 @@ void isr_common_handler(isr_frame_t *frame) {
     if (ipi) {                          /* inter-processor interrupts never take the big kernel lock: its holder may be waiting for them */
         irq_counts[frame->int_no]++;
         ipi_dispatch(frame->int_no);
-        if (!(frame->cs & 3) || !g_need_reschedule) return;     /* from user mode with a reschedule pending: go on, with the lock */
+        if (!(frame->cs & 3) || !need_resched()) return;     /* from user mode with a reschedule pending: go on, with the lock */
     }
     if (!bkl_held()) { bkl_lock(); took = true; }       /* interrupts are off in every gate */
     if (!ipi) irq_counts[frame->int_no]++;
@@ -192,7 +192,7 @@ void isr_common_handler(isr_frame_t *frame) {
         kernel_fault_panic(frame);
     }
     if (frame->cs & 3) {
-        if (g_need_reschedule) schedule();          // an interrupt made a better task runnable
+        if (need_resched()) schedule();          // an interrupt made a better task runnable
         signal_return_to_user(frame, SIGNAL_NO_RESTART);
     }
     if (took) {

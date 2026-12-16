@@ -76,6 +76,7 @@ static bool nmi_wait(void) {
 /* Runs holding a lock of the NMI log path: an NMI to g_nmi_target, whose handler prints a stall dump through the log.
  * To this CPU it must finish here, with the lock held; to another CPU it has started once nmi_wait() returns. */
 static void nmi_inside(void) {
+    if (g_nmi_target == MAX_CPUS) g_nmi_target = this_cpu()->id;    /* "this CPU" is known only here, with interrupts off */
     g_nmi_before = irq_count(2);
     lapic_send_nmi(g_cpus[g_nmi_target].apic_id);
     g_nmi_arrived = nmi_wait();
@@ -84,11 +85,12 @@ static void nmi_inside(void) {
 /* ksan_test 101 n: an NMI (a stall dump) while a lock of the log path is held. n 0: the log lock, NMI to this CPU; 1: the
  * screen's lock, NMI to this CPU; 2: the log lock, NMI to another CPU (returns 2 with one CPU). 0: the dump finished. */
 static long nmi_test(long which) {
-    uint32_t me = this_cpu()->id;
-
-    g_nmi_target = me;
+    g_nmi_target = MAX_CPUS;                    /* this CPU: nmi_inside fills it in */
     if (which == 2) {
-        g_nmi_target = MAX_CPUS;
+        /* any CPU but this one. With interrupts on the task can still move onto the target before the lock is taken; then the
+         * NMI is one to this CPU, which must finish as well. */
+        uint32_t me = percpu_read(id);
+
         for (uint32_t i = 0; i < MAX_CPUS; i++)
             if (i != me && g_cpus[i].online) { g_nmi_target = i; break; }
         if (g_nmi_target == MAX_CPUS) return 2;

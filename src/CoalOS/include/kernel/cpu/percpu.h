@@ -55,11 +55,31 @@ void cpu_save_boot_state(void);
 /** Sets up the boot CPU: GDT, TSS, GS base, CR4 features, and the SYSCALL MSRs. Call once, first. */
 void cpu_init_boot(void);
 
+/* The CPU this code runs on NOW. A task with interrupts on can be switched out between any two instructions (a clock event calls
+ * schedule()) and resume on another CPU, so the pointer, and whatever is read through it, is only good while interrupts stay
+ * off (or in the idle task, which never moves). With interrupts on read or write one value with percpu_read()/percpu_write():
+ * one instruction, so it is the value of the CPU the task is on at that instant.
+ * The load is volatile: without it the compiler treats it as a constant of the function and moves it across calls. mutex_lock
+ * loaded it before might_sleep() and tested bkl_held through it afterwards; a task preempted in between and resumed elsewhere
+ * tested the flag of the CPU it had left ("big kernel lock not held", debug kernel, 4 CPUs, fork). */
 static inline struct percpu *this_cpu(void) {
     struct percpu *cpu;
-    asm("movq %%gs:0, %0" : "=r"(cpu));
+    asm volatile("movq %%gs:0, %0" : "=r"(cpu));
     return cpu;
 }
+
+/* One field of the running CPU's percpu in a single %gs-relative instruction: exact with interrupts on too. Scalar fields of 1, 2, 4
+ * or 8 bytes (the register operand gives the instruction its size). */
+#define percpu_read(field) ({                                                                               \
+    __typeof__(((struct percpu *)0)->field) v_;                                                             \
+    _Static_assert(sizeof(v_) == 1 || sizeof(v_) == 2 || sizeof(v_) == 4 || sizeof(v_) == 8, "percpu_read: a scalar field"); \
+    asm volatile("mov %%gs:%c1, %0" : "=r"(v_) : "i"(offsetof(struct percpu, field)));                     \
+    v_; })
+#define percpu_write(field, value) do {                                                                     \
+    __typeof__(((struct percpu *)0)->field) v_ = (value);                                                   \
+    _Static_assert(sizeof(v_) == 1 || sizeof(v_) == 2 || sizeof(v_) == 4 || sizeof(v_) == 8, "percpu_write: a scalar field"); \
+    asm volatile("mov %0, %%gs:%c1" : : "r"(v_), "i"(offsetof(struct percpu, field)) : "memory");          \
+} while (0)
 
 static inline struct tcb *cpu_current(void) {
     struct tcb *t;
@@ -86,6 +106,6 @@ extern volatile bool g_percpu_ready;          /* this_cpu() works: the boot CPU'
 
 /* In the NMI handler (the stall dump the test kit asks for). It runs on every CPU at once, beside the holder of the big kernel lock,
  * so it must not use state that only the lock's holder may touch (the lock checker's held list) or locks this CPU may already hold. */
-static inline bool cpu_in_nmi(void) { return g_percpu_ready && this_cpu()->in_nmi; }
+static inline bool cpu_in_nmi(void) { return g_percpu_ready && percpu_read(in_nmi); }
 
 #endif

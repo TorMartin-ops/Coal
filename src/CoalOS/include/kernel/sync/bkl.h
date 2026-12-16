@@ -18,7 +18,9 @@
 
 extern uint32_t g_ncpus;                /* CPUs running; the ticket lock is only used when more than one */
 
-static inline bool bkl_held(void) { return this_cpu()->bkl_held != 0; }
+/* One instruction: a task in the kernel holds the lock on whichever CPU it runs, so the answer is right with interrupts on too
+ * (a pointer to "this CPU" kept across a task switch would test the flag of the CPU the task has left). */
+static inline bool bkl_held(void) { return percpu_read(bkl_held) != 0; }
 
 /** Takes the lock (IRQs off, not held by this CPU). Spins serving IPI requests. */
 void bkl_lock(void);

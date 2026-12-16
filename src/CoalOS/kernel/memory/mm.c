@@ -219,7 +219,7 @@ static bool clone_yield(void *arg, uintptr_t reached) {
 
     paging_flush_tlb_pd(c->mm->pgd_phys);
     spinlock_release_irqrestore(&c->mm->lock, *c->flags);   /* interrupts back on: a due clock event switches tasks here */
-    if (g_need_reschedule) schedule();
+    if (need_resched()) schedule();
     *c->flags = spinlock_acquire_irqsave(&c->mm->lock);     /* taking it back is no change (mm_changed) */
     c->since = clock_ns();
     if (c->mm->seq == seq) return true;

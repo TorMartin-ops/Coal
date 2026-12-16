@@ -22,16 +22,25 @@ static uint32_t g_cleared;               /* value of g_total at the last clear *
  * sink's, so it is not given to the lock checker, whose held list belongs to the big kernel lock's holder anyway. */
 static volatile int g_owner = -1;
 
+/* The CPU's index. Call with interrupts off: with them on the task may be on another CPU by the time the answer is used, and the
+ * lock's owner would name a CPU that does not hold it (an NMI there would write through the lock, one on the real holder wait
+ * for it forever). */
 static int log_me(void) { return g_percpu_ready ? (int)this_cpu()->id : -2; }
 
-static uintptr_t log_lock(int me) {
-    uintptr_t flags = local_irq_save();
+/* Interrupts are off (the caller keeps the flags for log_unlock). */
+static void log_take(int me) {
     int free_ = -1;
 
     while (!__atomic_compare_exchange_n(&g_owner, &free_, me, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         free_ = -1;
         asm volatile("pause" ::: "memory");
     }
+}
+
+static uintptr_t log_lock(void) {
+    uintptr_t flags = local_irq_save();
+
+    log_take(log_me());
     return flags;
 }
 
@@ -73,6 +82,7 @@ static void write_out(const char *s, size_t n, bool to_screen) {
 }
 
 static void emit(const char *s, size_t n, bool to_screen) {
+    uintptr_t flags = local_irq_save();         /* before this CPU is named: the owner test and the lock are about the same CPU */
     int me = log_me();
     bool nmi = cpu_in_nmi();
 
@@ -84,9 +94,10 @@ static void emit(const char *s, size_t n, bool to_screen) {
     if (me >= 0 && __atomic_load_n(&g_owner, __ATOMIC_ACQUIRE) == me) {
         for (size_t i = 0; i < n; i++) g_ring[g_total++ % KLOG_RING_SIZE] = s[i];
         serial_write(s);
+        local_irq_restore(flags);
         return;
     }
-    uintptr_t flags = log_lock(me);
+    log_take(me);
 
     if (nmi) {
         for (size_t i = 0; i < n; i++) g_ring[g_total++ % KLOG_RING_SIZE] = s[i];
@@ -99,7 +110,7 @@ static void emit(const char *s, size_t n, bool to_screen) {
 
 #ifdef COAL_DEBUG_KERNEL
 void klog_locked_call(void (*fn)(void)) {
-    uintptr_t flags = log_lock(log_me());
+    uintptr_t flags = log_lock();
 
     fn();
     log_unlock(flags);
@@ -147,7 +158,7 @@ size_t klog_ring_size(void) {
 }
 
 size_t klog_ring_copy(char *buf, size_t len) {
-    uintptr_t flags = log_lock(log_me());
+    uintptr_t flags = log_lock();
     size_t n = klog_ring_size();
 
     if (len < n) n = len;

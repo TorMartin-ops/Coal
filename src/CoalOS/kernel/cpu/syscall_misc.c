@@ -352,6 +352,8 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
         return 0;
     case COAL_REBOOT_CMD_PINGPONG:
         return scheduler_pingpong_test(magic2);
+    case COAL_REBOOT_CMD_CPUCHECK:
+        return scheduler_cpucheck_test(magic2);
 #ifdef COAL_DEBUG_KERNEL
     case COAL_REBOOT_CMD_DEADLOCK:
         stall_selftest_deadlock((int)magic2);
