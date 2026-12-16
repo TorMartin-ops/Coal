@@ -114,4 +114,16 @@ cmp tree/alpha/f1.txt tree/alpha/f2.txt | sed 's/^.*differ/differ/'
 comm -12 <(seq 1 6) <(seq 4 9) | tr '\n' ' '; echo
 fold -w 20 tree/alpha/f1.txt | head -3
 
+# Long argument lists: a wildcard over 2000 files, find -exec ... {} +, a 100 KiB word. execve once stopped at 256 arguments
+# and 32 KiB, and the pipelines below printed 0.
+t "long argument lists"
+mkdir many && (cd many && i=0 && while [ $i -lt 2000 ]; do i=$((i + 1)); echo "file $i" > f$i; done)
+/usr/bin/true $(seq 1 3000); echo $?
+(cd many && cat * | wc -c && grep -l 'file 1' * | wc -l && echo f* | wc -w)
+find many -type f -exec stat -c %s {} + | sort -n | uniq -c
+ls many | xargs echo | wc -w
+x=$(head -c 100000 /dev/zero | tr '\0' a); /usr/bin/printf '%s' "$x" | wc -c
+env -i $(seq 1 3000 | sed 's/.*/V&=&/') /usr/bin/env | wc -l
+rm -r many && echo removed
+
 echo "@@END $n"
