@@ -69,7 +69,8 @@ static long bklstat(const char *key, long dflt) {           /* Coal: /proc/bklst
 
 static int cpus(void) { return (int)bklstat("cpus", 1); }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     pthread_t sp[MAX_SPINNERS], pp[2];
 
     g_spinners = cpus() - 1;
@@ -92,8 +93,9 @@ int main(void) {
         CHECK(g_calls[i] > 0);
         if (g_gap_ns[i] > worst) worst = g_gap_ns[i];
     }
-    printf("bkl_pingpong: %ld + %ld rounds, longest gap between two system calls %ld ms, most rounds during one wait for the lock %ld\n",
-           g_rounds[0], g_rounds[1], worst / 1000000L, waited);
+    if (argc > 1)                                               /* the counts depend on timing: printed on request only, so that two runs print the same */
+        printf("bkl_pingpong: %ld + %ld rounds, longest gap between two system calls %ld ms, most rounds during one wait for the lock %ld\n",
+               g_rounds[0], g_rounds[1], worst / 1000000L, waited);
     if (g_rounds[0] >= 0) {                                     /* Coal: both callers did rounds, and no waiter saw many of them */
         CHECK(g_rounds[0] > 0 && g_rounds[1] > 0);
         CHECK(waited >= 0 && waited < MAX_WAIT_ROUNDS);
