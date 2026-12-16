@@ -119,7 +119,8 @@ def wait_for(path, pattern, deadline, proc):
 def run_case(case, build, workdir, timeout):
     name, image, machine, attach, cpu, smp, root = case
     acc, label = accel()
-    log, mon = os.path.join(workdir, name + ".serial"), os.path.join(workdir, name + ".mon")
+    # The monitor socket goes to /tmp: a Windows drive mounted in WSL2 (and some shared folders) cannot hold a socket.
+    log, mon = os.path.join(workdir, name + ".serial"), os.path.join(tempfile.mkdtemp(prefix="coalvm-"), name + ".mon")
     cmd = ["qemu-system-x86_64", "-machine", machine, "-m", "512", "-smp", str(smp), "-display", "none", "-no-reboot",
            "-serial", "file:" + log, "-monitor", "unix:%s,server=on,wait=off" % mon]
     if attach == "bridge":
@@ -149,6 +150,8 @@ def run_case(case, build, workdir, timeout):
     try:
         if not wait_for(log, r"starting /sbin/init", deadline, proc):
             problems.append("init not started")
+            if proc.poll() is not None:                     # QEMU itself gave up: say why
+                problems.append("qemu exited %d: %s" % (proc.returncode, proc.stderr.read().decode("latin-1").strip()[-400:]))
             return problems, read(log), label
         text = read(log)
         if root == "ram":
