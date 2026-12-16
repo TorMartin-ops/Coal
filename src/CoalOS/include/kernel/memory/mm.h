@@ -56,6 +56,8 @@ typedef struct mm_struct {
     spinlock_t lock;            /* protects the VMA tree */
     uint64_t seq;               /* mm_changed() count: dup_mm sees whether the parent changed while it let others run */
     mutex_t fork_lock;          /* dup_mm of this address space, one at a time (zeroed = unlocked) */
+    void *copier;               /* the task copying this address space (dup_mm), under lock */
+    uintptr_t copy_cursor;      /* while copier is set: the copy has passed the user addresses below this (a write there restarts it) */
     int map_count;
     int users;                  /* threads and vfork parents sharing this address space */
     uintptr_t start_code, end_code;

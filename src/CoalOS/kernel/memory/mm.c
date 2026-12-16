@@ -183,10 +183,14 @@ static bool populate_shared(mm_struct_t *mm) {
  * - If the parent changed meanwhile (mm_changed(): VMAs, rights, unmapped pages or tables, a grown stack), the half-built copy is
  *   abandoned (freed outside the lock) and the copy starts again: the copy never follows a page table that was freed, and its
  *   PTEs match the VMAs copied at the end.
- * - A fault of another thread in a window (a page filled, or a copy-on-write broken) is no change: it frees no table, and each page
- *   is copied as it is when the copy reaches it, which is what a thread writing during fork may see anyway (its writes through
- *   still-writable TLB entries were never ordered against the copy either). A page the copy already shared stays shared
- *   (refcount 2), so the parent's write fault copies it.
+ * - A write fault of another thread in a window at an address the copy has passed (below mm->copy_cursor: a copy-on-write page
+ *   now, or one not present) counts as a change: the copy starts again. The thread goes on; whatever it writes later to pages the
+ *   copy has not reached would reach the child without this write, so that copy would not be the memory of one moment (each
+ *   thread's writes seen up to a point, as fork on Linux gives, where faults wait for mmap_lock). Letting the write count as no
+ *   change broke this: glibc's child walked a list of thread stacks linked from two moments, a cycle, and spun forever
+ *   (futex_fork_glibc). Waiting for the end of the copy instead starved a thread that writes its .bss (copied first) behind
+ *   the forks of a big parent (sched_fair_big). Faults above the cursor, and read faults, are no change: the copy takes those
+ *   pages as it finds them.
  * - The flush before the window: PTEs already made copy-on-write must not stay writable in a TLB while other code runs (before,
  *   the flush came only at the end, with no window).
  * - Forks of the same parent take turns (fork_lock below), so they do not abandon each other's copy.
@@ -203,11 +207,12 @@ struct clone_ctx {
     bool restart;
 };
 
-static bool clone_yield(void *arg) {
+static bool clone_yield(void *arg, uintptr_t reached) {
     struct clone_ctx *c = arg;
     uint64_t now = clock_ns();
 
     if (now - c->since < CLONE_SLICE_NS) return true;
+    c->mm->copy_cursor = reached;                           /* a write below it in the window restarts the copy (fault_page) */
     uint64_t seq = c->mm->seq;
 
     g_mm_clone_windows++;
@@ -218,6 +223,7 @@ static bool clone_yield(void *arg) {
     *c->flags = spinlock_acquire_irqsave(&c->mm->lock);     /* taking it back is no change (mm_changed) */
     c->since = clock_ns();
     if (c->mm->seq == seq) return true;
+    c->mm->copy_cursor = 0;                                 /* the next attempt has passed nothing yet */
     c->restart = true;
     g_mm_clone_restarts++;
     return false;
@@ -291,8 +297,16 @@ static mm_struct_t *dup_mm_serialised(mm_struct_t *parent) {
  * space take turns on a sleeping mutex instead, which does not count as a change of the parent. */
 mm_struct_t *dup_mm(mm_struct_t *parent) {
     mutex_lock(&parent->fork_lock);
+    uintptr_t flags = spinlock_acquire_irqsave(&parent->lock);
+
+    parent->copier = get_current_task();                /* from here a write the copy has passed restarts it (fault_page) */
+    parent->copy_cursor = 0;
+    spinlock_release_irqrestore(&parent->lock, flags);
     mm_struct_t *child = dup_mm_serialised(parent);
 
+    flags = spinlock_acquire_irqsave(&parent->lock);
+    parent->copier = NULL;
+    spinlock_release_irqrestore(&parent->lock, flags);
     mutex_unlock(&parent->fork_lock);
     return child;
 }
@@ -858,6 +872,8 @@ static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, b
 
     for (int i = 0;; i++) {
         uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+        if (write && mm->copier && mm->copier != get_current_task() && PAGE_ALIGN_DOWN(addr) < mm->copy_cursor)
+            mm_changed(mm);                                     /* written where the copy has passed: that copy is not one moment any more */
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
         if (!v)
             v = grow_stack(mm, addr);

@@ -25,7 +25,7 @@ uintptr_t paging_new_directory(void);
  *  the parent stays valid.
  *  The caller must also duplicate the VMAs (dup_mm() does both).
  *  @return physical address of the new root, or 0 on failure. */
-uintptr_t paging_clone_directory(void *src_pd, bool (*yield)(void *), void *ctx, uintptr_t *abandoned);   /* yield: every 64 PTEs, false = abandon: the half-built directory goes to *abandoned (see dup_mm) */
+uintptr_t paging_clone_directory(void *src_pd, bool (*yield)(void *, uintptr_t), void *ctx, uintptr_t *abandoned);   /* yield: every 64 PTEs, with the user address reached; false = abandon: the half-built directory goes to *abandoned (see dup_mm) */
 
 /** Drop every user mapping and user page table of an address space. The PML4 frame
  *  itself is not freed; the owner releases it with put_frame(). */
