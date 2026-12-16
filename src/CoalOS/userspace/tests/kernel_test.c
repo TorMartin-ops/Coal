@@ -591,6 +591,312 @@ static void test_exec_script(void) {
     unlink("/tmp/k6s"); unlink("/tmp/k6a"); unlink("/tmp/k6n"); unlink("/tmp/k6l"); unlink("/tmp/k6i");
 }
 
+//============================================================================
+// execve with long argument lists
+//============================================================================
+
+#define ARG_LIMIT   (2ul << 20)             /* kernel: EXEC_ARG_LIMIT, strings plus one pointer each */
+#define ARG_STRLEN  (128ul << 10)           /* kernel: EXEC_ARG_STRLEN, one string with its NUL */
+#define SELF        "/usr/bin/kernel_test"
+
+struct arg_sum { unsigned long argc, envc, bytes, hash; };
+
+static void sum_strings(char *const *v, unsigned long *count, struct arg_sum *s) {
+    for (; v && *v; v++, ++*count)
+        for (const char *c = *v; ; c++) {
+            s->hash = (s->hash ^ (unsigned char)*c) * 0x100000001b3ul;         /* FNV-1a, over the NULs too */
+            s->bytes++;
+            if (!*c) break;
+        }
+}
+
+static struct arg_sum sum_args(char *const *argv, char *const *envp) {
+    struct arg_sum s = { 0, 0, 0, 0xcbf29ce484222325ul };
+
+    sum_strings(argv, &s.argc, &s);
+    sum_strings(envp, &s.envc, &s);
+    return s;
+}
+
+/* The program started with "--args-cmdline": /proc/self/cmdline holds its arguments, as many as fit whole in 128 bytes. */
+static int args_cmdline(char **argv) {
+    char want[128], got[256];
+    size_t n = 0;
+    long r;
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+
+    for (; *argv && n + strlen(*argv) + 1 <= sizeof want; n += strlen(*argv) + 1, argv++) strcpy(want + n, *argv);
+    r = read(fd, got, sizeof got);
+    close(fd);
+    return r == (long)n && !memcmp(got, want, n) ? 0 : 1;
+}
+
+/* The program started with "--args-echo": reports what arrived. */
+static int args_echo(char **argv) {
+    struct arg_sum s = sum_args(argv, environ);
+
+    return write(1, &s, sizeof s) == sizeof s ? 0 : 1;
+}
+
+/* execve(path, argv, envp) in a child; *got is what the new program received. 0, or the errno of the execve. */
+static int exec_sum(const char *path, char *const *argv, char *const *envp, struct arg_sum *got) {
+    int p[2], st = 0;
+    pid_t kid;
+
+    memset(got, 0, sizeof *got);
+    if (pipe(p) != 0) return -1;
+    kid = fork();
+    if (kid == 0) {
+        dup2(p[1], 1);
+        close(p[0]);
+        close(p[1]);
+        execve(path, argv, envp);
+        _exit(100 + errno);
+    }
+    close(p[1]);
+    long n = read(p[0], got, sizeof *got);
+    close(p[0]);
+    if (waitpid(kid, &st, 0) != kid || !WIFEXITED(st)) return -1;
+    if (WEXITSTATUS(st) >= 100) return WEXITSTATUS(st) - 100;
+    return WEXITSTATUS(st) == 0 && n == sizeof *got ? 0 : -1;
+}
+
+static int same_sum(const struct arg_sum *a, const struct arg_sum *b) {
+    return a->argc == b->argc && a->envc == b->envc && a->bytes == b->bytes && a->hash == b->hash;
+}
+
+/* A string of `size` bytes, NUL included, whose content depends on `salt`. */
+static char *fill_arg(char *at, unsigned long size, unsigned salt) {
+    for (unsigned long i = 0; i + 1 < size; i++) at[i] = (char)('A' + (i * 7 + salt) % 53);
+    at[size - 1] = 0;
+    return at;
+}
+
+static void *map_pages(unsigned long len) {
+    long r = __sc6(SYS_MMAP, 0, (long)len, 3, 0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, -1, 0);
+    return r < 0 && r > -4096 ? NULL : (void *)r;
+}
+
+static void test_exec_args(void) {
+    enum { MANY = 2000, VEC = MANY + 40 };
+    static char *argv[VEC], *envp[VEC];
+    static char small[MANY * 16];
+    char *none[] = { NULL }, *big = map_pages(ARG_LIMIT + 2 * ARG_STRLEN);
+    struct arg_sum got, want;
+    unsigned long used, n;
+
+    CHECK(big != NULL);
+    if (!big) return;
+
+    /* 2000 short arguments, then the same as the environment, then both */
+    argv[0] = "kernel_test"; argv[1] = "--args-echo";
+    for (n = 0; n < MANY; n++) {
+        snprintf(small + n * 16, 16, "arg%lu=%lu", n, n * n);
+        argv[2 + n] = envp[n] = small + n * 16;
+    }
+    argv[2 + MANY] = envp[MANY] = NULL;
+    want = sum_args(argv, none);
+    CHECK(exec_sum(SELF, argv, none, &got) == 0 && same_sum(&got, &want) && got.argc == MANY + 2);
+    want = sum_args(argv, envp);
+    CHECK(exec_sum(SELF, argv, envp, &got) == 0 && same_sum(&got, &want) && got.envc == MANY);
+    argv[2] = NULL;
+    want = sum_args(argv, envp);
+    CHECK(exec_sum(SELF, argv, envp, &got) == 0 && same_sum(&got, &want) && got.argc == 2 && got.envc == MANY);
+    CHECK(exec_sum(SELF, argv, NULL, &got) == 0 && got.argc == 2 && got.envc == 0);        /* a NULL vector is an empty one */
+
+    /* 1.5 MiB: twelve strings of the largest size, half as arguments and half in the environment */
+    for (n = 0; n < 12; n++) fill_arg(big + n * ARG_STRLEN, ARG_STRLEN, (unsigned)n);
+    for (n = 0; n < 6; n++) { argv[2 + n] = big + n * ARG_STRLEN; envp[n] = big + (6 + n) * ARG_STRLEN; }
+    argv[8] = envp[6] = NULL;
+    want = sum_args(argv, envp);
+    CHECK(want.bytes > 3 * (1ul << 19) && exec_sum(SELF, argv, envp, &got) == 0 && same_sum(&got, &want));
+
+    /* one string: 128 KiB with its NUL passes, one byte more does not, wherever it stands */
+    fill_arg(big, ARG_STRLEN + 1, 3);
+    argv[2] = big; argv[3] = NULL;
+    CHECK(exec_sum(SELF, argv, none, &got) == E2BIG);
+    envp[0] = big; envp[1] = NULL; argv[2] = NULL;
+    CHECK(exec_sum(SELF, argv, envp, &got) == E2BIG);
+    fill_arg(big, ARG_STRLEN, 3);
+    want = sum_args(argv, envp);
+    CHECK(exec_sum(SELF, argv, envp, &got) == 0 && same_sum(&got, &want) && got.bytes == 24 + ARG_STRLEN);
+
+    /* the whole list: exactly the limit passes, one byte more is E2BIG. Fifteen full strings and a last one that takes
+     * what is left after the two leading arguments and the 18 pointers. */
+    for (n = 0; n < 15; n++) argv[2 + n] = fill_arg(big + n * ARG_STRLEN, ARG_STRLEN, (unsigned)n + 20);
+    used = 24 + 15 * ARG_STRLEN + 18 * sizeof(char *);
+    argv[17] = fill_arg(big + 15 * ARG_STRLEN, ARG_LIMIT - used, 9);
+    argv[18] = NULL;
+    want = sum_args(argv, none);
+    CHECK(want.bytes + 18 * sizeof(char *) == ARG_LIMIT && exec_sum(SELF, argv, none, &got) == 0 && same_sum(&got, &want));
+    fill_arg(big + 15 * ARG_STRLEN, ARG_LIMIT - used + 1, 9);
+    CHECK(exec_sum(SELF, argv, none, &got) == E2BIG);
+    argv[17] = NULL; envp[0] = big + 15 * ARG_STRLEN; envp[1] = NULL;                       /* the same with the last string in envp */
+    CHECK(exec_sum(SELF, argv, envp, &got) == E2BIG);
+    fill_arg(big + 15 * ARG_STRLEN, ARG_LIMIT - used, 9);
+    want = sum_args(argv, envp);
+    CHECK(exec_sum(SELF, argv, envp, &got) == 0 && same_sum(&got, &want));
+
+    /* a script's interpreter line is charged too: the list that just fitted no longer does; a smaller one arrives
+     * behind the interpreter, its argument and the script's name, without its own first string */
+    write_file("/tmp/k6e", "#!" SELF " --args-echo\n");
+    CHECK(exec_sum("/tmp/k6e", argv, envp, &got) == E2BIG);
+    for (n = 0; n < MANY; n++) argv[1 + n] = small + n * 16;
+    argv[0] = "dropped"; argv[1 + MANY] = NULL;
+    CHECK(exec_sum("/tmp/k6e", argv, none, &got) == 0);
+    argv[0] = "/tmp/k6e";
+    want = sum_args((char *[]){ SELF, "--args-echo", NULL }, NULL);
+    sum_strings(argv, &want.argc, &want);
+    CHECK(same_sum(&got, &want) && got.argc == MANY + 3);
+    unlink("/tmp/k6e");
+
+    /* the number of strings is bounded by what they are charged, nine bytes for an empty one, and by nothing else */
+    {
+        char **v = (char **)big;
+        unsigned long most = (ARG_LIMIT - 24 - 2 * sizeof(char *)) / (1 + sizeof(char *));
+
+        v[0] = "kernel_test"; v[1] = "--args-echo";
+        for (n = 0; n <= most; n++) v[2 + n] = "";
+        v[2 + most + 1] = NULL;
+        CHECK(exec_sum(SELF, v, none, &got) == E2BIG);
+        v[2 + most] = NULL;
+        want = sum_args(v, none);
+        CHECK(most > 230000 && exec_sum(SELF, v, none, &got) == 0 && same_sum(&got, &want) && got.argc == most + 2);
+    }
+
+    /* /proc/<pid>/cmdline: the whole list when it is short, else the arguments that fit whole; one may end on the last byte */
+    CHECK(run_status(SELF, (char *[]){ "kernel_test", "--args-cmdline", "x", "", "y z", NULL }) == 0);
+    argv[0] = "kernel_test"; argv[1] = "--args-cmdline";
+    for (n = 0; n < MANY; n++) argv[2 + n] = small + n * 16;
+    argv[2 + MANY] = NULL;
+    CHECK(run_status(SELF, argv) == 0);
+    fill_arg(big, 128 - 27 + 1, 1);                         /* "kernel_test" and "--args-cmdline" take 27 bytes */
+    argv[2] = big;
+    CHECK(run_status(SELF, argv) == 0);
+    fill_arg(big, 128 - 27, 1);
+    CHECK(run_status(SELF, argv) == 0);
+    fill_arg(big, 5000, 1);                                 /* longer than a piece of the kernel's list */
+    argv[3] = NULL;
+    CHECK(run_status(SELF, argv) == 0);
+
+    /* the caller of a failed execve goes on with its image intact, and so can try again */
+    argv[0] = "kernel_test"; argv[1] = "--args-echo";
+    for (n = 0; n < 17; n++) argv[2 + n] = fill_arg(big + n * ARG_STRLEN, ARG_STRLEN, (unsigned)n);
+    argv[19] = NULL;
+    want = sum_args(argv, none);
+    errno = 0;
+    CHECK(execve(SELF, argv, none) == -1 && errno == E2BIG);
+    got = sum_args(argv, none);
+    CHECK(same_sum(&got, &want) && getpid() > 0);
+    argv[10] = NULL;
+    want = sum_args(argv, none);
+    CHECK(exec_sum(SELF, argv, none, &got) == 0 && same_sum(&got, &want));
+
+    /* bad pointers: in the middle of a long vector, in the kernel half, a vector or a string that runs into an
+     * unmapped page; a terminator or a NUL in the last bytes before such a page is fine */
+    for (n = 0; n < MANY; n++) argv[2 + n] = small + n * 16;
+    argv[2 + MANY] = NULL;
+    argv[1000] = (char *)8;
+    errno = 0;
+    CHECK(execve(SELF, argv, none) == -1 && errno == EFAULT);
+    CHECK(exec_sum(SELF, argv, none, &got) == EFAULT);
+    argv[1000] = (char *)0xffff800000100000ul;
+    CHECK(exec_sum(SELF, argv, none, &got) == EFAULT);
+    argv[1000] = small;
+    envp[0] = small; envp[1] = (char *)8; envp[2] = NULL;
+    CHECK(exec_sum(SELF, argv, envp, &got) == EFAULT);
+    CHECK(exec_sum(SELF, (char **)8, none, &got) == EFAULT);
+    CHECK(exec_sum(SELF, argv, (char **)8, &got) == EFAULT);
+
+    char *edge = map_pages(2 * 4096);
+    CHECK(edge && __sc(SYS_MUNMAP, (long)edge + 4096, 4096, 0, 0, 0) == 0);
+    if (edge) {
+        char **v = (char **)edge;
+
+        for (n = 0; n < 512; n++) v[n] = n < 2 ? argv[n] : small;                       /* no terminator before the hole */
+        CHECK(exec_sum(SELF, v, none, &got) == EFAULT);
+        v[511] = NULL;
+        want = sum_args(v, none);
+        CHECK(exec_sum(SELF, v, none, &got) == 0 && same_sum(&got, &want) && got.argc == 511);
+        memset(edge, 'x', 4096);                                                        /* no NUL before the hole */
+        argv[2] = edge + 4096 - 300; argv[3] = NULL;
+        CHECK(exec_sum(SELF, argv, none, &got) == EFAULT);
+        edge[4095] = 0;
+        want = sum_args(argv, none);
+        CHECK(exec_sum(SELF, argv, none, &got) == 0 && same_sum(&got, &want) && got.bytes == 24 + 300);
+        __sc(SYS_MUNMAP, (long)edge, 4096, 0, 0, 0);
+    }
+    __sc(SYS_MUNMAP, (long)big, (long)(ARG_LIMIT + 2 * ARG_STRLEN), 0, 0, 0);
+}
+
+/* Runs a command line with sh in directory `dir` and returns the number it prints (-1 if it prints none). */
+static long sh_number(const char *dir, const char *cmd) {
+    char out[64];
+    int p[2], st = 0;
+    long n = 0, r;
+    pid_t kid;
+
+    if (pipe(p) != 0) return -1;
+    kid = fork();
+    if (kid == 0) {
+        dup2(p[1], 1);
+        close(p[0]);
+        close(p[1]);
+        if (chdir(dir) != 0) _exit(120);
+        execv("/bin/sh", (char *const[]){ "sh", "-c", (char *)cmd, NULL });
+        _exit(127);
+    }
+    close(p[1]);
+    while (n < (long)sizeof out - 1 && (r = read(p[0], out + n, sizeof out - 1 - (size_t)n)) > 0) n += r;
+    close(p[0]);
+    out[n] = 0;
+    waitpid(kid, &st, 0);
+    for (n = 0; out[n] == ' '; n++) { }                 /* wc pads its numbers */
+    return out[n] >= '0' && out[n] <= '9' ? strtol(out + n, NULL, 10) : -1;
+}
+
+/* What an agent does with a source tree: shell wildcards over 2200 files in 220 directories. The commands are the ones
+ * that returned 0 without an error status when execve refused more than 256 arguments. */
+static void test_exec_glob(void) {
+    enum { DIRS = 220, FILES = 10, NEEDLES = 20 };
+    static const char body[] = "line one of a small file\nsecond line\n", needle[] = "has the NEEDLE here\n",
+                      extra[] = "APPENDED\n";
+    char path[64];
+    long bytes = 0;
+
+    mkdir("/tmp/k6t", 0755);
+    for (int d = 0; d < DIRS; d++) {
+        snprintf(path, sizeof path, "/tmp/k6t/dir%03d", d);
+        CHECK(mkdir(path, 0755) == 0);
+        for (int f = 0; f < FILES; f++) {
+            int fd, hit = f == 3 && d % (DIRS / NEEDLES) == 0;
+
+            snprintf(path, sizeof path, "/tmp/k6t/dir%03d/file%d.txt", d, f);
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            bytes += write(fd, body, sizeof body - 1);
+            if (hit) bytes += write(fd, needle, sizeof needle - 1);
+            close(fd);
+        }
+    }
+    CHECK(bytes == DIRS * FILES * (long)(sizeof body - 1) + NEEDLES * (long)(sizeof needle - 1));
+    CHECK(sh_number("/tmp/k6t", "echo */* | wc -w") == DIRS * FILES);                   /* the shell alone */
+    CHECK(sh_number("/tmp/k6t", "cat */* | wc -c") == bytes);
+    CHECK(sh_number("/tmp/k6t", "grep NEEDLE */* | wc -l") == NEEDLES);
+    CHECK(sh_number("/tmp/k6t", "/bin/coalbox true */* */*; echo $?") == 0);            /* 4400 arguments */
+    for (int d = 0; d < DIRS; d++)
+        for (int f = 0; f < FILES; f++) {
+            int fd;
+
+            snprintf(path, sizeof path, "/tmp/k6t/dir%03d/file%d.txt", d, f);
+            fd = open(path, O_WRONLY | O_APPEND);
+            bytes += write(fd, extra, sizeof extra - 1);
+            close(fd);
+        }
+    CHECK(sh_number("/tmp/k6t", "grep APPENDED */* | wc -l") == DIRS * FILES);
+    CHECK(sh_number("/tmp/k6t", "cat */* | wc -c") == bytes);
+    CHECK(sh_number("/tmp", "rm -r k6t; echo $?") == 0 && access("/tmp/k6t", F_OK) != 0);
+}
+
 static void test_statfs_links(void) {
     struct { long type, bsize; unsigned long blocks, bfree, bavail, files, ffree; int fsid[2]; long namelen, frsize, flags, spare[4]; } sf;
     char path[8];
@@ -1149,12 +1455,15 @@ int main(int argc, char **argv) {
         __asm__ volatile("fnstcw %0\n\tfnstsw %1" : "=m"(cw), "=m"(sw));
         return cw == 0x37F && !(sw & 0x3800) ? 42 : 1;
     }
+    if (argc >= 2 && !strcmp(argv[1], "--args-echo")) return args_echo(argv);      /* started by test_exec_args */
+    if (argc >= 2 && !strcmp(argv[1], "--args-cmdline")) return args_cmdline(argv);
     if (argc == 5 && !strcmp(argv[1], "--exec-args -v"))            /* run as a "#!" interpreter by test_exec_script */
         return !strcmp(argv[2], "/tmp/k6a") && !strcmp(argv[3], "3") && !strcmp(argv[4], "y") ? 42 : 1;
     static const struct { const char *name; void (*fn)(void); int by_name_only; } tests[] = {
         { "restart", test_sa_restart, 0 }, { "pipe", test_pipe_capacity, 0 }, { "dir", test_open_directory, 0 },
         { "select", test_select, 0 }, { "socketpair", test_socketpair, 0 },
-        { "script", test_exec_script, 0 }, { "statfs", test_statfs_links, 0 }, { "unix_gc", test_unix_gc, 0 }, { "linkat_empty", test_linkat_empty, 0 },
+        { "script", test_exec_script, 0 }, { "execargs", test_exec_args, 0 }, { "execglob", test_exec_glob, 0 },
+        { "statfs", test_statfs_links, 0 }, { "unix_gc", test_unix_gc, 0 }, { "linkat_empty", test_linkat_empty, 0 },
         { "sigchld", test_sigchld, 0 }, { "rlimit", test_rlimit, 0 },
         { "fpu", test_fpu, 0 }, { "loopback", test_loopback, 0 }, { "stream", test_loopback_stream, 0 },
         { "smallwrites", test_tcp_small_writes, 0 },

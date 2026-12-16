@@ -63,7 +63,7 @@ long sc_clone3(uintptr_t uargs, size_t size) {
 
 long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
     char *kpath = kmalloc(PATH_MAX_SYS);
-    struct exec_args args;
+    exec_args_t args;
     struct kstat st;
     isr_frame_t *regs = user_regs();
     long err;
@@ -76,7 +76,7 @@ long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
     if (!err) err = exec_args_copy(argv, envp, &args);
     if (err) { kfree(kpath); return err; }
 
-    err = process_execve(kpath, (const char *const *)args.argv, (const char *const *)args.envp, regs);
+    err = process_execve(kpath, &args, regs);
     exec_args_free(&args);
     kfree(kpath);
     if (err == 0) {

@@ -48,8 +48,7 @@
 #define AT_SYSINFO_EHDR 33
 #define AT_MINSIGSTKSZ 51
 
-#define NAUX        22          /* pairs, including AT_NULL */
-#define MAX_ARGS    4096
+#define NAUX        21          /* pairs, including AT_NULL */
 
 #define MINSIGSTKSZ 2048
 
@@ -130,77 +129,225 @@ static uintptr_t aslr_pages(unsigned bits) {
     return (uintptr_t)(r & ((1ull << bits) - 1));
 }
 
-/**
- * Builds the Linux x86_64 initial stack (low to high): argc, argv[], NULL,
- * envp[], NULL, auxv[], padding, AT_PLATFORM/AT_RANDOM data, strings, and a
- * zero word at the very top. The image is assembled in a kernel buffer and
- * then copied into freshly mapped user pages.
- */
-static int build_stack(mm_struct_t *mm, const char *path, const char *const *argv,
-                       const char *const *envp, const elf_info_t *ei, uintptr_t *sp_out) {
-    static const char platform[] = "x86_64";
-    size_t argc = 0, envc = 0, strsz, vecsz, size, off, vo;
-    uintptr_t base, *vec, a = 0, execfn, plat, rnd;
-    uint32_t hwcap;
-    uint8_t *buf;
+/* ---- Argument lists ---------------------------------------------------------------------------------------------- */
+
+struct arg_piece {
+    struct arg_piece *next;
+    size_t used;
+    char data[PAGE_SIZE - 2 * sizeof(size_t)];
+};
+
+char *exec_args_room(exec_args_t *a, size_t *room) {
+    struct arg_piece *p = a->last;
+
+    if (!p || p->used == sizeof p->data) {
+        p = kmalloc(sizeof *p);
+        if (!p) return NULL;
+        p->next = NULL;
+        p->used = 0;
+        if (a->last) a->last->next = p;
+        else a->first = p;
+        a->last = p;
+    }
+    *room = sizeof p->data - p->used;
+    return p->data + p->used;
+}
+
+void exec_args_advance(exec_args_t *a, size_t n) {
+    a->last->used += n;
+    a->bytes += n;
+}
+
+int exec_args_add(exec_args_t *a, const char *s, bool env) {
+    size_t left = strlen(s) + 1;
+
+    if (left > EXEC_ARG_STRLEN || exec_args_charge(a) + left + sizeof(uintptr_t) > EXEC_ARG_LIMIT) return -E2BIG;
+    while (left) {
+        size_t room;
+        char *dst = exec_args_room(a, &room);
+
+        if (!dst) return -ENOMEM;
+        if (room > left) room = left;
+        memcpy(dst, s, room);
+        exec_args_advance(a, room);
+        s += room;
+        left -= room;
+    }
+    if (env) a->envc++;
+    else a->argc++;
+    return 0;
+}
+
+void exec_args_free(exec_args_t *a) {
+    for (struct arg_piece *p = a->first, *next; p; p = next) {
+        next = p->next;
+        kfree(p);
+    }
+    exec_args_init(a);
+}
+
+/* A position in the packed strings. */
+struct arg_cursor {
+    const struct arg_piece *p;
+    size_t off;
+};
+
+/* Up to n bytes at the cursor without crossing a piece; NULL at the end of the list. */
+static const char *arg_span(struct arg_cursor *c, size_t *n) {
+    while (c->p && c->off == c->p->used) { c->p = c->p->next; c->off = 0; }
+    if (!c->p) return NULL;
+    *n = c->p->used - c->off;
+    return c->p->data + c->off;
+}
+
+/* Moves the cursor past one string and returns its size, NUL included (0 at the end of the list). */
+static size_t arg_skip(struct arg_cursor *c) {
+    size_t len = 0, n;
+    const char *s;
+
+    while ((s = arg_span(c, &n)) != NULL) {
+        const char *nul = memchr(s, 0, n);
+
+        if (nul) n = (size_t)(nul - s) + 1;
+        c->off += n;
+        len += n;
+        if (nul) break;
+    }
+    return len;
+}
+
+/* What a "#!" line puts in front of the caller's list: the interpreter, its argument and the script, for each level of
+ * nesting. `skip`: the first string of the caller's argv (the name the script was called by) is dropped. */
+#define SHEBANG_DEPTH 4
+struct arg_head {
+    const char *s[1 + 2 * SHEBANG_DEPTH];
+    unsigned n;
+    bool skip;
+};
+
+/* ---- The initial stack ------------------------------------------------------------------------------------------- */
+
+/* The stack image is written from its lowest address upwards, straight into the frames of the new address space. */
+struct stack_out {
+    mm_struct_t *mm;
+    uintptr_t base;         /* user address of the first byte */
+    size_t off;             /* bytes written */
+    uint8_t *page;          /* the frame that holds `off`, through the direct map */
+};
+
+/* n more bytes: a copy of src, or zeros (the frames come zeroed) when src is NULL. */
+static int out_bytes(struct stack_out *o, const void *src, size_t n) {
+    while (n) {
+        size_t in = o->off & (PAGE_SIZE - 1), take = PAGE_SIZE - in;
+
+        if (!in) {
+            uintptr_t phys = frame_alloc_user_zeroed();
+
+            if (!phys) return -ENOMEM;
+            if (paging_map_single_4k(o->mm->pgd_phys, o->base + o->off, phys, PTE_USER_DATA_FLAGS)) {
+                put_frame(phys);
+                return -ENOMEM;
+            }
+            o->page = phys_to_virt(phys);
+        }
+        if (take > n) take = n;
+        if (src) {
+            memcpy(o->page + in, src, take);
+            src = (const char *)src + take;
+        }
+        o->off += take;
+        n -= take;
+    }
+    return 0;
+}
+
+static int out_word(struct stack_out *o, uintptr_t v) {
+    return out_bytes(o, &v, sizeof v);
+}
+
+/* The pointers to `count` strings that start at user address *at: one word each, then the NULL that ends the vector. */
+static int out_pointers(struct stack_out *o, struct arg_cursor *c, size_t count, uintptr_t *at) {
     int ret = 0;
 
-    while (argv && argv[argc]) if (++argc > MAX_ARGS) return -E2BIG;
-    while (envp && envp[envc]) if (++envc > MAX_ARGS) return -E2BIG;
-    strsz = 8 + strlen(path) + 1 + sizeof(platform) + 16;
-    for (size_t i = 0; i < argc; i++) strsz += strlen(argv[i]) + 1;
-    for (size_t i = 0; i < envc; i++) strsz += strlen(envp[i]) + 1;
-    if (strsz > USER_ARG_MAX) return -E2BIG;
+    for (size_t i = 0; i < count && !ret; i++) {
+        ret = out_word(o, *at);
+        *at += arg_skip(c);
+    }
+    return ret ? ret : out_word(o, 0);
+}
+
+/* The largest list plus the vector's fixed part, the program's name and the padding leave most of the stack to the program. */
+_Static_assert(EXEC_ARG_LIMIT + 2 * PAGE_SIZE + VFS_PATH_MAX <= MM_STACK_MAX / 2, "the argument list must fit the stack");
+
+/**
+ * Builds the Linux x86_64 initial stack (low to high): argc, argv[], NULL,
+ * envp[], NULL, auxv[], padding, AT_RANDOM/AT_PLATFORM data, the strings of
+ * argv and envp, the program's name, and a zero word at the very top. The
+ * layout is computed first (the sizes are known) and the image is then written
+ * once, in address order, into newly mapped pages: no kernel copy of it exists.
+ */
+static int build_stack(mm_struct_t *mm, const char *path, const exec_args_t *args, const struct arg_head *head,
+                       const elf_info_t *ei, uintptr_t *sp_out) {
+    static const char platform[] = "x86_64";
+    struct arg_cursor strings = { args->first, 0 }, c;
+    size_t pathsz = strlen(path) + 1, skipped = head->skip ? arg_skip(&strings) : 0;
+    size_t argc = head->n + args->argc - (skipped != 0), envc = args->envc, strsz = args->bytes - skipped;
+    size_t vecsz, size, rnd_off, str_off, vo, n;
+    uintptr_t at, execfn, plat, rnd;
+    struct stack_out o = { .mm = mm };
+    uint8_t seed[16];
+    uint32_t hwcap;
+    const char *s;
+    int ret;
+
+    for (unsigned i = 0; i < head->n; i++) strsz += strlen(head->s[i]) + 1;
+    if (strsz + (argc + envc) * sizeof(uintptr_t) > EXEC_ARG_LIMIT) return -E2BIG;     /* a script's line counts as well */
 
     vecsz = (1 + argc + 1 + envc + 1 + 2 * NAUX) * sizeof(uintptr_t);
-    size = PAGE_ALIGN_UP(strsz + vecsz + 32);
-    base = mm->start_stack - size;
-    buf = kmalloc(size);
-    vec = kmalloc(vecsz);
-    if (!buf || !vec) { ret = -ENOMEM; goto out; }
-    memset(buf, 0, size);
-    memset(vec, 0, vecsz);
+    size = PAGE_ALIGN_UP(vecsz + 32 + 16 + sizeof(platform) + strsz + pathsz + 8);
+    o.base = mm->start_stack - size;
+    str_off = size - 8 - pathsz - strsz;                  /* a zero word at the top, the name below it, then the strings */
+    rnd_off = str_off - sizeof(platform) - 16;
+    vo = ((rnd_off & ~(size_t)15) - vecsz) & ~(size_t)15; /* argc sits on a 16-byte boundary */
+    rnd = o.base + rnd_off;
+    plat = rnd + 16;
+    execfn = o.base + str_off + strsz;
 
-    off = size - 8;                                       /* zero word at the top */
-#define PUT(s) ({ size_t l_ = strlen(s) + 1; off -= l_; memcpy(buf + off, (s), l_); base + off; })
-    execfn = PUT(path);
-    for (size_t i = envc; i-- > 0; ) vec[2 + argc + i] = PUT(envp[i]);
-    for (size_t i = argc; i-- > 0; ) vec[1 + i] = PUT(argv[i]);
-    off -= sizeof(platform); memcpy(buf + off, platform, sizeof(platform)); plat = base + off;
-    off -= 16; random_bytes(buf + off, 16); rnd = base + off;
-#undef PUT
-    off &= ~(size_t)15;
-
-    vec[0] = argc;
-    asm volatile("cpuid" : "=d"(hwcap) : "a"(1) : "ebx", "ecx");
-    uintptr_t *aux = &vec[1 + argc + 1 + envc + 1];
-#define AUX(t, v) do { aux[a++] = (t); aux[a++] = (v); } while (0)
-    AUX(AT_PHDR, ei->phdr); AUX(AT_PHENT, ei->phent); AUX(AT_PHNUM, ei->phnum);
-    AUX(AT_PAGESZ, PAGE_SIZE); AUX(AT_BASE, ei->interp_base); AUX(AT_FLAGS, 0); AUX(AT_ENTRY, ei->entry);
-    AUX(AT_UID, 0); AUX(AT_EUID, 0); AUX(AT_GID, 0); AUX(AT_EGID, 0);
-    AUX(AT_HWCAP, hwcap); AUX(AT_HWCAP2, 0); AUX(AT_CLKTCK, 100); AUX(AT_SECURE, 0);
-    AUX(AT_RANDOM, rnd); AUX(AT_PLATFORM, plat); AUX(AT_EXECFN, execfn);
-    AUX(AT_SYSINFO_EHDR, VDSO_BASE); AUX(AT_MINSIGSTKSZ, MINSIGSTKSZ); AUX(AT_NULL, 0);
-#undef AUX
-
-    vo = (off - vecsz) & ~(size_t)15;                     /* argc sits on a 16-byte boundary */
-    memcpy(buf + vo, vec, vecsz);
-    *sp_out = base + vo;
-
-    for (size_t pg = 0; pg < size; pg += PAGE_SIZE) {
-        uintptr_t phys = frame_alloc_user();
-        if (!phys) { ret = -ENOMEM; goto out; }
-        memcpy(phys_to_virt(phys), buf + pg, PAGE_SIZE);
-        if (paging_map_single_4k(mm->pgd_phys, base + pg, phys,
-                                 PTE_USER_DATA_FLAGS)) {
-            put_frame(phys);
-            ret = -ENOMEM;
-            goto out;
-        }
+    ret = out_bytes(&o, NULL, vo);
+    if (!ret) ret = out_word(&o, argc);
+    at = o.base + str_off;
+    for (unsigned i = 0; i < head->n && !ret; i++) {
+        ret = out_word(&o, at);
+        at += strlen(head->s[i]) + 1;
     }
-out:
-    kfree(buf);
-    kfree(vec);
+    c = strings;
+    if (!ret) ret = out_pointers(&o, &c, argc - head->n, &at);
+    if (!ret) ret = out_pointers(&o, &c, envc, &at);
+    if (ret) return ret;
+
+    asm volatile("cpuid" : "=d"(hwcap) : "a"(1) : "ebx", "ecx");
+    const uintptr_t aux[2 * NAUX] = {
+        AT_PHDR, ei->phdr, AT_PHENT, ei->phent, AT_PHNUM, ei->phnum,
+        AT_PAGESZ, PAGE_SIZE, AT_BASE, ei->interp_base, AT_FLAGS, 0, AT_ENTRY, ei->entry,
+        AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0,
+        AT_HWCAP, hwcap, AT_HWCAP2, 0, AT_CLKTCK, 100, AT_SECURE, 0,
+        AT_RANDOM, rnd, AT_PLATFORM, plat, AT_EXECFN, execfn,
+        AT_SYSINFO_EHDR, VDSO_BASE, AT_MINSIGSTKSZ, MINSIGSTKSZ, AT_NULL, 0,
+    };
+    ret = out_bytes(&o, aux, sizeof aux);
+
+    random_bytes(seed, sizeof seed);
+    if (!ret) ret = out_bytes(&o, NULL, rnd_off - o.off);
+    if (!ret) ret = out_bytes(&o, seed, sizeof seed);
+    if (!ret) ret = out_bytes(&o, platform, sizeof(platform));
+    for (unsigned i = 0; i < head->n && !ret; i++) ret = out_bytes(&o, head->s[i], strlen(head->s[i]) + 1);
+    while (!ret && (s = arg_span(&strings, &n)) != NULL) {
+        ret = out_bytes(&o, s, n);
+        strings.off += n;
+    }
+    if (!ret) ret = out_bytes(&o, path, pathsz);
+    if (!ret) ret = out_bytes(&o, NULL, size - o.off);
+    *sp_out = o.base + vo;
     return ret;
 }
 
@@ -281,18 +428,15 @@ static int load_program(mm_struct_t *mm, const char *path, const void *file, siz
 }
 
 #define SHEBANG_MAX   255       /* longest "#!" line, like Linux BINPRM_BUF_SIZE - 1 */
-#define SHEBANG_DEPTH 4
 
-static int build_image(const char *path, const char *const *argv, const char *const *envp,
-                       exec_image_t *img, int depth);
+static int build_image(const char *path, const exec_args_t *args, const struct arg_head *head, exec_image_t *img, int depth);
 
 /* "#!interp [arg]": runs interp with the optional single argument, the script path and the old arguments. */
-static int exec_script(const char *path, const void *file, size_t fsize, const char *const *argv,
-                       const char *const *envp, exec_image_t *img, int depth) {
+static int exec_script(const char *path, const void *file, size_t fsize, const exec_args_t *args,
+                       const struct arg_head *head, exec_image_t *img, int depth) {
     char line[SHEBANG_MAX + 1], *interp, *arg = NULL, *end;
-    const char **nargv;
-    size_t n = fsize < SHEBANG_MAX ? fsize : SHEBANG_MAX, argc = 0, k = 0;
-    int ret;
+    struct arg_head h = { .skip = head->skip };
+    size_t n = fsize < SHEBANG_MAX ? fsize : SHEBANG_MAX;
 
     if (depth >= SHEBANG_DEPTH) return -ELOOP;
     memcpy(line, file, n);
@@ -310,17 +454,13 @@ static int exec_script(const char *path, const void *file, size_t fsize, const c
         if (*c) arg = c;                                    /* the rest of the line is one argument */
         break;
     }
-    while (argv && argv[argc]) argc++;
-    nargv = kmalloc((argc + 4) * sizeof(*nargv));
-    if (!nargv) return -ENOMEM;
-    nargv[k++] = interp;
-    if (arg) nargv[k++] = arg;
-    nargv[k++] = path;
-    for (size_t i = 1; i < argc; i++) nargv[k++] = argv[i];
-    nargv[k] = NULL;
-    ret = build_image(interp, nargv, envp, img, depth + 1);
-    kfree(nargv);
-    return ret;
+    h.s[h.n++] = interp;
+    if (arg) h.s[h.n++] = arg;
+    h.s[h.n++] = path;
+    /* The old argv[0] goes: it is the first string in front, or else the first of the caller's list. */
+    for (unsigned i = 1; i < head->n; i++) h.s[h.n++] = head->s[i];
+    if (!head->n && args->argc) h.skip = true;
+    return build_image(interp, args, &h, img, depth + 1);
 }
 
 /* The absolute, symlink-free name of path in out; the path as given if it cannot be resolved. */
@@ -338,8 +478,7 @@ static void absolute_path(const char *path, char *out, size_t size) {
     }
 }
 
-static int build_image(const char *path, const char *const *argv, const char *const *envp,
-                       exec_image_t *img, int depth) {
+static int build_image(const char *path, const exec_args_t *args, const struct arg_head *head, exec_image_t *img, int depth) {
     mm_struct_t *mm = NULL;
     elf_info_t ei;
     uintptr_t entry;
@@ -350,7 +489,7 @@ static int build_image(const char *path, const char *const *argv, const char *co
 
     if (!file) return -ENOENT;
     if (have >= 2 && ((char *)file)[0] == '#' && ((char *)file)[1] == '!') {
-        ret = exec_script(path, file, have, argv, envp, img, depth);
+        ret = exec_script(path, file, have, args, head, img, depth);
         kfree(file);
         if (backing) vfs_close(backing);
         return ret;
@@ -368,7 +507,7 @@ static int build_image(const char *path, const char *const *argv, const char *co
         ret = -ENOMEM;
         goto fail;
     }
-    ret = build_stack(mm, path, argv, envp, &ei, &img->sp);
+    ret = build_stack(mm, path, args, head, &ei, &img->sp);
     if (!ret) ret = vdso_map(mm);
     if (!ret) {                                         /* the new image counts against RLIMIT_AS like any mapping */
         pcb_t *cur = get_current_process();                 /* none while init is being spawned */
@@ -388,29 +527,37 @@ out:
     return ret;
 }
 
-int exec_build_image(const char *path, const char *const *argv, const char *const *envp,
-                     exec_image_t *img) {
-    return build_image(path, argv, envp, img, 0);
+int exec_build_image(const char *path, const exec_args_t *args, exec_image_t *img) {
+    struct arg_head none = {0};
+
+    return build_image(path, args, &none, img, 0);
 }
 
-void exec_set_name(pcb_t *p, const char *path, const char *const *argv) {
-    const char *base = path;
-    size_t n = 0;
+void exec_set_name(pcb_t *p, const char *path, const exec_args_t *args) {
+    struct arg_cursor c = { args->first, 0 };
+    char *cmdline = p->tg->cmdline;
+    const char *base = path, *s;
+    size_t have = 0, n = 0, room;
 
-    for (const char *c = path; *c; c++) if (*c == '/') base = c + 1;
+    for (const char *ch = path; *ch; ch++) if (*ch == '/') base = ch + 1;
     strncpy(p->name, base, sizeof(p->name) - 1);
     p->name[sizeof(p->name) - 1] = 0;
-    for (size_t i = 0; argv && argv[i]; i++) {
-        size_t l = strlen(argv[i]) + 1;
-        if (n + l > sizeof(p->tg->cmdline)) break;
-        memcpy(p->tg->cmdline + n, argv[i], l);
-        n += l;
+    while (have < sizeof(p->tg->cmdline) && (s = arg_span(&c, &room)) != NULL) {       /* the start of the packed strings ... */
+        if (room > sizeof(p->tg->cmdline) - have) room = sizeof(p->tg->cmdline) - have;
+        memcpy(cmdline + have, s, room);
+        c.off += room;
+        have += room;
+    }
+    for (size_t i = 0; i < args->argc; i++) {                                            /* ... up to the last whole argument */
+        const char *nul = memchr(cmdline + n, 0, have - n);
+
+        if (!nul) break;
+        n = (size_t)(nul - cmdline) + 1;
     }
     p->tg->cmdline_len = n;
 }
 
-int process_execve(const char *path, const char *const *argv, const char *const *envp,
-                   isr_frame_t *regs) {
+int process_execve(const char *path, const exec_args_t *args, isr_frame_t *regs) {
     pcb_t *p = get_current_process();
     exec_image_t img;
     mm_struct_t *old;
@@ -418,7 +565,7 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     int ret;
 
     if (!p) return -ESRCH;
-    ret = exec_build_image(path, argv, envp, &img);
+    ret = exec_build_image(path, args, &img);
     if (ret) return ret;
     ret = process_de_thread(p);             /* from here on the old image is gone for good */
     if (ret) { exec_free_mm(img.mm); return ret; }
@@ -434,7 +581,7 @@ int process_execve(const char *path, const char *const *argv, const char *const 
     if (old) mm_put(old);                   /* a vfork parent keeps it */
     process_vfork_release(p);
     fpu_exec_reset(p);
-    exec_set_name(p, path, argv);
+    exec_set_name(p, path, args);
     memcpy(p->tg->exe, img.exe, sizeof(p->tg->exe));
     flags = local_irq_save();               /* no task switch between the process and the CPU copies (see sc_arch_prctl) */
     p->fs_base = p->gs_base = 0;

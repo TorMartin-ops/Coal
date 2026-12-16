@@ -7,24 +7,17 @@
 #include <kernel/fs/vfs/sys_file.h>
 #include <kernel/memory/uaccess.h>
 #include <kernel/process/process.h>
+#include <kernel/process/exec.h>
 #include <kernel/process/signal.h>
-
-#define ARG_MAX_BYTES   32768       /* total size of argv + envp strings */
-#define ARG_MAX_VECS    256         /* argv + envp entries incl. terminators */
 
 void proc_exec_reset(pcb_t *p);   /* handlers back to default, close-on-exec files closed */
 
 /* Copy a NUL-terminated path from user space. 0, -EFAULT, -ENAMETOOLONG or -ENOENT (empty). */
 int copy_path_from_user(const char *user, char *kbuf, size_t size);
 
-/* argv/envp copied once into kernel memory; free with exec_args_free. */
-struct exec_args {
-    char  *block;
-    char **argv;
-    char **envp;
-};
-long exec_args_copy(uintptr_t user_argv, uintptr_t user_envp, struct exec_args *out);
-void exec_args_free(struct exec_args *a);
+/* argv and envp copied once from user space into a list (kernel/process/exec.h), within its limits; the list is empty
+ * again after a failure. 0, -EFAULT, -E2BIG or -ENOMEM. */
+long exec_args_copy(uintptr_t user_argv, uintptr_t user_envp, exec_args_t *out);
 
 
 struct linux_msghdr {

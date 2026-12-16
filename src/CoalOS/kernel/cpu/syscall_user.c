@@ -29,57 +29,67 @@ int copy_path_from_user(const char *user, char *kbuf, size_t size) {
     return -ENAMETOOLONG;
 }
 
-/*
- * Copy a NULL-terminated user pointer array and its strings into one block:
- * [ pointer vector | strings ]. Returns the number of strings or -errno.
- */
-static long copy_strv(uintptr_t user_vec, char **vec, size_t *nvec, char *strings, size_t *used) {
-    long n = 0;
+#define ARG_CHUNK_MIN 128        /* most arguments are short: the first read of one does not fetch the rest of its page */
+#define VEC_BATCH     32        /* pointers read from the vector at a time */
 
-    if (!user_vec) { vec[(*nvec)++] = NULL; return 0; }
-    for (;;) {
-        uintptr_t uptr;
-        if (copy_from_user(&uptr, (const void *)(user_vec + sizeof(uptr) * n), sizeof(uptr)) != 0)
-            return -EFAULT;
-        if (*nvec >= ARG_MAX_VECS) return -E2BIG;
-        if (!uptr) { vec[(*nvec)++] = NULL; return n; }
+/* One user string onto the end of the list. Beyond its own limit, or the room left in the list's: -E2BIG. */
+static long copy_arg(exec_args_t *a, uintptr_t ustr) {
+    size_t max = EXEC_ARG_LIMIT - exec_args_charge(a) - sizeof(uintptr_t), len = 0, step = ARG_CHUNK_MIN;
 
-        long len = copy_path_from_user((const char *)uptr, strings + *used, ARG_MAX_BYTES - *used);
-        if (len == -ENOENT) {                       /* empty string is a valid argument */
-            strings[*used] = '\0';
-        } else if (len == -ENAMETOOLONG) {
-            return -E2BIG;
-        } else if (len < 0) {
-            return len;
+    if (max > EXEC_ARG_STRLEN) max = EXEC_ARG_STRLEN;
+    while (len < max) {
+        /* Never read past the page holding the next byte: the string may end just before an unmapped page. */
+        size_t room, chunk = PAGE_SIZE - ((ustr + len) & (PAGE_SIZE - 1));
+        char *dst = exec_args_room(a, &room);
+
+        if (!dst) return -ENOMEM;
+        if (chunk > step) chunk = step;
+        if (chunk > room) chunk = room;
+        if (chunk > max - len) chunk = max - len;
+        if (copy_from_user(dst, (const void *)(ustr + len), chunk) != 0) return -EFAULT;
+        const char *nul = memchr(dst, 0, chunk);
+        if (nul) {
+            exec_args_advance(a, (size_t)(nul - dst) + 1);
+            return 0;
         }
-        vec[(*nvec)++] = strings + *used;
-        *used += strlen(strings + *used) + 1;
-        n++;
+        exec_args_advance(a, chunk);
+        len += chunk;
+        if (step < PAGE_SIZE) step *= 2;
+    }
+    return -E2BIG;
+}
+
+/* The strings of a NULL-terminated user pointer array onto the end of the list; *count is how many. A list is bounded by
+ * what it is charged (strings and pointers), never by a fixed number of entries. */
+static long copy_strv(uintptr_t user_vec, exec_args_t *a, size_t *count) {
+    uintptr_t batch[VEC_BATCH];
+
+    if (!user_vec) return 0;
+    for (;;) {
+        /* Whole pointers up to the end of the page, as the terminator may be the last word before an unmapped page.
+         * A pointer that straddles two pages is read alone. */
+        size_t n = (PAGE_SIZE - (user_vec & (PAGE_SIZE - 1))) / sizeof(uintptr_t);
+
+        if (n > VEC_BATCH) n = VEC_BATCH;
+        if (n == 0) n = 1;
+        if (copy_from_user(batch, (const void *)user_vec, n * sizeof(uintptr_t)) != 0) return -EFAULT;
+        for (size_t i = 0; i < n; i++) {
+            if (!batch[i]) return 0;
+            if (exec_args_charge(a) + sizeof(uintptr_t) >= EXEC_ARG_LIMIT) return -E2BIG;      /* no room for a pointer and a NUL */
+            long err = copy_arg(a, batch[i]);
+            if (err) return err;
+            (*count)++;
+        }
+        user_vec += n * sizeof(uintptr_t);
     }
 }
 
-long exec_args_copy(uintptr_t user_argv, uintptr_t user_envp, struct exec_args *out) {
-    size_t vec_bytes = ARG_MAX_VECS * sizeof(char *);
-    char *block = kmalloc(vec_bytes + ARG_MAX_BYTES);
-    if (!block) return -ENOMEM;
+long exec_args_copy(uintptr_t user_argv, uintptr_t user_envp, exec_args_t *out) {
+    long err;
 
-    char **vec = (char **)block;
-    char *strings = block + vec_bytes;
-    size_t nvec = 0, used = 0;
-
-    long argc = copy_strv(user_argv, vec, &nvec, strings, &used);
-    size_t envp_at = nvec;
-    long envc = argc < 0 ? argc : copy_strv(user_envp, vec, &nvec, strings, &used);
-    if (argc < 0 || envc < 0) {
-        kfree(block);
-        return argc < 0 ? argc : envc;
-    }
-    out->block = block;
-    out->argv  = vec;
-    out->envp  = vec + envp_at;
-    return 0;
-}
-
-void exec_args_free(struct exec_args *a) {
-    kfree(a->block);
+    exec_args_init(out);
+    err = copy_strv(user_argv, out, &out->argc);
+    if (!err) err = copy_strv(user_envp, out, &out->envc);
+    if (err) exec_args_free(out);
+    return err;
 }

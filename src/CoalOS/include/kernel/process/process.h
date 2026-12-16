@@ -29,7 +29,6 @@ void process_kstack_slots(unsigned *high, unsigned *total);
 /* User address space layout (see paging.h and vdso_abi.h). The stack VMA grows down from the top. */
 #define USER_STACK_TOP          VVAR_BASE
 #define USER_STACK_BOTTOM       (USER_STACK_TOP - MM_STACK_MAX)
-#define USER_ARG_MAX            (128 * 1024)
 
 /* waitpid options */
 #define WNOHANG 1
@@ -183,13 +182,13 @@ static inline long process_fork(const isr_frame_t *regs) {
 }
 
 /**
- * Linux execve() for kernel-resident argv/envp (NULL-terminated). On success
+ * Linux execve() with the argument list already in kernel memory (exec.h). On success
  * rewrites *regs to enter the new image; on failure the old image is intact.
  * Other threads of the group are killed once the new image is built.
  * @return 0 or -errno
  */
-int process_execve(const char *path, const char *const *argv, const char *const *envp,
-                   isr_frame_t *regs);
+struct exec_args;
+int process_execve(const char *path, const struct exec_args *args, isr_frame_t *regs);
 
 /** exit_group(), a fatal signal or a fault: ends every thread of the group. status is a wait status. */
 void process_exit(int status) __attribute__((noreturn));

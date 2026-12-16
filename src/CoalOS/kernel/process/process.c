@@ -323,27 +323,30 @@ void process_reap_orphans(void) {
 }
 
 pcb_t *create_user_process(const char *path) {
-    const char *argv[2] = { path, NULL };
-    const char *envp[1] = { NULL };
+    exec_args_t args;                               /* argv is the path alone, the environment is empty */
     exec_image_t img;
     pcb_t *p = pcb_new();
     tgroup_t *tg = tg_new();
 
+    exec_args_init(&args);
     if (!p || !tg) goto fail;
     p->sighand = sighand_dup(NULL);
     p->files = files_new();
     p->fs = fs_dup(NULL);
-    if (!p->sighand || !p->files || !p->fs || exec_build_image(path, argv, envp, &img) != 0) goto fail;
+    if (!p->sighand || !p->files || !p->fs || exec_args_add(&args, path, false) != 0 ||
+        exec_build_image(path, &args, &img) != 0) goto fail;
     p->mm = img.mm;
     p->page_directory_phys = img.mm->pgd_phys;
     p->tg = tg;                                     /* exec_set_name() records argv there */
-    exec_set_name(p, path, argv);
+    exec_set_name(p, path, &args);
+    exec_args_free(&args);
     files_init_std(p->files);
     process_init_user_frame(user_regs_of(p), img.entry, img.sp);
     process_set_entry_frame(p);
     if (!pcb_publish(p, tg, NULL, true)) goto fail;
     return p;
 fail:
+    exec_args_free(&args);
     if (p) { sighand_put(p->sighand); files_put(p->files); fs_put(p->fs); kstack_free_pages(p); kfree(p); }
     kfree(tg);
     return NULL;
