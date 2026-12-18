@@ -12,6 +12,10 @@ Each workload boots one guest the way the test kit does (TCG, one CPU, icount) w
 syms= mode and runs `/bin/sh /w.sh`. Every figure is the difference to the workload's base run (see workloads.py), so
 boot and shell start-up cancel; the runs are deterministic. A disk request is one call of blk_rw (one virtio-blk or
 ATA command); instruction counts do not show what such a request costs on real hardware, so count them as well.
+CMDLINE="coal.flush=0" (kernel command line words) turns the flush thread off: under icount the guest's clock runs at
+64 ns per instruction, so the 5 s flusher fires far more often per workload than on real hardware; without it the disk
+requests are those the workload itself waited for ("before the sync") plus those of the sync that init makes before
+power-off.
 Phases: "sh" is the shell, "forked" a child between fork and execve, "cmd" between execve and exit. The plugin's state
 is global: what init's poll loop and kernel threads execute lands in the entry that was open at the time.
 """
@@ -27,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "testkit"))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import workloads  # noqa: E402
-from testkit import qemu  # noqa: E402
+from testkit import qemu, slots  # noqa: E402
 
 KERNEL_HALF = 0xffff800000000000
 
@@ -36,7 +40,7 @@ def run(build, out, name):
     while os.path.exists("/tmp/gate_load.lock"):            # a merge gate measures on this host: stay out of its way
         time.sleep(5)
     files = {"/w.sh": workloads.SCRIPTS[name].encode()}
-    spec = qemu.GuestSpec(argv=["/bin/sh", "/w.sh"], budget_s=3000, files=files)
+    spec = qemu.GuestSpec(argv=["/bin/sh", "/w.sh"], budget_s=3000, files=files, cmdline=os.environ.get("CMDLINE", "").split())
     d = tempfile.mkdtemp(prefix="shprof-")
     disk = qemu.with_files(os.path.join(build, "disk.pristine.img"), files, os.path.join(d, "disk.img"))
     args = qemu.build_args(spec, os.path.join(build, "kernel.bin"), disk, d, 1)
@@ -48,7 +52,8 @@ def run(build, out, name):
             if t in "tTwW":
                 f.write("%s %s\n" % (a, n))
     args += ["-plugin", "%s,out=%s,syms=%s" % (os.path.join(HERE, "libprof.so"), prof, symf)]
-    subprocess.run(["timeout", "1500", "qemu-system-x86_64"] + args, stdin=subprocess.DEVNULL)
+    with slots.acquire("shprof"):                           # one guest at a time on this host, like the test kit
+        subprocess.run(["timeout", "1500", "qemu-system-x86_64"] + args, stdin=subprocess.DEVNULL)
     serial = open(os.path.join(d, "serial.log"), errors="replace").read()
     subprocess.run(["rm", "-rf", d])
     ok = "@@COALTEST exit=0 signal=0 timeout=0" in serial
@@ -82,7 +87,9 @@ def entries(out, name):
     cells, ents = collections.Counter(), collections.Counter()
     for line in open(os.path.join(out, name + ".prof.incl")):
         p, e, f, n = line.split()
-        if f == "#":
+        if f == "#before_sync":
+            ents[("-", "disk_before_sync")] = int(n)
+        elif f == "#":
             ents[(p, e)] += int(n)
         else:
             cells[(p, e, f)] += int(n)
@@ -104,7 +111,8 @@ def summary(out):
         if not os.path.exists(os.path.join(out, name + ".prof")):
             continue
         fn, calls = delta(funcs, out, name)
-        rows[name] = (sum(fn.values()), calls["blk_rw"], calls["blk_flush"],
+        _, ents = delta(entries, out, name)
+        rows[name] = (sum(fn.values()), calls["blk_rw"], ents[("-", "disk_before_sync")], calls["blk_flush"],
                       calls["sc_fork"] + calls["sc_vfork"] + calls["sc_clone"], calls["sc_execve"])
     return rows
 
@@ -120,16 +128,17 @@ def main():
     out = sys.argv[2]
     if cmd == "sum":
         cur, old = summary(out), summary(sys.argv[3]) if len(sys.argv) > 3 else None
-        print("| workload | insn | disk requests | flushes | forks | execve calls |" + (" insn before | change |" if old else ""))
-        print("| --- | ---: | ---: | ---: | ---: | ---: |" + (" ---: | ---: |" if old else ""))
+        print("| workload | insn | disk requests | before the sync | flushes | forks | execve calls |" + (" insn before | change |" if old else ""))
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |" + (" ---: | ---: |" if old else ""))
         for k, v in cur.items():
-            print("| %s | %d | %d | %d | %d | %d |" % ((k,) + v)
+            print("| %s | %d | %d | %d | %d | %d | %d |" % ((k,) + v)
                   + (" %d | %.2fx |" % (old[k][0], old[k][0] / v[0]) if old and k in old else ""))
     elif cmd == "calls":
         _, ents = delta(entries, out, sys.argv[3])
         tot = collections.Counter()
-        for (_, e), n in ents.items():
-            tot[e] += n
+        for (p, e), n in ents.items():
+            if p != "-":
+                tot[e] += n
         print(" ".join("%s=%d" % (e[3:] if e.startswith("sc_") else e, n) for e, n in tot.most_common() if n))
     elif cmd == "entries":
         units = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
