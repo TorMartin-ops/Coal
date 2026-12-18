@@ -38,13 +38,21 @@ static bool bit_test(const uint8_t *bm, uint32_t i) { return bm[i >> 3] >> (i & 
 static void bit_set(uint8_t *bm, uint32_t i) { bm[i >> 3] |= (uint8_t)(1u << (i & 7)); }
 static void bit_clear(uint8_t *bm, uint32_t i) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); }
 
-/* First clear bit in [from, to) that is not in a pending map, or `to`. */
-static uint32_t find_zero(const uint8_t *bm, uint8_t *const pend[2], uint32_t from, uint32_t to) {
-    for (uint32_t i = from; i < to; ) {
+/* First clear bit in [from, to) that is not in a pending map, or `to`. No bit below *low is clear, so the scan starts
+ * there at the earliest, and a scan that started there moves *low up to the first clear bit it met: a new file's
+ * goal is the start of its group, and without the bound every allocation walked over all the blocks in use. */
+static uint32_t find_zero(const uint8_t *bm, uint8_t *const pend[2], uint32_t from, uint32_t to, uint32_t *low) {
+    bool bound = from <= *low;                              /* everything from the bound up to the result is seen */
+
+    for (uint32_t i = MAX(from, *low); i < to; ) {
         if ((i & 7) == 0 && bm[i >> 3] == 0xFF) { i += 8; continue; }
-        if (!bit_test(bm, i) && !(pend && ((pend[0] && bit_test(pend[0], i)) || (pend[1] && bit_test(pend[1], i))))) return i;
+        if (!bit_test(bm, i)) {
+            if (bound) { *low = i; bound = false; }
+            if (!(pend && ((pend[0] && bit_test(pend[0], i)) || (pend[1] && bit_test(pend[1], i))))) return i;
+        }
         i++;
     }
+    if (bound && to > *low) *low = to;
     return to;
 }
 
@@ -122,9 +130,9 @@ static int take_block(struct ext2_sb_info *sbi, uint32_t g, uint32_t want, bool 
     if (grp->free_blocks == 0) goto out;
     b = eb_get(sbi, grp->block_bitmap);
     if (!b) { rc = -EIO; goto out; }
-    bit = find_zero(b->data, honor ? grp->pend_b : NULL, want, grp->nblocks);
+    bit = find_zero(b->data, honor ? grp->pend_b : NULL, want, grp->nblocks, &grp->low_b);
     if (bit == grp->nblocks && want) {                      /* nothing behind the goal: look in front of it */
-        bit = find_zero(b->data, honor ? grp->pend_b : NULL, 0, want);
+        bit = find_zero(b->data, honor ? grp->pend_b : NULL, 0, want, &grp->low_b);
         if (bit == want) bit = grp->nblocks;
     }
     if (bit < grp->nblocks) {
@@ -177,6 +185,7 @@ void ext2_free_blocks(struct ext2_sb_info *sbi, uint32_t start, uint32_t n) {
             bit_clear(b->data, bit + k);
             grp->free_blocks++;
         }
+        if (bit < grp->low_b) grp->low_b = bit;
         pend_mark(&grp->pend_b[0], grp->nblocks, bit, run);
         eb_dirty(sbi, b);
         eb_put(sbi, b);
@@ -198,7 +207,8 @@ static int take_ino(struct ext2_sb_info *sbi, uint32_t g, bool is_dir, bool hono
     if (grp->free_inodes == 0) goto out;
     b = eb_get(sbi, grp->inode_bitmap);
     if (!b) { rc = -EIO; goto out; }
-    bit = find_zero(b->data, honor ? grp->pend_i : NULL, from, sbi->inodes_per_group);
+    if (grp->low_i < from) grp->low_i = from;               /* the reserved inodes are never handed out: nothing to find below */
+    bit = find_zero(b->data, honor ? grp->pend_i : NULL, from, sbi->inodes_per_group, &grp->low_i);
     if (bit < sbi->inodes_per_group) {
         bit_set(b->data, bit);
         grp->free_inodes--;
@@ -245,6 +255,7 @@ void ext2_free_ino(struct ext2_sb_info *sbi, uint32_t ino, bool was_dir) {
         if (!bit_test(b->data, bit)) LOG_ERROR("inode %u freed twice", ino);
         else {
             bit_clear(b->data, bit);
+            if (bit < grp->low_i) grp->low_i = bit;
             pend_mark(&grp->pend_i[0], sbi->inodes_per_group, bit, 1);
             grp->free_inodes++;
             if (was_dir && grp->used_dirs) grp->used_dirs--;

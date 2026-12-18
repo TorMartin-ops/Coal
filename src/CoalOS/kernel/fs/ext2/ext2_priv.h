@@ -130,6 +130,7 @@ struct ext2_group {
     uint32_t free_blocks, free_inodes, used_dirs;
     uint32_t first_block, nblocks;
     uint8_t *pend_b[2], *pend_i[2];     /* freed since the last completed flush [0], or before the running one [1] */
+    uint32_t low_b, low_i;              /* no bit that could be handed out is clear below this in the block / inode bitmap */
 };
 
 #define EXT2_HASH_BITS 8
