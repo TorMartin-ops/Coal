@@ -87,6 +87,22 @@ QEMU TCG on a shared 2-core container, so absolute values are noisy; ratios are 
 | virtio-console | 6.5 ms | 13 981 KiB/s | 27 523 KiB/s |
 | virtio-vsock | 6.7 ms | 17 070 KiB/s | 26 813 KiB/s |
 
+The same path measured through the MCP server (`tools/bench/linkbench.py`, medians of 50 calls in ms, QEMU TCG, the host
+shared with other guests, so emulated and noisy; `tools/bench/results/link-baseline-787c56c-tcg.json` and
+`link-5fcdfed-tcg.json`). The 787c56c column is what the gateway did by default then (agentd on COM2):
+
+| tool call | default at 787c56c | COM2 | `console` | `port` (default) |
+| --- | --- | --- | --- | --- |
+| `coal_run` of `true` | 3.82 | 4.11 | 2.04 | 2.02 |
+| `coal_write_file` 1 KiB, tmpfs | 9.45 | 15.92 | 0.92 | 0.99 |
+| `coal_write_file` 1 KiB, ext2 | 10.56 | 9.25 | 2.16 | 2.15 |
+| `coal_read_file` 1 KiB | 5.43 | 5.33 | 0.74 | 0.91 |
+| large file, write / read MiB/s | 0.12 / 0.37 | 0.16 / 0.44 | 20.2 / 21.9 | 20.8 / 23.7 |
+
+On the virtio links the write to ext2 is the tmpfs figure plus the `fsync` of `fs.write` (the whole file system, one
+block request at a time). Under KVM every port access of the 16550 is an exit to QEMU, so COM2 is slower there than
+under TCG while the virtio rows shrink; run the benchmark on the machine in question.
+
 | coalbench (8 MiB, 64 KiB chunks) | ATA DMA | virtio-blk |
 | --- | --- | --- |
 | `file_read_8m` | 614 MB/s | 758 MB/s |

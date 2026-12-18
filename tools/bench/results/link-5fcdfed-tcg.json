@@ -1,0 +1,206 @@
+{
+ "git": "5fcdfed",
+ "dirty": false,
+ "accel": "tcg",
+ "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+ "host_cpus": 2,
+ "calls": 50,
+ "links": {
+  "default": {
+   "run_true_ms": {
+    "median": 2.017,
+    "p10": 1.844,
+    "p90": 2.185,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 0.994,
+    "p10": 0.719,
+    "p90": 2.271,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 0.907,
+    "p10": 0.743,
+    "p90": 1.412,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 0.976,
+    "p10": 0.83,
+    "p90": 1.296,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 2.148,
+    "p10": 1.84,
+    "p90": 2.673,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 0.725,
+    "p10": 0.637,
+    "p90": 1.098,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 2.296,
+    "p10": 2.048,
+    "p90": 5.171,
+    "n": 50
+   },
+   "large_bytes": 8388608,
+   "large_write_mib_s": 20.841,
+   "large_read_mib_s": 23.653,
+   "large_intact": true,
+   "link": "virtio serial port (/dev/vport0p1)"
+  },
+  "com2": {
+   "run_true_ms": {
+    "median": 4.11,
+    "p10": 3.634,
+    "p90": 5.181,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 15.922,
+    "p10": 14.899,
+    "p90": 18.688,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 5.335,
+    "p10": 4.259,
+    "p90": 7.999,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 9.473,
+    "p10": 7.698,
+    "p90": 19.235,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 9.252,
+    "p10": 8.347,
+    "p90": 12.796,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 3.793,
+    "p10": 3.227,
+    "p90": 4.975,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 9.315,
+    "p10": 8.391,
+    "p90": 16.377,
+    "n": 50
+   },
+   "large_bytes": 1048576,
+   "large_write_mib_s": 0.162,
+   "large_read_mib_s": 0.443,
+   "large_intact": true,
+   "link": "COM2 (/dev/ttyS1)"
+  },
+  "console": {
+   "run_true_ms": {
+    "median": 2.043,
+    "p10": 1.871,
+    "p90": 2.403,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 0.922,
+    "p10": 0.793,
+    "p90": 1.67,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 0.743,
+    "p10": 0.659,
+    "p90": 1.258,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 0.84,
+    "p10": 0.668,
+    "p90": 1.103,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 2.162,
+    "p10": 1.904,
+    "p90": 4.869,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 0.817,
+    "p10": 0.726,
+    "p90": 0.97,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 2.478,
+    "p10": 2.096,
+    "p90": 4.936,
+    "n": 50
+   },
+   "large_bytes": 8388608,
+   "large_write_mib_s": 20.197,
+   "large_read_mib_s": 21.896,
+   "large_intact": true,
+   "link": "virtio console (/dev/hvc0)"
+  },
+  "port": {
+   "run_true_ms": {
+    "median": 2.352,
+    "p10": 1.966,
+    "p90": 5.087,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 0.921,
+    "p10": 0.844,
+    "p90": 3.377,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 0.838,
+    "p10": 0.749,
+    "p90": 4.083,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 0.885,
+    "p10": 0.827,
+    "p90": 3.174,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 2.006,
+    "p10": 1.812,
+    "p90": 7.189,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 0.783,
+    "p10": 0.682,
+    "p90": 3.827,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 2.124,
+    "p10": 2.001,
+    "p90": 6.582,
+    "n": 50
+   },
+   "large_bytes": 8388608,
+   "large_write_mib_s": 19.826,
+   "large_read_mib_s": 25.08,
+   "large_intact": true,
+   "link": "virtio serial port (/dev/vport0p1)"
+  }
+ }
+}
