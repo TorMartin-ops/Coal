@@ -259,10 +259,17 @@ class Machine:
         if self.agent.wait_ready(max(1.0, deadline - time.monotonic()), self.running):
             return "%sbooted in %.1fs; agentd is ready" % (note, time.monotonic() - start)
         if not self.running():
-            raise ToolError("QEMU exited during boot: %s\n%s" % (self.qemu_fate(), self.kernel_log(20)))
+            raise ToolError("QEMU exited during boot: %s\n%s" % (self.qemu_fate(), self._log_tail(20)))
         raise ToolError("the VM is running but agentd did not answer within %ds. "
                         "Is /sbin/agentd on the disk image and started by init?\n"
-                        "Kernel log tail:\n%s" % (timeout, self.kernel_log(30)))
+                        "Kernel log tail:\n%s" % (timeout, self._log_tail(30)))
+
+    def _log_tail(self, lines):
+        """kernel_log() for an error message: a QEMU that died before it wrote the log must not hide why it died."""
+        try:
+            return self.kernel_log(lines)
+        except ToolError as e:
+            return "(%s)" % e
 
     def qemu_fate(self):
         """What became of QEMU: still running, or its exit code or signal and the last lines of its stderr."""
