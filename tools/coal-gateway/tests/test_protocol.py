@@ -324,6 +324,50 @@ class ProtocolCases:
         self.c.request("fs.write", path=q, data=b64(b"+more"), append=True)
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=q)["data"]), b"other+more")
 
+    def test_a_retried_upload_starts_over(self):
+        p = self.dir + "/retried"
+        b64 = lambda b: base64.b64encode(b).decode()   # noqa: E731
+        self.c.request("fs.write", path=p, data=b64(b"AAAA"), more=True, offset=0)      # the host gives up after this chunk
+        self.c.request("fs.write", path=p, data=b64(b"AAAA"), more=True, offset=0)      # and sends the file again
+        r = self.c.request("fs.write", path=p, data=b64(b"BBBB"), more=False, offset=4)
+        self.assertTrue(r["committed"])
+        self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p)["data"]), b"AAAABBBB")
+        self.assertEqual([e["name"] for e in self.c.request("fs.list", path=self.dir)["entries"] if ".agentd-" in e["name"]], [])
+
+    def test_a_chunk_out_of_sequence_is_refused_and_so_are_those_after_it(self):
+        p = self.dir + "/sequence"
+        b64 = lambda b: base64.b64encode(b).decode()   # noqa: E731
+        self.assertTrue(self.c.request("hello").get("fs_write_offset"))
+        self.c.request("fs.write", path=p, data=b64(b"old"), more=False, offset=0)
+        self.c.request("fs.write", path=p, data=b64(b"0123"), more=True, offset=0)
+        for offset, more in ((8, True), (4, True), (12, False)):          # a chunk went missing; the rest of the stream arrives
+            with self.assertRaises(AgentError) as e:
+                self.c.request("fs.write", path=p, data=b64(b"xxxx"), more=more, offset=offset)
+            self.assertEqual(e.exception.code, "out_of_sequence")
+        self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p)["data"]), b"old")
+        self.assertEqual([e["name"] for e in self.c.request("fs.list", path=self.dir)["entries"] if ".agentd-" in e["name"]], [])
+        with self.assertRaises(AgentError):                               # a later offset with no upload open at all
+            self.c.request("fs.write", path=self.dir + "/never", data=b64(b"x"), more=False, offset=1)
+        with self.assertRaises(AgentError):
+            self.c.request("fs.stat", path=self.dir + "/never")
+
+    def test_chunks_sent_ahead_of_their_replies(self):
+        p = self.dir + "/ahead"
+        data = os.urandom(40000)
+        sent = [self.c._send("fs.write", dict(path=p, data=base64.b64encode(data[i:i + 5000]).decode(), more=i + 5000 < len(data), offset=i))[1]
+                for i in range(0, len(data), 5000)]
+        for pending in sent:
+            self.assertTrue(pending.done.wait(30))
+            self.assertTrue(pending.response["ok"], pending.response)
+        self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=65536)["data"]), data)
+
+    def test_write_without_offset_appends_as_before(self):
+        p = self.dir + "/no-offset"
+        b64 = lambda b: base64.b64encode(b).decode()   # noqa: E731
+        self.c.request("fs.write", path=p, data=b64(b"one-"), more=True)
+        self.c.request("fs.write", path=p, data=b64(b"two"), more=False)
+        self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p)["data"]), b"one-two")
+
     def test_write_bad_base64_and_bad_path(self):
         with self.assertRaises(AgentError):
             self.c.request("fs.write", path=self.dir + "/x", data="!!!", more=False)

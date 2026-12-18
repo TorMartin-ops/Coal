@@ -1804,8 +1804,14 @@ static void op_fs_hash(const struct req *r) {
  * Replaces a file atomically: the data goes to a temporary file in the same directory, which is
  * renamed over the target when the last chunk (more:false) has arrived. One chunked upload can be
  * open at a time; a write to another path abandons it. append:true appends in place instead.
+ *
+ * "offset" is the number of bytes of this upload that the host sent before this chunk. Offset 0 starts the upload
+ * afresh, so the retry of an upload that was abandoned half way does not continue the abandoned temporary file; a later
+ * offset must be exactly where the open upload of that path stands, or the chunk is refused and the upload dropped:
+ * after one failed chunk every chunk that follows it fails too, and nothing is renamed into place. A host that sends
+ * no offset gets the behaviour from before the field existed (chunks of one path are appended as they come).
  */
-static struct { long fd; char path[256], tmp[288]; } upload = { -1, "", "" };
+static struct { long fd; long size; char path[256], tmp[288]; } upload = { -1, 0, "", "" };
 
 /* "<path>.agentd-<16 hex digits>", created with O_EXCL|O_NOFOLLOW: nobody can have put a file or a link there first. */
 static long upload_open(const char *path, size_t plen, long mode) {
@@ -1847,14 +1853,20 @@ static void op_fs_write(const struct req *r) {
         ok_begin(r); put_kv_num("written", n); put_kv_bool("committed", 1); put('}');
         return send_out();
     }
-    if (upload.fd >= 0 && !seq(upload.path, r->path)) upload_abort();
+    if (upload.fd >= 0 && (!seq(upload.path, r->path) || r->offset == 0)) upload_abort();
+    if (r->offset > 0 && (upload.fd < 0 || upload.size != r->offset)) {
+        upload_abort();
+        return fail(r, "out_of_sequence", "chunk does not continue the upload (an earlier chunk failed or was lost)", 0);
+    }
     if (upload.fd < 0) {
         mcopy(upload.path, r->path, plen + 1);
         upload.fd = upload_open(r->path, plen, mode);
         if (upload.fd < 0) { long e = upload.fd; upload.fd = -1; return fail(r, NULL, "open failed", e); }
+        upload.size = 0;
     }
     long rc = write_all((int)upload.fd, r->data, (size_t)n);
     if (rc < 0) { upload_abort(); return fail(r, NULL, "write failed", rc); }
+    upload.size += n;
     if (!r->more) {
         SYS1(SYS_FSYNC, upload.fd);
         long crc = SYS1(SYS_CLOSE, upload.fd);
@@ -2090,6 +2102,7 @@ static void put_hello(void) {
     puts_(",\"agent\":\"agentd\",\"max_frame\":"); put_num(MAX_FRAME);
     put_kv_num("max_jobs", MAX_JOBS); put_kv_num("max_exec", MAX_EXEC);
     put_kv_num("fs_chunk", FS_CHUNK);
+    put_kv_bool("fs_write_offset", 1);                  /* fs.write checks "offset": chunks may be sent ahead of their replies */
     put_kv_str("spill_dir", spill_dir, slen(spill_dir));
     puts_(",\"rlimits\":[\"cpu_s\",\"mem_mb\",\"nproc\"]");
     put_kv_num("up_ms", now_ms());

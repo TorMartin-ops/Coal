@@ -728,13 +728,22 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
     With append the chunks are appended in place instead, which is not atomic.
     """
     step = agent.hello.get("fs_chunk", READ_CHUNK)
-    for i in range(0, max(len(data), 1), step):
-        piece = data[i:i + step]
-        r = agent.request("fs.write", timeout=30, path=path, mode=mode, append=append,
-                          more=i + step < len(data), data=base64.b64encode(piece).decode())
-        if r.get("written") != len(piece):
-            raise ToolError("fs.write: agentd stored %s of %d bytes at offset %d (link error); "
-                            "the file is incomplete" % (r.get("written"), len(piece), i))
+
+    def run():
+        for i in range(0, max(len(data), 1), step):
+            piece = data[i:i + step]
+            fields = dict(path=path, mode=mode, append=append, more=i + step < len(data), data=base64.b64encode(piece).decode())
+            if not append:
+                fields["offset"] = i            # agentd refuses a chunk that does not continue the upload; 0 starts it afresh
+            r = agent.request("fs.write", timeout=30, **fields)
+            if r.get("written") != len(piece):
+                raise ToolError("fs.write: agentd stored %s of %d bytes at offset %d (link error); "
+                                "the file is incomplete" % (r.get("written"), len(piece), i))
+
+    if append:
+        return run()
+    with agent.upload_lock:             # a second upload on this link, even of one chunk, would make agentd drop the first
+        run()
 
 
 def _mode(a):

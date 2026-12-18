@@ -100,7 +100,7 @@ both apply back-pressure), so a sender that writes whole frames is never overrun
 
 ```json
 {"proto":1,"agent":"agentd","max_frame":262144,"max_jobs":32,"max_exec":6,"fs_chunk":98304,
- "spill_dir":"/tmp/agentd","rlimits":["cpu_s","mem_mb","nproc"]}
+ "fs_write_offset":true,"spill_dir":"/tmp/agentd","rlimits":["cpu_s","mem_mb","nproc"]}
 ```
 
 ### Running commands
@@ -176,7 +176,7 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 |---|---|---|
 | `fs.stat` | `path` | `type size mode uid gid mtime blocks` (`type`: `file dir symlink chr blk fifo sock other`) |
 | `fs.read` | `path` (regular file; links are followed), `offset`, `limit` (at most `fs_chunk`) | `size offset len eof data` (base64) |
-| `fs.write` | `path`, `data` (base64), `mode`, `more`, `append` | `written committed` |
+| `fs.write` | `path`, `data` (base64), `mode`, `more`, `append`, `offset` | `written committed` |
 | `fs.list` | `path` | `entries` (`name type size mode uid gid mtime blocks`), `truncated` |
 | `fs.hash` | `path` (regular file, no symlink), `offset` (first chunk) | `size chunks_total mtime mtime_nsec ctime ctime_nsec ino blocks chunks more`: sha256 of each 64 KiB chunk, at most 512 per reply; results for files of up to 16 chunks are cached by (dev, ino, size, mtime, ctime) |
 | `fs.mkdir` | `path`, `mode`, `parents` | `created`; with `parents` an existing directory is accepted (`created` false), without it `EEXIST` |
@@ -189,7 +189,13 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 target when a chunk arrives with `more` false (or absent). A file larger than one frame is sent as
 several `fs.write` requests for the same path, `more:true` on all but the last; the target is
 untouched until the last arrives. One chunked upload can be open at a time: a write to another path
-abandons it (the temporary file is removed). With `append:true` the data is appended in place (opened with
+abandons it (the temporary file is removed). `offset` is the number of bytes of the upload sent before this chunk:
+0 starts the upload afresh (the retry of an upload that stopped half way must not continue its temporary file), and a
+later offset must be exactly where the open upload of that path stands, else the chunk fails with `out_of_sequence`
+and the upload is dropped, so after one failed or lost chunk every later chunk fails and nothing is renamed into
+place. That makes it safe to send chunks before the replies to earlier ones have arrived. An agentd that checks the
+field says `fs_write_offset` in `hello`; without `offset` the chunks of one path are appended as they come (the
+behaviour before the field existed, which a retry can corrupt). With `append:true` the data is appended in place (opened with
 `O_NOFOLLOW`: a symbolic link at the path is refused), one request at a time, which is not atomic. The reply's `written` must equal the chunk length; the
 gateway treats a mismatch as a link error.
 
