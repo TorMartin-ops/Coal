@@ -12,6 +12,9 @@ an upper bound that includes the time the guest waited for a device with its clo
   micro     coalbench (rdtsc inside the guest): null syscall (getpid), fork+exit+wait, fork+exec+wait of a static
             program, page fault on a fresh page, pipe ping-pong between two processes, file read and write on
             tmpfs and on ext2
+  files     the shell loops of workloads.py on the ext2 root (2000 small files in 200 directories made by one loop,
+            a line appended to each, find over the tree), in guest instructions: each is the run of the script
+            minus the run of its base script, so boot and the start of the shell are not counted
   distro    (--distro) the distro/git workload of the kit (real git: init, add, commit, status, log, diff), its guest ms
 
 The numbers are recorded, never asserted. --baseline prints the change against an earlier --json file.
@@ -28,7 +31,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "testkit"))
+sys.path.insert(0, str(REPO / "tools" / "bench"))
 from testkit import build as kbuild, qemu  # noqa: E402
+import workloads  # noqa: E402
 
 NS_PER_INSN = 1 << qemu.DEFAULT_SHIFT
 MICRO = ["null_syscall", "fork_exit_wait", "fork_exec_wait", "page_fault", "ctx_2", "pipe_rw_1b", "mmap_munmap_1m",
@@ -36,8 +41,8 @@ MICRO = ["null_syscall", "fork_exit_wait", "fork_exec_wait", "page_fault", "ctx_
 KLOG = re.compile(r"^\[\s*(\d+)\.(\d{3})\] \[\w+\s*\] ([\w-]+): (.*)$", re.M)
 
 
-def guest(build, argv, budget=600, memory=128):
-    spec = qemu.GuestSpec(argv=argv, memory_mb=memory, budget_s=budget)
+def guest(build, argv, budget=600, memory=128, files=None):
+    spec = qemu.GuestSpec(argv=argv, memory_mb=memory, budget_s=budget, files=files or {})
     r = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), os.path.join(build, "disk.pristine.img"), 1)
     if r.verdict != "PASS":
         raise RuntimeError("%s: %s %s\n%s" % (" ".join(argv), r.verdict, r.detail, r.serial[-3000:]))
@@ -64,6 +69,12 @@ def micro(build, reps):
     return out
 
 
+def files(build):
+    ns = {n: guest(build, ["/bin/sh", "/w.sh"], budget=1200, files={"/w.sh": workloads.SCRIPTS[n].encode()}).guest_ns
+          for n in workloads.ORDER}
+    return {n: (ns[n] - ns[workloads.BASE[n]]) // NS_PER_INSN for n in workloads.ORDER if workloads.BASE[n]}
+
+
 def distro(build):
     with tempfile.TemporaryDirectory() as d:
         js = os.path.join(d, "r.json")
@@ -80,6 +91,7 @@ def flat(res):
     """name -> (value, unit, lower is better)"""
     m = {k: (v, "guest ms", True) for k, v in res["boot"].items()}
     m.update({k: (v, "guest ms", True) for k, v in res.get("distro", {}).items()})
+    m.update({k: (v, "insn", True) for k, v in res.get("files", {}).items()})
     for k, v in res["micro"].items():
         m[k] = (v["value"], v["unit"], v["unit"] == "ns")
     return m
@@ -91,7 +103,7 @@ def table(res, base=None):
     lines = ["| metric | unit | value | insn |" + (" baseline | change |" if base else ""),
              "| --- | --- | ---: | ---: |" + (" ---: | ---: |" if base else "")]
     for k, (v, unit, lower) in cur.items():
-        insn = res["micro"].get(k, {}).get("insn", "")
+        insn = res["micro"].get(k, {}).get("insn", v if unit == "insn" else "")
         row = "| %s | %s | %s | %s |" % (k, unit, v, insn)
         if base:
             if k in old and old[k][0]:
@@ -116,7 +128,8 @@ def main():
     if not a.no_build:
         kbuild.build(str(REPO), build, os.path.join(build + ".log"))
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip()
-    res = {"git": sha, "icount_shift": qemu.DEFAULT_SHIFT, "boot": boot(build), "micro": micro(build, a.reps)}
+    res = {"git": sha, "icount_shift": qemu.DEFAULT_SHIFT, "boot": boot(build), "micro": micro(build, a.reps),
+           "files": files(build)}
     if a.distro:
         res["distro"] = distro(build)
     if a.json:
