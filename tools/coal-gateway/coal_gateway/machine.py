@@ -330,7 +330,10 @@ class Machine:
             return ""
         code = self.proc.poll()
         if code is None:
-            return "QEMU is still running (pid %d)" % self.proc.pid
+            try:                                 # asked because the link just broke: a dying QEMU's sockets close a
+                code = self.proc.wait(0.3)       # moment before its exit status is there to be read
+            except subprocess.TimeoutExpired:
+                return "QEMU is still running (pid %d)" % self.proc.pid
         if getattr(self, "stderr_thread", None):
             self.stderr_thread.join(1.0)
         how = "killed by signal %d" % -code if code < 0 else "exited with code %d" % code
