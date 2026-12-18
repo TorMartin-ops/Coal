@@ -14,7 +14,8 @@ an upper bound that includes the time the guest waited for a device with its clo
             tmpfs and on ext2
   files     the shell loops of workloads.py on the ext2 root (2000 small files in 200 directories made by one loop,
             a line appended to each, find over the tree), in guest instructions: each is the run of the script
-            minus the run of its base script, so boot and the start of the shell are not counted
+            minus the run of its base script, so boot and the start of the shell are not counted; the flush thread
+            is off (coal.flush=0), the one sync is init's before power-off
   distro    (--distro) the distro/git workload of the kit (real git: init, add, commit, status, log, diff), its guest ms
 
 The numbers are recorded, never asserted. --baseline prints the change against an earlier --json file.
@@ -41,8 +42,8 @@ MICRO = ["null_syscall", "fork_exit_wait", "fork_exec_wait", "page_fault", "ctx_
 KLOG = re.compile(r"^\[\s*(\d+)\.(\d{3})\] \[\w+\s*\] ([\w-]+): (.*)$", re.M)
 
 
-def guest(build, argv, budget=600, memory=128, files=None):
-    spec = qemu.GuestSpec(argv=argv, memory_mb=memory, budget_s=budget, files=files or {})
+def guest(build, argv, budget=600, memory=128, files=None, cmdline=()):
+    spec = qemu.GuestSpec(argv=argv, memory_mb=memory, budget_s=budget, files=files or {}, cmdline=list(cmdline))
     r = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), os.path.join(build, "disk.pristine.img"), 1)
     if r.verdict != "PASS":
         raise RuntimeError("%s: %s %s\n%s" % (" ".join(argv), r.verdict, r.detail, r.serial[-3000:]))
@@ -70,8 +71,10 @@ def micro(build, reps):
 
 
 def files(build):
-    ns = {n: guest(build, ["/bin/sh", "/w.sh"], budget=1200, files={"/w.sh": workloads.SCRIPTS[n].encode()}).guest_ns
-          for n in workloads.ORDER}
+    # No flush thread: at 64 ns per instruction its 5 s ticks fall into these loops many times, and where they fall
+    # moves the difference of two runs by millions of instructions. The sync before power-off is in every run.
+    ns = {n: guest(build, ["/bin/sh", "/w.sh"], budget=1200, files={"/w.sh": workloads.SCRIPTS[n].encode()},
+                   cmdline=["coal.flush=0"]).guest_ns for n in workloads.ORDER}
     return {n: (ns[n] - ns[workloads.BASE[n]]) // NS_PER_INSN for n in workloads.ORDER if workloads.BASE[n]}
 
 
