@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Benchmark the path between an agent and the guest: MCP server -> gateway -> agentd link -> agentd.
 
-    linkbench.py BUILD_DIR [--links default,com2,console] [--calls 50] [--large-mib 8] [--out NAME]
-    linkbench.py BUILD_DIR --roundtrip [--links com2,console] [--sizes 0,1,4095,4096,4097,1048576,67108864]
+    linkbench.py BUILD_DIR [--links default,com2,console,port] [--calls 50] [--large-mib 8] [--out NAME]
+    linkbench.py BUILD_DIR --roundtrip [--links com2,port] [--sizes 0,1,4095,4096,4097,1048576,67108864]
 
 BUILD_DIR is a CMake build directory that holds kernel.bin, kernel.iso and disk.img; it is used as it is
 (COAL_PREBUILT=1), nothing is rebuilt. Coal is driven through tools/coal-mcp/server.py over MCP/stdio, exactly as an
@@ -14,7 +14,8 @@ written from a host file (host_path) and read back to one (save_to), checked by 
 binary files of the given sizes, reads them back and compares the bytes; it exits 1 on any difference.
 
 Links: "default" leaves COAL_VIRTIO unset (what a user gets), "com2" is COAL_VIRTIO=blk (agentd on the 16550 serial
-port), "console" is COAL_VIRTIO=blk,console (agentd on a virtio console).
+port), "console" is COAL_VIRTIO=blk,console (agentd on the virtio console, a virtconsole) and "port" is
+COAL_VIRTIO=blk,port (agentd on a virtio-serial port, a virtserialport; needs a gateway and kernel that know it).
 
 Every result is labelled with the accelerator QEMU ran on: "tcg" numbers are emulated and say little about absolute
 latency on hardware; "kvm" numbers are the ones to compare with other sandboxes. Results go to
@@ -38,7 +39,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 RESULTS = HERE / "results"
 MIB = 1 << 20
-LINKS = {"default": None, "com2": "blk", "console": "blk,console"}
+LINKS = {"default": None, "com2": "blk", "console": "blk,console", "port": "blk,port"}
 SMALL = 1024
 ROUNDTRIP_SIZES = "0,1,4095,4096,4097,1048576,67108864"
 
@@ -160,7 +161,7 @@ def bench(args, links):
         try:
             r = latency(g, args.calls)
             used = link_in_use(g)
-            serial = used.startswith("COM2") or (used == "?" and link != "console")     # "?": a gateway from before the link line
+            serial = used.startswith("COM2") or (used == "?" and link in ("default", "com2"))   # "?": a gateway from before the link line
             size = int((args.large_mib_com2 if serial else args.large_mib) * MIB)
             w, rd, same = transfer(g, size)
             r["large_bytes"] = size
@@ -215,7 +216,7 @@ def roundtrip(args, links):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("build_dir")
-    ap.add_argument("--links", default="default,com2,console", help="comma list of %s" % ", ".join(LINKS))
+    ap.add_argument("--links", default="default,com2,console,port", help="comma list of %s" % ", ".join(LINKS))
     ap.add_argument("--calls", type=int, default=50, help="calls per latency figure (default 50)")
     ap.add_argument("--large-mib", type=float, default=8, help="size of the large file (default 8)")
     ap.add_argument("--large-mib-com2", type=float, default=1, help="size of the large file on the com2 link, which is slow (default 1)")
