@@ -447,19 +447,37 @@ static void put_b64(const u8 *s, size_t n) {
     }
 }
 
-/* Decodes in place; returns the byte count or -1 on malformed input. */
+/* Decodes in place; returns the byte count or -1 on malformed input. '=', spaces and line ends are skipped wherever they
+ * stand. A table gives each byte its 6-bit value; four characters at a time while all four are digits (an upload chunk
+ * is 128 KiB of them, and the chain of range tests this replaces was the largest cost of fs.write inside the guest). */
+#define B64_SKIP 64
+#define B64_BAD  65
+static u8 b64_val[256];
+
+static void b64_init(void) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (int i = 0; i < 256; i++) b64_val[i] = B64_BAD;
+    for (int i = 0; i < 64; i++) b64_val[(u8)digits[i]] = (u8)i;
+    b64_val['='] = b64_val['\n'] = b64_val['\r'] = b64_val[' '] = B64_SKIP;
+}
+
 static long b64_decode(char *s, size_t n) {
-    size_t o = 0; u32 acc = 0; int bits = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i]; int v;
-        if (c >= 'A' && c <= 'Z') v = c - 'A';
-        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
-        else if (c >= '0' && c <= '9') v = c - '0' + 52;
-        else if (c == '+') v = 62;
-        else if (c == '/') v = 63;
-        else if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
-        else return -1;
-        acc = (acc << 6) | (u32)v; bits += 6;
+    const u8 *in = (const u8 *)s;
+    size_t o = 0, i = 0; u32 acc = 0; int bits = 0;
+    if (!b64_val['A' + 1]) b64_init();
+    for (;;) {
+        while (bits == 0 && i + 4 <= n) {                   /* whole groups: 4 digits make 3 bytes */
+            u32 a = b64_val[in[i]], b = b64_val[in[i + 1]], c = b64_val[in[i + 2]], d = b64_val[in[i + 3]];
+            if ((a | b | c | d) & ~63u) break;
+            u32 v = a << 18 | b << 12 | c << 6 | d;
+            s[o] = (char)(v >> 16); s[o + 1] = (char)(v >> 8); s[o + 2] = (char)v;
+            o += 3; i += 4;
+        }
+        if (i >= n) break;
+        u32 v = b64_val[in[i++]];                           /* one character: a skipped one, the tail, or a bad one */
+        if (v == B64_SKIP) continue;
+        if (v == B64_BAD) return -1;
+        acc = (acc << 6) | v; bits += 6;
         if (bits >= 8) { bits -= 8; s[o++] = (char)(acc >> bits); }
     }
     return (long)o;
