@@ -38,7 +38,7 @@
 #define VIRTIO_IRQ_VRING  1u
 #define VIRTIO_IRQ_CONFIG 2u
 
-#define VIRTIO_MAX_QUEUES 4
+#define VIRTIO_MAX_QUEUES 6          /* virtio-console with MULTIPORT: two ports and the control pair */
 
 typedef struct virtio_device virtio_device_t;
 typedef struct virtqueue virtqueue_t;

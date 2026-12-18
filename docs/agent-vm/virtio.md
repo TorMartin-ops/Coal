@@ -31,8 +31,12 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 
 * **virtio-blk**: `vda`..`vdd`, registered like the ATA disk (`block_device_t` with `rw`/`flush`
   operations). Multi-segment requests, `seg_max`/`size_max` splitting, flush.
-* **virtio-console**: `/dev/hvc0` (char major 229). Raw byte stream, `poll` support. With
-  `console=hvc0` the kernel log also goes there through the emergency-write config field.
+* **virtio-console**: `/dev/hvc0` (char major 229) is port 0, the console. Raw byte stream, `poll` support. With
+  `console=hvc0` the kernel log also goes there through the emergency-write config field. With `MULTIPORT` the
+  driver also serves port 1 as `/dev/vport0p1` (minor 16) once the device announces it on the control queues;
+  further ports are not acknowledged. Use a port (`virtserialport`), not the console (`virtconsole`), for data
+  that must arrive: QEMU drops a console's output when its chardev cannot take it at once (a unix socket holds
+  about 180 KiB), and leaves a port's buffers with the guest until they are written, so `write` waits instead.
 * **virtio-rng**: a 64-byte request every 10 s feeds the ChaCha20 pool behind `getrandom(2)`,
   `/dev/random` and `/dev/urandom`.
 * **virtio-vsock**: `AF_VSOCK` (40), `SOCK_STREAM` only. `socket/bind/listen/accept/connect/read/write/
