@@ -44,6 +44,11 @@ two per byte and a virtio port one buffer per frame (numbers in `virtio.md`). `p
 driver) opens `/dev/ttyS1` instead, the gateway pings both links during `coal_boot` and stays on the one that answers. `coal_boot`
 then says so, and `coal_status` names the link in use. `--virtio blk` keeps agentd on COM2 outright; `--virtio ""` boots the ISO
 with the ATA disk and COM2.
+A file larger than one chunk (96 KiB) is moved with up to `COAL_FS_WINDOW` chunk requests in flight (default 4, `1` waits for
+every reply): the guest works on one chunk while the host encodes the next. Uploads do this only with an agentd that checks
+chunk offsets (`fs_write_offset` in `hello`), so a failed chunk fails the whole upload and leaves the old file. Downloads do it
+on a `port`, COM2 or vsock link the gateway set up itself, not on a `console` link or an `--attach`ed one (which may be a
+`virtconsole`): replies that queue up there can be lost.
 `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
 ### Streamable HTTP

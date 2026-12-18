@@ -4,6 +4,7 @@ A tool function takes the call context and its arguments and returns text, or (t
 also has structured content. Failures are ToolError. Nothing here knows about JSON-RPC, HTTP or tasks.
 """
 import base64
+import collections
 import json
 import os
 import re
@@ -16,6 +17,17 @@ from . import hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
 
 READ_CHUNK = 96 * 1024         # fallback when agentd has not said its fs_chunk yet
+
+
+def _window():
+    """$COAL_FS_WINDOW: chunk requests of one transfer in flight, 1..64 (default 4; 1 waits for each reply)."""
+    try:
+        return max(1, min(64, int(os.environ.get("COAL_FS_WINDOW", "4"))))
+    except ValueError:
+        return 4
+
+
+WINDOW = _window()
 MAX_READ = 4 * 1024 * 1024     # default cap for an in-chat read; save_to has no cap
 LONG_RUN_MS = 30000            # an explicit coal_run timeout above this makes it a task
 JOB_HANDLE = re.compile(r"j(\d+)-(\d+)")
@@ -669,22 +681,64 @@ def coal_job_signal(call, a):
 
 # --- files ----------------------------------------------------------------------------
 
+def _in_flight(agent, requests, window, timeout=15.0):
+    """Sends the (op, fields) requests in order, at most `window` of them unanswered, and yields their results in order.
+
+    agentd runs requests in the order sent, so the guest works on a chunk while the host encodes and sends the next. A
+    failure (or the consumer stopping early) leaves the later requests to answer into nothing.
+    """
+    sent = collections.deque()
+    try:
+        for op, fields in requests:
+            sent.append(agent.send(op, **fields))
+            if len(sent) >= window:
+                yield agent.result(sent.popleft(), timeout)
+        while sent:
+            yield agent.result(sent.popleft(), timeout)
+    finally:
+        agent.forget(sent)
+
+
 def _read_chunks(agent, path, offset, limit):
     """Yields (raw bytes, file size) pieces of path from offset, at most limit bytes (None: to the end)."""
     chunk = agent.hello.get("fs_chunk", READ_CHUNK)
-    done = 0
-    while limit is None or done < limit:
-        want = chunk if limit is None else min(chunk, limit - done)
-        r = agent.request("fs.read", path=path, offset=offset + done, limit=want)
+    end = None if limit is None else offset + limit
+
+    def piece_of(r, at):
         piece = base64.b64decode(r["data"])
-        if len(piece) != r["len"]:
-            raise ToolError("fs.read: agentd sent %d bytes but announced %d (link error)" % (len(piece), r["len"]))
+        if len(piece) != r["len"] or r["offset"] != at:
+            raise ToolError("fs.read: agentd sent %d bytes of offset %s but announced %d of offset %d (link error)"
+                            % (len(piece), r["offset"], r["len"], at))
+        return piece
+
+    # the first chunk alone: most files end in it, and its reply says how much there is to ask for
+    first = agent.request("fs.read", path=path, offset=offset, limit=chunk if end is None else min(chunk, end - offset))
+    piece = piece_of(first, offset)
+    if not piece:
+        return
+    yield piece, first["size"]
+    pos = offset + len(piece)
+    stop = first["size"] if end is None else min(end, first["size"])
+    if first.get("eof") or pos >= stop:
+        return
+    starts = range(pos, stop, chunk)
+    window = WINDOW if agent.read_ahead else 1          # replies queue up on the link: only where the link holds them back
+    replies = _in_flight(agent, (("fs.read", dict(path=path, offset=at, limit=min(chunk, stop - at))) for at in starts), window)
+    r = first
+    for at, r in zip(starts, replies):
+        piece = piece_of(r, at)
+        if piece:
+            yield piece, r["size"]
+        if len(piece) < min(chunk, stop - at):          # the file shrank under the read: what it holds now has been sent
+            replies.close()
+            return
+    while not r.get("eof") and (end is None or stop < end):      # the file grew under the read: follow it chunk by chunk
+        r = agent.request("fs.read", path=path, offset=stop, limit=chunk if end is None else min(chunk, end - stop))
+        piece = piece_of(r, stop)
         if not piece:
             return
-        done += len(piece)
         yield piece, r["size"]
-        if r.get("eof"):
-            return
+        stop += len(piece)
 
 
 @tool("coal_read_file", "Read a file from the Coal OS file system. Text is returned as is, binary as base64. With save_to the "
@@ -728,17 +782,24 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
     With append the chunks are appended in place instead, which is not atomic.
     """
     step = agent.hello.get("fs_chunk", READ_CHUNK)
+    starts = range(0, max(len(data), 1), step)
+    # "offset" lets agentd refuse a chunk that does not continue the upload, so chunks may go out before the replies to
+    # the earlier ones are in; an agentd that does not check it (or an append, which has no such check) gets one at a time
+    window = WINDOW if agent.hello.get("fs_write_offset") and not append else 1
+
+    def requests():
+        for i in starts:
+            fields = dict(path=path, mode=mode, append=append, more=i + step < len(data),
+                          data=base64.b64encode(data[i:i + step]).decode())
+            if not append:
+                fields["offset"] = i
+            yield "fs.write", fields
 
     def run():
-        for i in range(0, max(len(data), 1), step):
-            piece = data[i:i + step]
-            fields = dict(path=path, mode=mode, append=append, more=i + step < len(data), data=base64.b64encode(piece).decode())
-            if not append:
-                fields["offset"] = i            # agentd refuses a chunk that does not continue the upload; 0 starts it afresh
-            r = agent.request("fs.write", timeout=30, **fields)
-            if r.get("written") != len(piece):
+        for i, r in zip(starts, _in_flight(agent, requests(), window, timeout=30)):
+            if r.get("written") != len(data[i:i + step]):
                 raise ToolError("fs.write: agentd stored %s of %d bytes at offset %d (link error); "
-                                "the file is incomplete" % (r.get("written"), len(piece), i))
+                                "the file is incomplete" % (r.get("written"), len(data[i:i + step]), i))
 
     if append:
         return run()

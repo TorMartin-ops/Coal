@@ -162,17 +162,32 @@ class AgentClient:
         If the threading.Event `cancel` is set while waiting, agentd is asked to cancel the request
         (exec only) and the call keeps waiting for its answer.
         """
+        return self.result(self.send(op, **fields), timeout, cancel)
+
+    def send(self, op, **fields):
+        """The first half of request(): sends and returns a handle for result(). Several requests may be sent before
+        their results are collected; agentd runs them in the order sent."""
         try:
             self.connect()
         except OSError as e:
-            raise ToolError("cannot reach Coal's COM2 (%s). Is it booted?" % e)
+            raise ToolError("cannot reach agentd on its link (%s). Is Coal booted?" % e)
         try:
-            rid, p = self._send(op, fields)
+            return self._send(op, fields)
         except FrameError as e:
             raise ToolError(str(e))
         except (OSError, AttributeError):
             self.close()
             raise ToolError(self.lost() + "\nretry or call coal_boot")
+
+    def forget(self, sent):
+        """Drops requests whose results nobody will collect (their answers, if any come, are discarded)."""
+        with self.lock:
+            for rid, _ in sent:
+                self.pending.pop(rid, None)
+
+    def result(self, sent, timeout=15.0, cancel=None):
+        """The second half of request(): waits for the answer to a request made with send()."""
+        rid, p = sent
         timeout = scaled(timeout)
         deadline = time.monotonic() + timeout
         cancelled = False

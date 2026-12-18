@@ -142,6 +142,21 @@ class LinkChoice(unittest.TestCase):
         guests, clients = self.pair(False, False)
         self.assertIsNone(wait_any_ready(clients, 30, alive=lambda: False))
 
+    def test_a_transfer_that_gets_no_answer_times_out_and_leaves_nothing_pending(self):
+        from coal_gateway import tools
+        from coal_gateway.errors import ToolError
+        guests, clients = self.pair(False, False)
+        c = clients[0]
+        requests = (("fs.write", dict(path="/x", offset=i, data="QUJD", more=True)) for i in range(0, 30, 3))
+        t = time.monotonic()
+        with self.assertRaises(ToolError) as e:
+            list(tools._in_flight(c, requests, 4, timeout=0.3))
+        self.assertIn("no answer from agentd", str(e.exception))
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertEqual(c.pending, {})                      # the chunks that were on their way answer into nothing
+        time.sleep(0.2)
+        self.assertEqual(guests[0].seen, 4)                  # and no chunk was sent after the one that got no answer
+
     def test_wait_ready_of_one_client(self):
         guests, clients = self.pair(True, False)
         self.assertTrue(clients[0].wait_ready(5))
