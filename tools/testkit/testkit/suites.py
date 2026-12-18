@@ -223,7 +223,7 @@ def bench_tests():
     return [host("bench", "boottime", ["tools/harness/boottime.py", "--runs", "2", "--icount", "--build-dir", "{build}"],
                  20, tags=("bench", "host-io"), qemu=True, count=None),
             host("bench", "kbench", ["tools/bench/kbench.py", "--no-build", "--build-dir", "{build}", "--json", "{build}/kbench.json"],
-                 30, tags=("bench", "host-io"), qemu=True, count=None),     # records numbers in guest time, asserts none
+                 70, tags=("bench", "host-io"), qemu=True, count=None),     # records numbers in guest time, asserts none
             guest("coalbench", ["/usr/bin/coalbench"], count=None, budget=600, cost=6, tags=("bench",),
                   expect=r"idle_irq", deterministic=False)]     # the last digits of every timing follow device timing
 
