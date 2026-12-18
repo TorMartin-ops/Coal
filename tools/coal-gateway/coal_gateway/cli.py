@@ -38,10 +38,11 @@ def common_options():
     ap.add_argument("--build-dir", help="CMake build directory (default: <repo>/build/coal-mcp)")
     ap.add_argument("--memory", type=int, metavar="MIB",
                     help="default guest RAM for coal_boot (default: $COAL_MEMORY_MB or 512)")
-    ap.add_argument("--virtio", metavar="blk,console,rng,vsock[=CID]",
-                    help="give the guest these virtio devices (default: $COAL_VIRTIO or blk,console; an empty value means the ATA disk "
-                         "and agentd on COM2). The agentd link is vsock (vhost-vsock-pci, guest CID default 3) if listed, else the "
-                         "console, else COM2; with the console, COM2 stays as the link of a guest that has no /dev/hvc0")
+    ap.add_argument("--virtio", metavar="blk,port,console,rng,vsock[=CID]",
+                    help="give the guest these virtio devices (default: $COAL_VIRTIO or blk,port; an empty value means the ATA disk "
+                         "and agentd on COM2). The agentd link is vsock (vhost-vsock-pci, guest CID default 3) if listed, else port "
+                         "(a virtio-serial port, /dev/vport0p1), else console (/dev/hvc0, loses output when the host is slow), "
+                         "else COM2; beside port or console, COM2 stays as the link of a guest that lacks the device")
     ap.add_argument("--log-dir", help="where per-run JSONL logs go (default: <build-dir>/runs)")
     return ap
 

@@ -25,7 +25,7 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 | `coal.seed=N` | Seed the kernel random generator (`/dev/urandom`, `getrandom`, `AT_RANDOM`) so that runs repeat; used by the test kit |
 | `coal.test=PROG,ARG,...` | `init` runs this one program with its output on COM1, prints `@@COALTEST exit=.. signal=.. timeout=.. ns=..` and powers off, instead of starting the shell and agentd |
 | `coal.budget=SECONDS` | With `coal.test=`: kill the program after this much guest time (default 120) |
-| `agentd.link=` | `vsock[:PORT]` or a device path such as `/dev/hvc0`; read by agentd from `/proc/cmdline` |
+| `agentd.link=` | `vsock[:PORT]` or a device path such as `/dev/vport0p1`; read by agentd from `/proc/cmdline` |
 
 ## Drivers
 
@@ -50,20 +50,22 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 agentd's link is chosen once at start: its first argument, else `agentd.link=` from `/proc/cmdline`,
 else `/dev/ttyS1`. `vsock` or `vsock:PORT` listens on the port (default 1024), accepts one host
 connection, and when the host disconnects accepts the next and sends a new `hello`. If the guest has no
-vsock device, or the device that `agentd.link=` names cannot be opened (`/dev/hvc0` on a guest without a
-virtio console), agentd falls back to `/dev/ttyS1`. A link given as agentd's argument is used or agentd
+vsock device, or the device that `agentd.link=` names cannot be opened (`/dev/vport0p1` on a guest without
+that port), agentd falls back to `/dev/ttyS1`. A link given as agentd's argument is used or agentd
 exits. The wire protocol does not change.
 
 ## coal-gateway
 
 ```sh
-coal-gateway stdio --virtio blk,console,rng,vsock=3      # or COAL_VIRTIO=...
+coal-gateway stdio --virtio blk,port,rng,vsock=3         # or COAL_VIRTIO=...
 ```
 
-`--virtio` takes any of `blk`, `console`, `rng`, `vsock[=CID]` (default CID 3); the default is `blk,console`. It
-boots the kernel with `-kernel`, and QEMU gets a virtio-blk root, a virtconsole, virtio-rng and `vhost-vsock-pci`.
-The agentd link is vsock if present, else the console, else COM2. Beside a console link QEMU also gets COM2
-(`ttyS1.sock` in the work directory) and the gateway takes whichever of the two agentd answers on. `--attach` also takes `vsock:CID:PORT` and
+`--virtio` takes any of `blk`, `port`, `console`, `rng`, `vsock[=CID]` (default CID 3); the default is `blk,port`. It
+boots the kernel with `-kernel`, and QEMU gets a virtio-blk root, a virtio-console device, virtio-rng and
+`vhost-vsock-pci`. `port` gives the device (`virtio-serial-pci,max_ports=2`) one `virtserialport` (`nr=1`,
+`agentd.link=/dev/vport0p1`), `console` a `virtconsole` (`agentd.link=/dev/hvc0`). The agentd link is vsock if present,
+else the port, else the console, else COM2. Beside a port or console link QEMU also gets COM2 (`ttyS1.sock` in the work
+directory) and the gateway takes whichever of the two agentd answers on. `--attach` also takes `vsock:CID:PORT` and
 `hvsock:PATH:PORT` (the unix socket of Firecracker or `vhost-device-vsock`: connect, send `CONNECT port`).
 `vhost-vsock-pci` needs `/dev/vhost-vsock` on the host and KVM-class setups (WSL2 with KVM works).
 

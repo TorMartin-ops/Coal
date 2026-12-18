@@ -509,7 +509,7 @@ def coal_reset(call, a):
 
 
 @tool("coal_status", "Report whether the VM is running, the workspace_id, which build directory is used and which link carries the "
-      "agent protocol (virtio console, COM2 or vsock).",
+      "agent protocol (virtio serial port, COM2 or vsock).",
       title="Coal OS status", read_only=True)
 def coal_status(call, a):
     m = call.machine

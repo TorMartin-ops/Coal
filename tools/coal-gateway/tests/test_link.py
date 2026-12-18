@@ -1,9 +1,11 @@
-"""Which link carries the agent protocol: the virtio console by default, COM2 when the guest has no console.
+"""Which link carries the agent protocol: a virtio serial port by default, COM2 when the guest has no such port.
 
 LinkChoice plays two guests on unix sockets (no QEMU). GuestLink boots the real kernel through Machine, once as built
-and once without the virtconsole device while the kernel command line still names /dev/hvc0. It needs QEMU and a build
+and once without the virtio-console device while the kernel command line still names /dev/vport0p1, and holds the
+host's reader back while replies pile up. It needs QEMU and a build
 directory ($COAL_TEST_BUILD, built if empty); set COAL_TEST_NO_QEMU=1 to skip it.
 """
+import base64
 import json
 import os
 import shutil
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from coal_gateway import machine as machine_mod  # noqa: E402
 from coal_gateway.agent import AgentClient, wait_any_ready  # noqa: E402
 from coal_gateway.frames import Decoder  # noqa: E402
-from coal_gateway.machine import DEFAULT_VIRTIO, Machine, parse_virtio  # noqa: E402
+from coal_gateway.machine import DEFAULT_VIRTIO, Machine, holds_back, parse_virtio  # noqa: E402
 from coal_gateway.transport import parse_address  # noqa: E402
 
 
@@ -68,28 +70,46 @@ class LinkChoice(unittest.TestCase):
         self.addCleanup(lambda: [c.close() for c in clients])
         return guests, clients
 
-    def test_the_default_is_the_console_beside_the_virtio_disk(self):
-        self.assertEqual(parse_virtio(DEFAULT_VIRTIO), {"blk": 3, "console": 3})
+    def test_the_default_is_a_serial_port_beside_the_virtio_disk(self):
+        self.assertEqual(parse_virtio(DEFAULT_VIRTIO), {"blk": 3, "port": 3})
         with mock.patch.dict(os.environ):
             os.environ.pop("COAL_VIRTIO", None)
-            self.assertEqual(Machine().virtio, {"blk": 3, "console": 3})
+            self.assertEqual(Machine().virtio, {"blk": 3, "port": 3})
         with mock.patch.dict(os.environ, {"COAL_VIRTIO": "blk"}):
             self.assertEqual(Machine().virtio, {"blk": 3})
 
-    def test_console_setup_keeps_com2_as_a_second_link(self):
+    def test_port_setup_is_a_virtserialport_and_keeps_com2_as_a_second_link(self):
+        m = Machine(virtio="blk,port")
+        args, cmdline, link = m._virtio_setup("/d/disk.img", "/w/com2.sock")
+        self.assertEqual((link, m.link_kind, m.fallback_link), ("unix:/w/com2.sock", "port", "unix:/w/ttyS1.sock"))
+        self.assertIn("agentd.link=/dev/vport0p1", cmdline)
+        self.assertIn("virtserialport,chardev=agent0,nr=1,name=coal.agent", args)       # a port, not the console: see GuestLink
+        self.assertFalse(any(a.startswith("virtconsole") for a in args))
+        self.assertEqual(args[args.index("unix:/w/ttyS1.sock,server=on,wait=off") - 1], "-serial")
+        self.assertTrue(holds_back(args, "com2.sock"))
+        self.assertTrue(holds_back(args, "ttyS1.sock"))
+
+    def test_console_setup_is_unchanged_but_known_to_drop(self):
         m = Machine(virtio="blk,console")
         args, cmdline, link = m._virtio_setup("/d/disk.img", "/w/com2.sock")
-        self.assertEqual(link, "unix:/w/com2.sock")
-        self.assertEqual(m.fallback_link, "unix:/w/ttyS1.sock")
+        self.assertEqual((link, m.link_kind, m.fallback_link), ("unix:/w/com2.sock", "console", "unix:/w/ttyS1.sock"))
         self.assertIn("agentd.link=/dev/hvc0", cmdline)
-        self.assertIn("unix:/w/ttyS1.sock,server=on,wait=off", args)
-        self.assertEqual(args[args.index("unix:/w/ttyS1.sock,server=on,wait=off") - 1], "-serial")
+        self.assertIn("virtconsole,chardev=hvc0", args)
+        self.assertFalse(holds_back(args, "com2.sock"))
+        self.assertTrue(holds_back(args, "ttyS1.sock"))
 
-    def test_other_setups_have_one_link(self):
-        for spec in ("blk", "blk,console,vsock=7"):
+    def test_port_wins_over_console_and_vsock_over_both(self):
+        m = Machine(virtio="blk,console,port")
+        args, cmdline, link = m._virtio_setup("/d/disk.img", "/w/com2.sock")
+        self.assertEqual(m.link_kind, "port")
+        self.assertIn("agentd.link=/dev/vport0p1", cmdline)
+        self.assertIn("virtconsole,chardev=hvc0,nr=0", args)
+        self.assertTrue(holds_back(args, "com2.sock"))
+        for spec in ("blk", "blk,port,vsock=7"):
             m = Machine(virtio=spec)
             m._virtio_setup("/d/disk.img", "/w/com2.sock")
             self.assertIsNone(m.fallback_link, spec)
+        self.assertEqual(m.link_kind, "vsock")
 
     def test_the_answering_link_wins(self):
         for first, second in ((True, False), (False, True)):
@@ -128,13 +148,14 @@ class LinkChoice(unittest.TestCase):
         self.assertFalse(clients[1].wait_ready(0.4))
 
 
-class NoConsole(Machine):
-    """A guest whose command line names /dev/hvc0 but which has no virtio console: what a kernel without the driver sees."""
+class NoPort(Machine):
+    """A guest whose command line names /dev/vport0p1 but which has no virtio-console device: what a kernel without the
+    port driver sees."""
 
     def _virtio_setup(self, disk, com2, disk_format="raw"):
         args, cmdline, link = super()._virtio_setup(disk, com2, disk_format)
-        i = args.index("virtio-serial-pci,disable-legacy=on") - 1
-        del args[i:i + 6]                                    # -device virtio-serial-pci, -chardev hvc0, -device virtconsole
+        i = args.index("virtio-serial-pci,max_ports=2,disable-legacy=on") - 1
+        del args[i:i + 6]                                    # -device virtio-serial-pci, -chardev agent0, -device virtserialport
         return args, cmdline, link
 
 
@@ -168,25 +189,99 @@ class GuestLink(unittest.TestCase):
         got = b"".join(piece for piece, _ in tools._read_chunks(m.agent, "/tmp/link-test.bin", 0, None))
         self.assertEqual(got, data)
 
-    def test_default_guest_is_on_the_console(self):
+    def test_default_guest_is_on_the_serial_port(self):
         m = Machine()
         msg = self.boot(m)
         self.assertNotIn("COM2", msg)
         self.assertEqual(m.link_file, "com2.sock")
-        self.assertIn("virtio console", m.link_name)
-        self.assertIn("agentd.link=/dev/hvc0", m.agent.request("exec", cmd="cat /proc/cmdline")["stdout"]["text"])
-        self.assertEqual(m.agent.request("exec", cmd="test -e /dev/hvc0")["exit_code"], 0)
+        self.assertIn("virtio serial port", m.link_name)
+        self.assertIn("agentd.link=/dev/vport0p1", m.agent.request("exec", cmd="cat /proc/cmdline")["stdout"]["text"])
+        self.assertEqual(m.agent.request("exec", cmd="test -c /dev/vport0p1")["exit_code"], 0)
         self.assertEqual(m.agent.hello.get("agent"), "agentd")
         self.round_trip(m)
 
-    def test_guest_without_a_console_falls_back_to_com2(self):
-        m = NoConsole()
+    def late_reader(self, m, replies=6, pause=1.5):
+        """Asks for `replies` chunks of 96 KiB at once on a raw connection, reads nothing for `pause` seconds, then
+        returns how many whole reply frames arrive and whether their bytes are the file's."""
+        from coal_gateway import tools
+        chunk = 96 * 1024
+        data = os.urandom(replies * chunk)
+        tools.write_bytes(m.agent, "/tmp/late.bin", data)
+        m.agent.close()
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        s.connect(m._p(m.link_file))
+        s.sendall(b"".join(frame(dict(id=i, op="fs.read", path="/tmp/late.bin", offset=i * chunk, limit=chunk)) for i in range(replies)))
+        time.sleep(pause)                                    # 768 KiB of replies against a socket that holds about 180
+        s.settimeout(60)
+        dec, got, n = Decoder(), bytearray(len(data)), 0
+        try:
+            while n < replies:
+                for msg in dec.feed(s.recv(65536)):
+                    if "event" not in msg:
+                        piece = base64.b64decode(msg["data"])
+                        got[msg["offset"]:msg["offset"] + len(piece)] = piece
+                        n += 1
+        except (socket.timeout, ValueError, KeyError):       # the stream stopped or lost its framing
+            pass
+        return n, bytes(got) == data
+
+    def test_a_late_host_reader_loses_nothing_on_the_default_link(self):
+        m = Machine()
+        self.boot(m)
+        self.assertEqual(m.link_kind, "port")
+        self.assertTrue(m.agent.read_ahead)
+        self.assertEqual(self.late_reader(m), (6, True))
+
+    def test_a_late_host_reader_loses_nothing_on_com2(self):
+        m = Machine(virtio="blk")
+        self.boot(m)
+        self.assertTrue(m.agent.read_ahead)
+        self.assertEqual(self.late_reader(m, replies=3), (3, True))
+
+    def test_the_console_link_is_read_one_chunk_at_a_time(self):
+        # a virtconsole loses replies that queue up behind a late reader (QEMU discards what the socket cannot take), so
+        # the gateway never lets them queue: no read-ahead on that link
+        m = Machine(virtio="blk,console")
+        self.boot(m)
+        self.assertEqual(m.link_kind, "console")
+        self.assertFalse(m.agent.read_ahead)
+        self.round_trip(m)
+
+    def test_a_guest_that_dies_mid_transfer_is_reported_at_once(self):
+        from coal_gateway import tools
+        m = Machine()
+        self.boot(m)
+        data, errors, done = os.urandom(24 << 20), [], threading.Event()
+
+        def upload():
+            try:
+                tools.write_bytes(m.agent, "/root/dies.bin", data)
+            except machine_mod.ToolError as e:
+                errors.append(str(e))
+            done.set()
+
+        t = threading.Thread(target=upload, daemon=True)
+        t.start()
+        time.sleep(0.5)                                      # some chunks are through, several are in flight
+        self.assertFalse(done.is_set(), "the upload finished before the guest could be killed")
+        m.proc.kill()
+        self.assertTrue(done.wait(10), "the upload did not notice the dead guest")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("connection to Coal was lost", errors[0])
+        self.assertIn("QEMU killed by signal 9", errors[0])
+        self.assertEqual(m.agent.pending, {})
+        with self.assertRaises(machine_mod.ToolError):       # and the next call says the VM is gone instead of hanging
+            m.need_agent()
+
+    def test_guest_without_the_port_falls_back_to_com2(self):
+        m = NoPort()
         msg = self.boot(m)
         self.assertIn("agentd answered on COM2", msg)
         self.assertEqual(m.link_file, "ttyS1.sock")
         self.assertIn("COM2", m.link_name)
-        self.assertIn("agentd.link=/dev/hvc0", m.agent.request("exec", cmd="cat /proc/cmdline")["stdout"]["text"])
-        self.assertNotEqual(m.agent.request("exec", cmd="test -e /dev/hvc0")["exit_code"], 0)
+        self.assertIn("agentd.link=/dev/vport0p1", m.agent.request("exec", cmd="cat /proc/cmdline")["stdout"]["text"])
+        self.assertNotEqual(m.agent.request("exec", cmd="test -e /dev/vport0p1")["exit_code"], 0)
         self.round_trip(m)
         self.assertEqual(m.reboot(timeout=120), "rebooted; agentd is ready")       # the choice holds across a reboot
         self.round_trip(m)

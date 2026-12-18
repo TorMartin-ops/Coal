@@ -31,7 +31,7 @@ FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and 
                  ${var:-x} ${#v} ${v%x} ${v#x}, $((...)), shift, set -e/-x, trap, read, ., test/[; scripts starting
                  with #! run through their interpreter. No job control, no aliases, no arrays
   /sbin/init     PID 1: starts agentd and a login shell
-  /sbin/agentd     the agent that serves this MCP server (virtio console; COM2 without one)
+  /sbin/agentd     the agent that serves this MCP server (virtio serial port; COM2 without one)
   /usr/bin       test programs: hello, libc_test, syscall_test, abi_test, and the self-checking scripts
                  sh_test.sh and applet_test.sh (run with /bin/sh /usr/bin/sh_test.sh)
   /etc /home /root /tmp /var   ordinary directories;   /dev  console, null, zero (devfs)

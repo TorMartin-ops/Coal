@@ -1,14 +1,14 @@
 # Coal agent protocol
 
 The wire protocol between a host gateway and `agentd`, the agent inside the Coal OS guest. It is
-independent of what carries it: a virtio console (the gateway's default), the second serial port
+independent of what carries it: a virtio-serial port (the gateway's default), the second serial port
 (COM2) or a virtio-vsock stream. Nothing above the transport layer changes when the carrier does.
 
 ```
 client (MCP)  <--stdio / HTTP-->  coal-gateway  <--agent protocol, framed-->  agentd (guest)
                                       |                                          |
                               Transport (host side)                      link_open (guest side)
-                              unix socket (console,                      /dev/hvc0, /dev/ttyS1
+                              unix socket (virtio port,                  /dev/vport0p1, /dev/ttyS1
                               COM2) or AF_VSOCK                          or AF_VSOCK
 ```
 
@@ -91,8 +91,11 @@ a SIGCHLD pipe and the output pipes of running commands. A client may have many 
 and matches responses by `id`. Limits: 6 running `exec` calls, 32 jobs (exec and spawn together).
 Beyond that the request fails with `EAGAIN`.
 
-There is no credit window: the transports in use are lossless (the serial driver and a vsock stream
-both apply back-pressure), so a sender that writes whole frames is never overrun.
+There is no credit window: the transports the gateway sets up are lossless in both directions (the serial
+driver, a virtio-serial port and a vsock stream all apply back-pressure), so a sender that writes whole
+frames is never overrun. A QEMU `virtconsole` is not such a transport towards the host: QEMU discards the
+guest's output while the host's socket is full, so on one a client must not let more replies queue up than
+the socket holds (the gateway asks for one file chunk at a time on a link it did not set up itself).
 
 ## Operations
 

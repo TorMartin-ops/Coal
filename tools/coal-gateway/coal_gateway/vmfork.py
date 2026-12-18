@@ -357,6 +357,8 @@ def load_child(frozen, child):
     finally:
         q.close()
     child.agent = AgentClient(parse_address("unix:" + com2))
+    from .machine import holds_back
+    child.agent.read_ahead = holds_back(child.qemu_cmd, child.link_file)
     child.agent.explain = child.qemu_fate
     child.fork_timing = {"load_s": t_loaded - t0}
     return child
