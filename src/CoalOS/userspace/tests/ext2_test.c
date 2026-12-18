@@ -1,6 +1,6 @@
 /* ext2 root: behaviour that differs between file systems. Block-map boundaries and holes, link and symlink
  * kinds, special files, rename rules, permissions, unlink while open, truncation, large directories, name
- * lengths, statfs accounting, fsync. Everything happens below DIR (default /var/ext2_test). */
+ * lengths, statfs accounting, fsync, cached pages of files whose inode left memory. Everything happens below DIR (default /var/ext2_test). */
 
 #include <libc/dirent.h>
 #include <libc/errno.h>
@@ -399,6 +399,71 @@ static void test_xattr(void) {
     CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree + 1);            /* unlink frees the file's data block and the attribute block */
 }
 
+/* Makes and removes enough names to push every unused dentry off the cache's list when the list is short
+ * (guest/ext2_test_evict boots with coal.dcache=16): the inodes of closed files then leave memory. */
+static void churn(void) {
+    char path[200];
+
+    for (int i = 0; i < 48; i++) {
+        snprintf(path, sizeof path, "%s/churn%d", g_dir, i);
+        CHECK(make(path, "", 0) == 0);
+    }
+    for (int i = 0; i < 48; i++) {
+        snprintf(path, sizeof path, "%s/churn%d", g_dir, i);
+        CHECK(unlink(path) == 0);
+    }
+}
+
+/* A file's cached pages outlive its in-memory inode. What was written and not yet synced must still be there when the
+ * file is opened again, a truncate or an unlink in between must take the pages with it, and a new file that gets the
+ * inode number must not see them. */
+static void test_evicted_pages(void) {
+    static uint8_t want[3 * BLK + 100], got[4 * BLK];
+    int fd;
+
+    fillpat(want, sizeof want, 77);
+    CHECK(make(P("ev"), want, sizeof want) == 0);           /* dirty pages, never synced */
+    churn();
+    fd = open(P("ev"), O_RDWR);
+    CHECK(fd >= 0 && read(fd, got, sizeof got) == (ssize_t)sizeof want && !memcmp(got, want, sizeof want));
+    CHECK(pwrite_(fd, "Z", 1, BLK + 7) == 1);               /* a partial write into a page of the earlier life */
+    close(fd);
+    want[BLK + 7] = 'Z';
+    churn();
+    sync();                                                 /* the sync writes pages whose inode is not in memory */
+    churn();
+    fd = open(P("ev"), O_RDONLY);
+    CHECK(fd >= 0 && read(fd, got, sizeof got) == (ssize_t)sizeof want && !memcmp(got, want, sizeof want));
+    close(fd);
+    churn();
+    CHECK(truncate_(P("ev"), BLK + BLK / 2) == 0);          /* cuts pages that only the cache knows about */
+    churn();
+    CHECK(truncate_(P("ev"), 3 * BLK) == 0);
+    churn();
+    fd = open(P("ev"), O_RDONLY);
+    CHECK(fd >= 0 && read(fd, got, sizeof got) == 3 * BLK && !memcmp(got, want, BLK + BLK / 2));
+    CHECK(zeros(got + BLK + BLK / 2, 3 * BLK - (BLK + BLK / 2)));
+    close(fd);
+    churn();
+    CHECK(unlink(P("ev")) == 0);
+    sync();                                                 /* a freed inode number is handed out again after the sync */
+    for (int i = 0; i < 8; i++) {                           /* one of these gets the number of the file just removed */
+        char name[16];
+
+        snprintf(name, sizeof name, "ev%d", i);
+        fd = open(P(name), O_RDWR | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd >= 0 && ftruncate_(fd, 3 * BLK) == 0);
+        CHECK(pread_(fd, got, 3 * BLK, 0) == 3 * BLK && zeros(got, 3 * BLK));
+        close(fd);
+    }
+    for (int i = 0; i < 8; i++) {
+        char name[16];
+
+        snprintf(name, sizeof name, "ev%d", i);
+        CHECK(unlink(P(name)) == 0);
+    }
+}
+
 int main(int argc, char **argv) {
     struct statfs sf;
 
@@ -420,5 +485,6 @@ int main(int argc, char **argv) {
     test_statfs_and_sync();
     test_times_and_modes();
     test_xattr();
+    test_evicted_pages();
     return check_report("ext2_test");
 }

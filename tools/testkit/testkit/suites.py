@@ -38,8 +38,10 @@ def _small_image(base):
     return ext2img.derived(base, "small-8m", size_mib=8, block_size=1024, inode_ratio=4096)
 
 
-def guest(name, argv, expect=None, memory=128, profile="virtio", budget=120, cost=1.0, tags=(), fs="ext2", image=None, **kw):
-    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget, fs=fs, image=image),
+def guest(name, argv, expect=None, memory=128, profile="virtio", budget=120, cost=1.0, tags=(), fs="ext2", image=None,
+          cmdline=(), **kw):
+    return Test("guest", name, guest=GuestSpec(argv=argv, memory_mb=memory, profile=profile, budget_s=budget, fs=fs, image=image,
+                                               cmdline=list(cmdline)),
                 deterministic=kw.pop("deterministic", True), cost_s=cost, tags=("guest",) + tuple(tags),
                 needs=("qemu", "e2fsprogs") if fs == "ext2" else ("qemu", "mtools"),
                 expect=expect, count=kw.pop("count", CHECKS), **kw)
@@ -62,6 +64,11 @@ def guest_tests():
         guest("fs_stress_ext2", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
               tags=("ext2",)),
         guest("ext2_test", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=3, budget=600, tags=("ext2",)),
+        # the same tests with a dentry cache of 16 names: inodes leave memory right after the last close, their pages stay
+        guest("ext2_test_evict", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=4, budget=600,
+              tags=("ext2",), cmdline=("coal.dcache=16",)),
+        guest("fs_stress_evict", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
+              tags=("ext2",), cmdline=("coal.dcache=16",)),
         guest("ext2_full", ["/usr/bin/ext2_full"], expect=r"ext2_full: \d+ checks, 0 failed", cost=5, budget=300, tags=("ext2",),
               image=_small_image),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),

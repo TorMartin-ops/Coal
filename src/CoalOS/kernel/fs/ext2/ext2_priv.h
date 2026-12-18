@@ -252,6 +252,7 @@ ssize_t ext2_read(vnode_t *v, off_t pos, void *buf, size_t len);
 ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len);
 int  ext2_truncate(vnode_t *v, off_t len);
 int  ext2_fsync(vnode_t *v);
+void ext2_pages_adopt(struct inode *i);                                 /* a reloaded inode takes over the pages its file left cached */
 int  ext2_writeback(struct ext2_sb_info *sbi, struct inode *only);     /* dirty file pages to disk, in order */
 int  ext2_set_size(struct inode *i, uint64_t len);                      /* truncate with the inode lock held */
 void ext2_drop_pages(struct inode *i);

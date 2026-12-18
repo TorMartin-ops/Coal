@@ -12,6 +12,7 @@ struct inode *legacy_root_inode(struct super_block *sb);
 
 void mnt_get_locked(struct mount *m);   /* dcache_lock held */
 void mnt_put(struct mount *m);
+void dcache_init(void);
 void dcache_purge_sb(struct super_block *sb);
 void d_exchange(struct dentry *a, struct dentry *b);
 

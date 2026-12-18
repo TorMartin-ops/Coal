@@ -2,6 +2,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +91,24 @@ void *kmalloc(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
 size_t buddy_total_pages(unsigned z) { (void)z; return 1u << 20; }
 size_t buddy_free_pages_count(unsigned z) { (void)z; return 1u << 20; }
+
+/* The kernel command line of the harness: only the length of the unused-name list (coal.dcache), 1024 unless the
+ * environment's EXT2HOST_DCACHE says otherwise (a short list makes inodes leave memory while their pages stay). */
+bool cmdline_get(const char *key, unsigned nth, char *out, size_t cap) {
+    const char *v = getenv("EXT2HOST_DCACHE");
+
+    if (nth || strcmp(key, "coal.dcache")) return false;
+    snprintf(out, cap, "%s", v && *v ? v : "1024");
+    return true;
+}
+
+bool cmdline_number(const char *s, const char **end, uint64_t *out) {
+    char *e;
+
+    *out = strtoull(s, &e, 0);
+    if (end) *end = e;
+    return e != s;
+}
 
 void klog(int level, const char *module, const char *fmt, ...) {
     va_list ap;

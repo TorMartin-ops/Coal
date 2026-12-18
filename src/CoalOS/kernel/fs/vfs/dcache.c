@@ -10,15 +10,17 @@
 #include <kernel/memory/mapcache.h>
 #include <kernel/drivers/timer/clock.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/core/cmdline.h>
 #include <kernel/lib/string.h>
 
 #define HASH_SIZE 512u
 #define LRU_MAX   1024u
+#define LRU_CAP   (1u << 20)
 
 spinlock_t dcache_lock;
 static struct dentry *hash_tab[HASH_SIZE];
 static struct dentry *lru_head, *lru_tail;
-static unsigned lru_count;
+static unsigned lru_count, lru_max = LRU_MAX;
 static uint64_t seq_counter;
 
 void ktime_now(struct ktime *t) {
@@ -26,6 +28,16 @@ void ktime_now(struct ktime *t) {
 
     t->sec = (int64_t)(ns / 1000000000u);
     t->nsec = (int64_t)(ns % 1000000000u);
+}
+
+/* coal.dcache=N sets the length of the unused list (tests that want inodes to leave memory early: a short list drops
+ * a file's inode soon after its last close). Runs before the first dentry exists. */
+void dcache_init(void) {
+    uint64_t n;
+    char v[12];
+
+    spinlock_init(&dcache_lock);
+    if (cmdline_get("coal.dcache", 0, v, sizeof v) && cmdline_number(v, NULL, &n) && n) lru_max = (unsigned)MIN(n, LRU_CAP);
 }
 
 /* ---- inodes ----------------------------------------------------------------- */
@@ -180,7 +192,7 @@ void dput(struct dentry *d) {
             if (lru_tail) lru_tail->lru_next = d; else lru_head = d;
             lru_tail = d;
             d->flags |= D_LRU;
-            if (++lru_count > LRU_MAX) { victim = lru_head; unhash_locked(victim); }
+            if (++lru_count > lru_max) { victim = lru_head; unhash_locked(victim); }
         } else {
             unhash_locked(d);
             victim = d;

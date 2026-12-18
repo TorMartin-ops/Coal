@@ -90,8 +90,8 @@ def make_tree(root, seed):
     os.link(root + "/dir/f4", root + "/hard")
 
 
-def run(build, disk, argv, files=None, keep=False):
-    spec = qemu.GuestSpec(argv=argv, budget_s=300, memory_mb=128, files=files or {})
+def run(build, disk, argv, files=None, keep=False, cmdline=()):
+    spec = qemu.GuestSpec(argv=argv, budget_s=300, memory_mb=128, files=files or {}, cmdline=list(cmdline))
     return qemu.run_guest(spec, os.path.join(build, "kernel.bin"), disk, 1, keep=keep)
 
 
@@ -110,16 +110,20 @@ def main():
             print("FAIL %s %s" % (what, detail[-600:]))
 
     with tempfile.TemporaryDirectory(prefix="xcheck-") as tmp:
-        res = run(a.build, base, ["/usr/bin/ext2_walk", "gen", "/var/xc", "7"], keep=True)
-        check(res.verdict == "PASS", "guest writes the tree", res.detail + res.serial[-500:])
-        out = os.path.join(tmp, "rd")
-        os.mkdir(out)
-        subprocess.run([ext2img.mkext2().tool("debugfs"), "-R", "rdump /var/xc " + out, res.disk], capture_output=True, check=True)
-        got, want = listing(os.path.join(out, "xc")), guest_lines(res.serial)
-        check(len(want) > 300, "the guest listed the tree (%d entries)" % len(want))
-        check(got == want, "debugfs reads back what Coal wrote",
-              "first difference: %s" % (next(((x, y) for x, y in zip(got, want) if x != y), (len(got), len(want))),))
-        check(ext2img.check(res.disk) is None, "e2fsck -fn is clean after Coal wrote the tree")
+        # The second run has a dentry cache of 16 names and no flush thread: every file's inode has left memory long
+        # before the one sync at power-off, which must still find and write the pages those files left in the cache.
+        for label, cmdline in (("", ()), (" (inodes evicted before the sync)", ("coal.dcache=16", "coal.flush=0"))):
+            res = run(a.build, base, ["/usr/bin/ext2_walk", "gen", "/var/xc", "7"], keep=True, cmdline=cmdline)
+            check(res.verdict == "PASS", "guest writes the tree" + label, res.detail + res.serial[-500:])
+            out = os.path.join(tmp, "rd")
+            shutil.rmtree(out, ignore_errors=True)
+            os.mkdir(out)
+            subprocess.run([ext2img.mkext2().tool("debugfs"), "-R", "rdump /var/xc " + out, res.disk], capture_output=True, check=True)
+            got, want = listing(os.path.join(out, "xc")), guest_lines(res.serial)
+            check(len(want) > 300, "the guest listed the tree (%d entries)%s" % (len(want), label))
+            check(got == want, "debugfs reads back what Coal wrote" + label,
+                  "first difference: %s" % (next(((x, y) for x, y in zip(got, want) if x != y), (len(got), len(want))),))
+            check(ext2img.check(res.disk) is None, "e2fsck -fn is clean after Coal wrote the tree" + label)
         for bs, isz, feat in CASES:
             extra = os.path.join(tmp, "extra")
             shutil.rmtree(extra, ignore_errors=True)

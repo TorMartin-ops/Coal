@@ -32,7 +32,7 @@ mutex_t vfs_rename_lock;
 uint32_t vfs_time(void) { return wall_seconds(); }
 
 void vfs_init(void) {
-    spinlock_init(&dcache_lock);
+    dcache_init();
 }
 
 int vfs_register_driver(vfs_driver_t *drv) {

@@ -150,6 +150,7 @@ static int read_inode(struct ext2_sb_info *sbi, uint32_t ino, bool allow_dead, s
     ei->file_acl = raw->file_acl;
     ei->i_blocks = raw->blocks;
     if (S_ISCHR(mode) || S_ISBLK(mode)) rdev_decode(i, ei->blk);
+    if (S_ISREG(mode)) ext2_pages_adopt(i);
     eb_put(sbi, b);
     if (ei->file_acl && ext2_xattr_load(i)) { free_mem_inode(i); return -ENOMEM; }
     *out = i;
@@ -586,8 +587,10 @@ void ext2_evict(struct inode *i) {
         ihash_remove(sbi, i);
         ext2_free_ino(sbi, (uint32_t)i->ino, S_ISDIR(i->mode));
     } else {
-        if (live && S_ISREG(i->mode)) ext2_writeback(sbi, i);
-        ext2_drop_pages(i);
+        /* The file's pages stay in the cache: they are keyed by inode number, the next in-memory inode of the file
+         * adopts them (ext2_pages_adopt) and a sync finds the dirty ones through the cache's dirty list. Writing them
+         * here made every file that left the dentry cache a disk command of its own, and dropping them turned the
+         * next write to the file into a disk read. */
         ihash_remove(sbi, i);
     }
     kfree(ei);

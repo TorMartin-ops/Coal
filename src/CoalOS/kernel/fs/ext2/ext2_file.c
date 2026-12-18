@@ -6,6 +6,8 @@
  * the file's inode mutex, so the cache needs no further locking: a page is added only after a miss under that
  * mutex. Blocks are allocated when a page is written, not when it is flushed, so write-back only reads the map.
  * Write-back clears a page's dirty flag before the disk write; a write that races with it dirties the page again.
+ * The pages outlive the in-memory inode (only deleting the file drops them): an inode that is read again adopts them,
+ * and until then a sync reaches the dirty ones through the cache's dirty list.
  */
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>
@@ -27,6 +29,16 @@ static void note_page(struct ext2_inode_info *ei, uint32_t idx) {
 static void note_dirty(struct ext2_inode_info *ei, uint32_t idx) {
     if (idx < ei->dirty_lo) ei->dirty_lo = idx;
     if (idx + 1 > ei->dirty_hi) ei->dirty_hi = idx + 1;
+}
+
+/* An inode that was read from the disk again finds the pages its last in-memory life left in the cache: every page
+ * up to the end of the file may be there, and any of them may be dirty. */
+void ext2_pages_adopt(struct inode *i) {
+    struct ext2_inode_info *ei = EI(i);
+
+    ei->page_hi = (uint32_t)(((uint64_t)i->size + PG - 1) / PG);
+    ei->dirty_lo = 0;
+    ei->dirty_hi = ei->page_hi;
 }
 
 void ext2_drop_pages(struct inode *i) {
