@@ -167,6 +167,17 @@ t colon       '0|'                    ': anything; echo $?'
 t set-pos     '3 a|'                  'set -- a b c; echo $# $1'
 t type-order  'f|'                    'echo() { printf "f\n"; }; echo x'
 
+# --- echo, printf and pwd run inside the shell: their output must still follow the redirections of the command
+t echo-n      'ab|'                   'echo -n a; echo b'
+t echo-redir  'one|two|kept|'         'echo one > e1; echo two >> e1; cat e1; echo kept'
+t echo-fd     'err|out|'              'echo err >&2; echo out'
+t echo-closed 'after|'                'echo lost 2>/dev/null >&-; echo after'
+t echo-pipe   'piped|'                'echo piped | cat'
+t echo-loop   '9|'                    'i=0; while [ $i -lt 10 ]; do echo $i >> cnt; i=$((i+1)); done; tail -n 1 cnt'
+t printf-file 'a-1|b-2|'              'printf "%s-%d\n" a 1 b 2 > p1; cat p1'
+t printf-sub  '[07]|'                 'x=$(printf "%02d" 7); echo "[$x]"'
+t pwd-redir   '/tmp|'                 'cd /tmp; pwd > '"$T"'/pw; cat '"$T"'/pw'
+
 # --- set -e and set -x
 t errexit     ''                      'set -e; false; echo not'
 t errexit-or  'ok|'                   'set -e; false || true; echo ok'

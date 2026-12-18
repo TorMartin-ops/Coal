@@ -153,6 +153,7 @@ ssize_t getline(char **line, size_t *cap, FILE *f) {
 
 int feof(FILE *f)   { return (f->flags & F_EOF) != 0; }
 int ferror(FILE *f) { return (f->flags & F_ERR) != 0; }
+void clearerr(FILE *f) { f->flags &= ~(F_ERR | F_EOF); }
 int fileno(FILE *f) { return f->fd; }
 
 FILE *fopen(const char *path, const char *mode) {

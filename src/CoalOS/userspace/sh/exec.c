@@ -140,6 +140,7 @@ struct saved {
 
 static void restore_redirs(struct saved *sv, int n) {
     fflush(stdout);
+    clearerr(stdout);                   /* a write error belongs to the command that hit it, not to the next one */
     while (n--) {
         if (sv[n].copy >= 0) {
             dup2(sv[n].copy, sv[n].fd);
@@ -259,6 +260,16 @@ static int b_trap(int argc, char **argv) {
 }
 
 static int b_test(int argc, char **argv) { fflush(stdout); return test_main(argc, argv); }
+
+static int b_pwd(int argc, char **argv) {
+    char buf[512];
+    if (!getcwd(buf, sizeof buf)) {
+        fprintf(stderr, "pwd: getcwd: %s\n", strerror(errno));
+        return 1;
+    }
+    puts(buf);
+    return 0;
+}
 
 static int b_exit(int argc, char **argv) {
     exit(argc > 1 ? atoi(argv[1]) & 255 : last_status);
@@ -484,9 +495,10 @@ static const struct builtin {
     int (*fn)(int, char **);
 } builtins[] = {
     { ":", b_colon }, { ".", b_dot }, { "[", b_test }, { "break", b_break }, { "cd", b_cd },
-    { "continue", b_break }, { "eval", b_eval }, { "exec", b_exec }, { "exit", b_exit },
-    { "export", b_export }, { "false", b_false }, { "history", b_history }, { "read", b_read },
-    { "return", b_return }, { "set", b_set }, { "shift", b_shift }, { "source", b_dot },
+    { "continue", b_break }, { "echo", echo_main }, { "eval", b_eval }, { "exec", b_exec }, { "exit", b_exit },
+    { "export", b_export }, { "false", b_false }, { "history", b_history }, { "printf", printf_main },
+    { "pwd", b_pwd }, { "read", b_read }, { "return", b_return }, { "set", b_set }, { "shift", b_shift },
+    { "source", b_dot },
     { "test", b_test }, { "trap", b_trap }, { "true", b_colon }, { "unset", b_unset }, { "wait", b_wait },
 };
 

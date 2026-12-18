@@ -1,50 +1,6 @@
-/* Text applets: echo head tail wc grep sort hexdump yes basename dirname */
+/* Text applets: head tail wc grep sort hexdump yes basename dirname */
 
 #include "cb.h"
-
-/* --- echo --- */
-
-static int unescape(const char *s) {
-    for (; *s; s++) {
-        if (*s != '\\' || !s[1]) { putchar(*s); continue; }
-        switch (*++s) {
-        case 'n': putchar('\n'); break;
-        case 't': putchar('\t'); break;
-        case 'r': putchar('\r'); break;
-        case 'a': putchar('\a'); break;
-        case 'b': putchar('\b'); break;
-        case 'e': putchar(27); break;
-        case 'c': return 1;
-        case '0': {
-            int v = 0, k = 0;
-            while (k < 3 && s[1] >= '0' && s[1] <= '7') v = v * 8 + (*++s - '0'), k++;
-            putchar(v);
-            break;
-        }
-        default: putchar('\\'); putchar(*s); break;
-        }
-    }
-    return 0;
-}
-
-int echo_main(int argc, char **argv) {
-    int nl = 1, esc = 0, i = 1;
-    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        const char *f = argv[i] + 1;
-        while (*f == 'n' || *f == 'e' || *f == 'E') f++;
-        if (*f) break;
-        for (f = argv[i] + 1; *f; f++) {
-            if (*f == 'n') nl = 0;
-            else esc = *f == 'e';
-        }
-    }
-    for (; i < argc; i++) {
-        if (esc ? unescape(argv[i]) : fputs(argv[i], stdout) < 0) return 0;
-        if (i + 1 < argc) putchar(' ');
-    }
-    if (nl) putchar('\n');
-    return 0;
-}
 
 /* --- head / tail --- */
 

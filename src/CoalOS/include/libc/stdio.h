@@ -33,6 +33,7 @@ int   fputs(const char *s, FILE *f);
 ssize_t getline(char **line, size_t *cap, FILE *f);
 int   feof(FILE *f);
 int   ferror(FILE *f);
+void  clearerr(FILE *f);
 int   fileno(FILE *f);
 int   putchar(int c);
 int   puts(const char *s);

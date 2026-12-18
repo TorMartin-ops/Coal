@@ -152,7 +152,8 @@ file(GLOB COALBOX_SOURCES CONFIGURE_DEPENDS userspace/coalbox/*.c)
 add_user_program(coalbox ${COALBOX_SOURCES})   # installed as /bin/coalbox
 add_user_program(init userspace/init/init.c)   # installed as /sbin/init
 file(GLOB SH_SOURCES CONFIGURE_DEPENDS userspace/sh/*.c)
-add_user_program(shell ${SH_SOURCES} userspace/coalbox/test.c userspace/coalbox/match.c)   # installed as /bin/sh
+add_user_program(shell ${SH_SOURCES} userspace/coalbox/test.c userspace/coalbox/match.c
+                 userspace/coalbox/echo.c)   # installed as /bin/sh
 add_user_program(hello userspace/hello/hello.c)
 add_user_program(snake userspace/games/snake.c)
 add_user_program(libc_test userspace/tests/libc_test.c)

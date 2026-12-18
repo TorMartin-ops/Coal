@@ -99,6 +99,8 @@ const char *builtin_name(unsigned i);
 extern const char *const applet_names[];
 extern const unsigned n_applets;
 int test_main(int argc, char **argv);
+int echo_main(int argc, char **argv);                      /* coalbox/echo.c */
+int printf_main(int argc, char **argv);
 int pattern_match(const char *pat, const char *s);        /* coalbox/match.c */
 
 /* edit.c */
