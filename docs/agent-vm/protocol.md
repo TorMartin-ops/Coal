@@ -1,15 +1,15 @@
 # Coal agent protocol
 
 The wire protocol between a host gateway and `agentd`, the agent inside the Coal OS guest. It is
-independent of what carries it: today the second serial port (COM2), later a virtio-vsock stream.
-Nothing above the transport layer changes when the carrier does.
+independent of what carries it: a virtio console (the gateway's default), the second serial port
+(COM2) or a virtio-vsock stream. Nothing above the transport layer changes when the carrier does.
 
 ```
 client (MCP)  <--stdio / HTTP-->  coal-gateway  <--agent protocol, framed-->  agentd (guest)
                                       |                                          |
                               Transport (host side)                      link_open (guest side)
-                              unix socket now,                           serial now,
-                              AF_VSOCK later                             AF_VSOCK later
+                              unix socket (console,                      /dev/hvc0, /dev/ttyS1
+                              COM2) or AF_VSOCK                          or AF_VSOCK
 ```
 
 Version 1. Source of truth: `src/CoalOS/userspace/agentd/agentd.c` (guest) and

@@ -35,7 +35,12 @@ already running instead of managing QEMU; `--build-dir DIR` (default `build/coal
 boots `kernel.bin` and `disk.img` from the build directory (`kernel.iso` and `disk.img` with `--virtio ""`) and fails with a
 message that names the missing file when one is not there. `coal_build`, `coal_boot rebuild=true` and `coal_reset` are refused
 (`coal_reset` before it touches the disk image); snapshots, `coal_restore` and everything else work as usual. `0` or empty means off.
-`--virtio blk,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`) gives the guest virtio devices and moves the agentd link off COM2 (see `virtio.md`). `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
+`--virtio blk,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`, default `blk,console`) names the guest's virtio devices and with them the agentd link:
+vsock if listed, else the virtio console, else COM2 (see `virtio.md`). The console is the default because the 16550 costs a port access or
+two per byte and the console one buffer per frame (numbers in `virtio.md`). With a console link the guest also has COM2 on a socket of its
+own: an agentd that finds no `/dev/hvc0` (a kernel without the driver) opens `/dev/ttyS1` instead, the gateway pings both links during
+`coal_boot` and stays on the one that answers. `coal_boot` then says so, and `coal_status` names the link in use. `--virtio blk` keeps
+agentd on COM2 outright; `--virtio ""` boots the ISO with the ATA disk and COM2. `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
 ### Streamable HTTP
 
@@ -118,7 +123,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 | `coal_shutdown` | Power off the VM immediately (QEMU quit; unsynced writes may be lost, run `sync` first). | changes state |
 | `coal_reboot` | Hard-reset the running VM (like the reset button: unsynced writes may be lost) and wait for agentd again. | changes state |
 | `coal_reset` | DESTRUCTIVE: throw away the disk image, rebuild the pristine one from the sources and reboot. | destructive |
-| `coal_status` | Report whether the VM is running, the workspace_id and which build directory is used. | read-only |
+| `coal_status` | Report whether the VM is running, the workspace_id, which build directory is used and which link carries the agent protocol (virtio console, COM2 or vsock). | read-only |
 | `coal_snapshot` | Save the VM under a name. | changes state |
 | `coal_restore` | DESTRUCTIVE: replace the VM by a snapshot, discarding every change made since. | destructive |
 

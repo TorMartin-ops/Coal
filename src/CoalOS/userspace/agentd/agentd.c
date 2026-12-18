@@ -336,12 +336,16 @@ static int link_open(const char *dev) {
     char cl[512];
     rx_credit = cmdline_has("agentd.credit=1");
     audit_on = rx_credit;
+    int named = dev != NULL;                    /* argv names the link: use that one or fail */
     if (!dev) dev = cmdline_link(cl, sizeof cl);
     if (dev && dev[0] == 'v' && dev[1] == 's' && dev[2] == 'o' && dev[3] == 'c' && dev[4] == 'k' && (!dev[5] || dev[5] == ':')) {
         if (vsock_listen(dev + 5) == 0) return 0;
         dev = NULL;                             /* no vsock device: fall back to the serial link */
     }
     long fd = SYS2(SYS_OPEN, dev ? dev : "/dev/ttyS1", O_RDWR | O_NOCTTY);
+    /* "agentd.link=/dev/hvc0" on a guest without that device (no virtio console, or a kernel without the driver): the
+     * serial port is always there and the host listens on it too. */
+    if (fd < 0 && dev && !named) fd = SYS2(SYS_OPEN, "/dev/ttyS1", O_RDWR | O_NOCTTY);
     if (fd < 0) return -1;
     link_use(fd);
     return 0;

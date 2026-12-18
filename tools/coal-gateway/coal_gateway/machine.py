@@ -1,4 +1,4 @@
-"""The Coal OS virtual machine: build, boot in QEMU, snapshots, and the link to agentd on COM2."""
+"""The Coal OS virtual machine: build, boot in QEMU, snapshots, and the link to agentd (virtio console, COM2 or vsock)."""
 import ctypes
 import os
 import re
@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from .agent import AgentClient, scaled
+from .agent import AgentClient, scaled, wait_any_ready
 from .errors import ToolError
 from .transport import parse_address
 from . import vmfork
@@ -33,6 +33,10 @@ PROTO_VERSION = 1
 
 VIRTIO_FEATURES = ("blk", "console", "rng", "vsock")
 VSOCK_PORT = 1024
+DEFAULT_VIRTIO = "blk,console"      # agentd on the virtio console: a frame is one buffer, not a port access per byte
+LINK_FILE = "com2.sock"             # the agentd link's socket in the work directory (the name predates the console)
+SERIAL_FILE = "ttyS1.sock"          # COM2 beside a console link: where agentd goes when the guest has no console
+LINK_NAMES = {LINK_FILE: "virtio console (/dev/hvc0)", SERIAL_FILE: "COM2 (/dev/ttyS1), the guest has no virtio console"}
 
 
 def parse_virtio(spec):
@@ -104,7 +108,10 @@ class Machine:
     """One guest: QEMU started by us, or an agentd that is already running (--attach)."""
 
     def __init__(self, attach=None, virtio=None):
-        self.virtio = parse_virtio(virtio if virtio is not None else os.environ.get("COAL_VIRTIO", "blk"))
+        self.virtio = parse_virtio(virtio if virtio is not None else os.environ.get("COAL_VIRTIO", DEFAULT_VIRTIO))
+        self.link_file = LINK_FILE            # the socket agentd answered on (a fork or a restored VM uses the same one)
+        self.link_name = ""                   # the link in words, for coal_status
+        self.fallback_link = None             # set by _virtio_setup: a second address agentd may be on
         self.proc = None
         self.slot = None
         self.workdir = None
@@ -178,9 +185,11 @@ class Machine:
         """QEMU arguments, kernel command line and agentd link address for the configured virtio devices.
 
         With virtio the kernel is booted directly (-kernel) so it can be given a command line. The link is the
-        vsock port if the guest has one, else the virtio console, else COM2.
+        vsock port if the guest has one, else the virtio console, else COM2. Beside a console link the guest also gets
+        COM2 on a socket of its own (self.fallback_link): agentd uses it when /dev/hvc0 does not exist in the guest.
         """
         v, args, cmdline = self.virtio, [], ["root=vda" if "blk" in self.virtio else "root=hda"]
+        self.fallback_link = None
         if "blk" in v:
             args += ["-drive", "file=%s,if=none,id=root,format=%s" % (disk, disk_format),
                      "-device", "virtio-blk-pci,drive=root,disable-legacy=on"]
@@ -190,6 +199,10 @@ class Machine:
             args += ["-device", "virtio-serial-pci,disable-legacy=on",
                      "-chardev", "socket,id=hvc0,path=%s,server=on,wait=off" % com2,
                      "-device", "virtconsole,chardev=hvc0"]
+            if "vsock" not in v:
+                serial = os.path.join(os.path.dirname(com2), SERIAL_FILE)
+                args += ["-serial", "unix:%s,server=on,wait=off" % serial]
+                self.fallback_link = "unix:" + serial
         else:
             args += ["-serial", "unix:%s,server=on,wait=off" % com2]
         if "rng" in v:
@@ -248,6 +261,7 @@ class Machine:
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
                    "-nic", nic_arg()] + accel_args()
             link = "unix:" + com2
+            self.fallback_link, self.link_file = None, LINK_FILE
             disk_format = "raw"
             if forkable:                                            # RAM in a file, disk as an overlay: see vmfork.py
                 disk = vmfork.make_overlay(disk, self._p("top0.qcow2"))
@@ -277,12 +291,25 @@ class Machine:
             self.stderr_thread.start()
             self.agent = AgentClient(parse_address(link))
             self.agent.explain = self.qemu_fate
+            links = [self.agent]
+            if self.fallback_link:
+                links.append(AgentClient(parse_address(self.fallback_link)))
+            self.link_name = "vsock" if link.startswith("vsock:") else LINK_NAMES[LINK_FILE] if "console" in self.virtio else "COM2 (/dev/ttyS1)"
             start = time.monotonic()
             timeout = scaled(timeout)
             deadline = start + timeout
-            while link.startswith("unix:") and not os.path.exists(com2) and time.monotonic() < deadline and self.running():
+            socks = [a.split(":", 1)[1] for a in (link, self.fallback_link) if a and a.startswith("unix:")]
+            while not all(os.path.exists(s) for s in socks) and time.monotonic() < deadline and self.running():
                 time.sleep(0.05)
-        if self.agent.wait_ready(max(1.0, deadline - time.monotonic()), self.running):
+        ready = wait_any_ready(links, max(1.0, deadline - time.monotonic()), self.running)
+        for other in links:
+            if other is not (ready or self.agent):
+                other.close()
+        if ready is not None:
+            if ready is not self.agent:                              # the guest has no /dev/hvc0: agentd took the serial port
+                self.agent, self.link_file, self.link_name = ready, SERIAL_FILE, LINK_NAMES[SERIAL_FILE]
+                self.agent.explain = self.qemu_fate
+                note += "agentd answered on COM2 because the guest has no virtio console (file transfer is slower); "
             return "%sbooted in %.1fs; agentd is ready" % (note, time.monotonic() - start)
         if not self.running():
             raise ToolError("QEMU exited during boot: %s\n%s" % (self.qemu_fate(), self._log_tail(20)))

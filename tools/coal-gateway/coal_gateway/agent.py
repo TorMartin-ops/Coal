@@ -198,13 +198,45 @@ class AgentClient:
 
     def wait_ready(self, timeout, alive=lambda: True):
         """Pings until agentd answers; returns True on success."""
-        end = time.monotonic() + scaled(timeout)
-        while time.monotonic() < end and alive():
+        return wait_any_ready([self], timeout, alive) is self
+
+
+def wait_any_ready(clients, timeout, alive=lambda: True):
+    """Pings every client until agentd answers on one of them and returns that client, or None after `timeout` seconds or
+    when alive() turns false. A guest's agentd serves one link, chosen when it starts (the virtio console, or the serial
+    port when the guest has no console); the host cannot know which before it answers. Each round pings all the links at
+    once, so the second link costs the first no time."""
+    end = time.monotonic() + scaled(timeout)
+    while time.monotonic() < end and alive():
+        sent = []
+        for c in clients:
             try:
-                self.request("ping", timeout=0.3)
-                if not self.hello:
-                    self.request("hello", timeout=2.0)
-                return True
+                c.connect()
+                sent.append((c,) + c._send("ping", {}))
+            except (OSError, AttributeError, FrameError):
+                c.close()
+        round_end = time.monotonic() + scaled(0.3)
+        winner = None
+        while sent and winner is None and time.monotonic() < round_end:
+            for c, _, p in sent:
+                if p.done.is_set() and p.response and p.response.get("ok"):
+                    winner = c
+                    break
+            else:
+                if all(p.done.is_set() for _, _, p in sent):   # every link ended (connection lost): try again
+                    break
+                time.sleep(0.002)
+        for c, rid, _ in sent:
+            with c.lock:
+                c.pending.pop(rid, None)
+        if winner is not None:
+            try:
+                if not winner.hello:                   # its hello event went out before this end was connected
+                    described = winner.request("hello", timeout=2.0)
+                    with winner.lock:
+                        winner.hello = winner.hello or {k: v for k, v in described.items() if k not in ("id", "ok")}
+                return winner
             except ToolError:
-                time.sleep(0.05)
-        return False
+                pass
+        time.sleep(0.05)
+    return None

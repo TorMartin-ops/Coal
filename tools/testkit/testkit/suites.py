@@ -106,6 +106,7 @@ def unit_tests():
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
         host("unit", "gateway_prebuilt", [gw + "test_prebuilt.py"], 2, deterministic=True),
+        host("unit", "gateway_link_choice", [gw + "test_link.py", "LinkChoice"], 4, deterministic=True),
         host("unit", "gateway_tools_doc", [gw + "test_tools_doc.py"], 2, deterministic=True),
         host("unit", "gateway_replay_stall", [gw + "test_replay_stall.py"], 15, deterministic=True),
         host("unit", "docs_check", ["tools/harness/docs_check.py"], 5, deterministic=True),
@@ -138,6 +139,8 @@ def gateway_tests():
              needs=("qemu", "cmake")),
         host("gateway", "protocol_vsock", [gw, "QemuVsockProtocol"], 60, tags=("host-io", "virtio", "vsock"),
              needs=("qemu", "cmake", "vhost-device-vsock")),
+        host("gateway", "link_fallback", ["tools/coal-gateway/tests/test_link.py", "GuestLink"], 90, tags=("host-io", "virtio"),
+             needs=("qemu", "cmake")),
     ]
 
 

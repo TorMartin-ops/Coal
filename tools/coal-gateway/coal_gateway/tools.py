@@ -508,7 +508,8 @@ def coal_reset(call, a):
     return call.machine.restore(None)
 
 
-@tool("coal_status", "Report whether the VM is running, the workspace_id and which build directory is used.",
+@tool("coal_status", "Report whether the VM is running, the workspace_id, which build directory is used and which link carries the "
+      "agent protocol (virtio console, COM2 or vsock).",
       title="Coal OS status", read_only=True)
 def coal_status(call, a):
     m = call.machine
@@ -516,6 +517,9 @@ def coal_status(call, a):
     data = {"state": up, "workspace_id": m.workspace_id, "run_id": call.run_id, "build_dir": m.build_dir,
             "forkable": m.forkable, "generation": m.generation, "children": list(m.children)}
     extra = "\nforkable: %s, generation %d%s" % (m.forkable, m.generation, ", children: " + ", ".join(m.children) if m.children else "")
+    if m.link_name and (m.attached or m.running()):
+        data["link"] = m.link_name
+        extra = "\nlink: %s%s" % (m.link_name, extra)
     return "Coal: %s\nworkspace_id: %s\nrun_id: %s\nbuild dir: %s%s" % (up, m.workspace_id, call.run_id, m.build_dir, extra), data
 
 
