@@ -33,7 +33,9 @@ MCP client. Most clients take a JSON entry of this form:
 ```
 
 Options: `--build-dir DIR` (or `COAL_BUILD_DIR`) selects the CMake build directory
-(default `build/coal-mcp`), `COAL_QEMU_ARGS` adds extra QEMU arguments, `COAL_NET` picks the
+(default `build/coal-mcp`), `COAL_PREBUILT=1` boots the images already in that directory (`kernel.bin`, `kernel.iso`,
+`disk.img`) and never builds, for a host without CMake and the compilers (a missing image is named in the error),
+`COAL_QEMU_ARGS` adds extra QEMU arguments, `COAL_NET` picks the
 network: `restricted` (default, `user,model=e1000,restrict=on`: no host, no LAN, no internet) or `open`
 (NAT: the host's loopback at 10.0.2.2, its LAN and the internet), `COAL_NIC` replaces the network device
 outright (add `hostfwd=tcp::HOSTPORT-:GUESTPORT` to reach a guest server), `--memory` / `COAL_MEMORY_MB` sets the default guest RAM (512 MiB), and

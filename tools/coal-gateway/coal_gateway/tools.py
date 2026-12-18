@@ -156,7 +156,8 @@ def coal_guide(call, a):
 
 
 @tool("coal_boot", "Boot Coal OS in QEMU (headless) and wait until its in-OS agent agentd answers. "
-      "Builds the OS first if no images exist. Returns once the VM is usable or fails with the kernel log tail. "
+      "Builds the OS first if no images exist (a gateway started with COAL_PREBUILT builds nothing and uses the images in "
+      "its build directory). Returns once the VM is usable or fails with the kernel log tail. "
       "Disk changes persist between boots unless snapshot=true.",
       {"rebuild": {"type": "boolean", "description": "Rebuild before booting (default false)."},
        "memory_mb": {"type": "integer", "description": "Guest RAM in MiB (default: --memory / COAL_MEMORY_MB, else 512)."},

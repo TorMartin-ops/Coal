@@ -62,6 +62,12 @@ NET_MODES = {
 }
 
 
+def prebuilt():
+    """True when $COAL_PREBUILT asks for the images in the build directory as they are: nothing is built, so a host
+    without CMake and the compilers can run a build directory that was made elsewhere."""
+    return os.environ.get("COAL_PREBUILT", "") not in ("", "0")
+
+
 def kvm_usable():
     """True when this process can open /dev/kvm for reading and writing."""
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -128,6 +134,9 @@ class Machine:
         return self.proc is not None and self.proc.poll() is None
 
     def build(self, clean=False, target=None, timeout=900):
+        if prebuilt():
+            raise ToolError("COAL_PREBUILT is set: this gateway uses the images in %s as they are and builds nothing. "
+                            "Unset COAL_PREBUILT on the gateway host to build." % self.build_dir)
         if shutil.which("cmake") is None:
             raise ToolError("cmake is not installed")
         if clean:
@@ -152,6 +161,18 @@ class Machine:
     def images(self):
         return (os.path.join(self.build_dir, "kernel.iso"),
                 os.path.join(self.build_dir, "disk.img"))
+
+    def boot_images(self):
+        """The files this configuration boots from: the kernel (kernel.bin with virtio devices, else kernel.iso) and the disk."""
+        iso, disk = self.images()
+        return [os.path.join(self.build_dir, "kernel.bin") if self.virtio else iso, disk]
+
+    def check_prebuilt(self):
+        missing = [p for p in self.boot_images() if not os.path.isfile(p)]
+        if missing:
+            raise ToolError("COAL_PREBUILT is set but %s missing: %s. Copy a complete build directory (kernel.bin, kernel.iso, "
+                            "disk.img) to %s, point --build-dir / COAL_BUILD_DIR at one, or unset COAL_PREBUILT to build."
+                            % ("a boot image is" if len(missing) == 1 else "boot images are", ", ".join(missing), self.build_dir))
 
     def _virtio_setup(self, disk, com2, disk_format="raw"):
         """QEMU arguments, kernel command line and agentd link address for the configured virtio devices.
@@ -192,7 +213,12 @@ class Machine:
                 raise ToolError("qemu-system-x86_64 is not installed")
             iso, disk = self.images()
             note = ""
-            if rebuild or not (os.path.exists(iso) and os.path.exists(disk)):
+            if prebuilt():
+                if rebuild:
+                    self.build()                                     # raises: nothing is built with COAL_PREBUILT
+                self.check_prebuilt()
+                note = "prebuilt images; "
+            elif rebuild or not (os.path.exists(iso) and os.path.exists(disk)):
                 ok, text = self.build()
                 if not ok:
                     raise ToolError("build failed:\n" + summarize_build(text))
@@ -408,6 +434,9 @@ class Machine:
             have = sorted(f[:-4] for f in os.listdir(self.snap_dir) if f.endswith(".img")) \
                 if os.path.isdir(self.snap_dir) else []
             raise ToolError("no snapshot '%s'. Existing: %s" % (name, ", ".join(have) or "none"))
+        if not src and prebuilt():                                   # before the disk image is touched
+            raise ToolError("COAL_PREBUILT is set: the pristine image cannot be rebuilt here. Restore a named snapshot "
+                            "(coal_restore), or copy the original disk.img back into %s." % self.build_dir)
         was_running = self.running()
         self.shutdown()
         disk = self.images()[1]

@@ -105,6 +105,7 @@ def unit_tests():
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
+        host("unit", "gateway_prebuilt", [gw + "test_prebuilt.py"], 2, deterministic=True),
         host("unit", "gateway_tools_doc", [gw + "test_tools_doc.py"], 2, deterministic=True),
         host("unit", "gateway_replay_stall", [gw + "test_replay_stall.py"], 15, deterministic=True),
         host("unit", "docs_check", ["tools/harness/docs_check.py"], 5, deterministic=True),

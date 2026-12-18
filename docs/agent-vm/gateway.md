@@ -30,6 +30,11 @@ python3 tools/coal-mcp/server.py                             # the same thing, t
 Options (both entry points): `--attach unix:PATH|tcp:HOST:PORT|vsock:CID:PORT|hvsock:PATH:PORT` uses an `agentd` that is
 already running instead of managing QEMU; `--build-dir DIR` (default `build/coal-mcp`); `--memory MIB`
 (default guest RAM, else `$COAL_MEMORY_MB`, else 512); `--log-dir DIR` (default `<build-dir>/runs`).
+`COAL_PREBUILT=1` runs a build directory that was made elsewhere: `coal_boot` then never runs CMake (by default it runs the
+`iso` target on every boot to pick up kernel changes), so the host needs QEMU and Python but neither CMake nor the compilers. It
+boots `kernel.bin` and `disk.img` from the build directory (`kernel.iso` and `disk.img` with `--virtio ""`) and fails with a
+message that names the missing file when one is not there. `coal_build`, `coal_boot rebuild=true` and `coal_reset` are refused
+(`coal_reset` before it touches the disk image); snapshots, `coal_restore` and everything else work as usual. `0` or empty means off.
 `--virtio blk,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`) gives the guest virtio devices and moves the agentd link off COM2 (see `virtio.md`). `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
 ### Streamable HTTP
