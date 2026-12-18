@@ -687,6 +687,10 @@ def _in_flight(agent, requests, window, timeout=15.0):
     agentd runs requests in the order sent, so the guest works on a chunk while the host encodes and sends the next. A
     failure (or the consumer stopping early) leaves the later requests to answer into nothing.
     """
+    if window <= 1:                         # one at a time needs nothing but request()
+        for op, fields in requests:
+            yield agent.request(op, timeout=timeout, **fields)
+        return
     sent = collections.deque()
     try:
         for op, fields in requests:
@@ -706,9 +710,9 @@ def _read_chunks(agent, path, offset, limit):
 
     def piece_of(r, at):
         piece = base64.b64decode(r["data"])
-        if len(piece) != r["len"] or r["offset"] != at:
-            raise ToolError("fs.read: agentd sent %d bytes of offset %s but announced %d of offset %d (link error)"
-                            % (len(piece), r["offset"], r["len"], at))
+        if len(piece) != r["len"] or r.get("offset", at) != at:
+            raise ToolError("fs.read: agentd sent %d bytes of offset %s but announced %d, asked at offset %d (link error)"
+                            % (len(piece), r.get("offset"), r["len"], at))
         return piece
 
     # the first chunk alone: most files end in it, and its reply says how much there is to ask for
@@ -722,7 +726,7 @@ def _read_chunks(agent, path, offset, limit):
     if first.get("eof") or pos >= stop:
         return
     starts = range(pos, stop, chunk)
-    window = WINDOW if agent.read_ahead else 1          # replies queue up on the link: only where the link holds them back
+    window = WINDOW if getattr(agent, "read_ahead", False) else 1    # replies queue up on the link: only where it holds them back
     replies = _in_flight(agent, (("fs.read", dict(path=path, offset=at, limit=min(chunk, stop - at))) for at in starts), window)
     r = first
     for at, r in zip(starts, replies):
@@ -801,9 +805,10 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
                 raise ToolError("fs.write: agentd stored %s of %d bytes at offset %d (link error); "
                                 "the file is incomplete" % (r.get("written"), len(data[i:i + step]), i))
 
-    if append:
+    lock = None if append else getattr(agent, "upload_lock", None)
+    if lock is None:
         return run()
-    with agent.upload_lock:             # a second upload on this link, even of one chunk, would make agentd drop the first
+    with lock:                          # a second upload on this link, even of one chunk, would make agentd drop the first
         run()
 
 
