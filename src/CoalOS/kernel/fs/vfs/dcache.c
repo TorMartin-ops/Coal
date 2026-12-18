@@ -10,17 +10,23 @@
 #include <kernel/memory/mapcache.h>
 #include <kernel/drivers/timer/clock.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/buddy.h>
+#include <kernel/memory/paging.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/lib/string.h>
 
-#define HASH_SIZE 512u
-#define LRU_MAX   1024u
-#define LRU_CAP   (1u << 20)
+#define HASH_MIN    512u
+#define LRU_MIN     1024u
+#define LRU_CAP     (1u << 20)
+#define LRU_SHARE   32u         /* the unused dentries and their inodes may take about this fraction of low memory */
+#define ENTRY_BYTES 768u        /* one of them on ext2 (dentry, name, inode, the driver's part): 650 measured */
 
 spinlock_t dcache_lock;
-static struct dentry *hash_tab[HASH_SIZE];
+static struct dentry *hash_small[HASH_MIN];
+static struct dentry **hash_tab = hash_small;
+static unsigned hash_size = HASH_MIN;           /* a power of two */
 static struct dentry *lru_head, *lru_tail;
-static unsigned lru_count, lru_max = LRU_MAX;
+static unsigned lru_count, lru_max = LRU_MIN;
 static uint64_t seq_counter;
 
 void ktime_now(struct ktime *t) {
@@ -30,14 +36,30 @@ void ktime_now(struct ktime *t) {
     t->nsec = (int64_t)(ns % 1000000000u);
 }
 
-/* coal.dcache=N sets the length of the unused list (tests that want inodes to leave memory early: a short list drops
- * a file's inode soon after its last close). Runs before the first dentry exists. */
+/* Sizes the unused list and the hash by the machine's memory. A tree with more files than the list holds is looked
+ * up in its directories again on every pass over it (and its inodes are read again), so a fixed 1024 made every walk
+ * of a source tree a cold one. coal.dcache=N sets the length of the list instead (tests that want inodes to leave
+ * memory early: a short list drops a file's inode soon after its last close). Runs before the first dentry exists. */
 void dcache_init(void) {
-    uint64_t n;
+    uint64_t want = (uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / LRU_SHARE / ENTRY_BYTES, n;
+    unsigned buckets = HASH_MIN;
+    struct dentry **tab;
     char v[12];
 
     spinlock_init(&dcache_lock);
-    if (cmdline_get("coal.dcache", 0, v, sizeof v) && cmdline_number(v, NULL, &n) && n) lru_max = (unsigned)MIN(n, LRU_CAP);
+    if (cmdline_get("coal.dcache", 0, v, sizeof v) && cmdline_number(v, NULL, &n) && n) {
+        lru_max = (unsigned)MIN(n, LRU_CAP);
+        return;
+    }
+    want = MIN(want, LRU_CAP);
+    if (want <= LRU_MIN) return;
+    while (buckets < want / 2) buckets *= 2;
+    tab = kmalloc(buckets * sizeof(*tab));
+    if (!tab) return;                                   /* the small table and the small list still work */
+    memset(tab, 0, buckets * sizeof(*tab));
+    hash_tab = tab;
+    hash_size = buckets;
+    lru_max = (unsigned)want;
 }
 
 /* ---- inodes ----------------------------------------------------------------- */
@@ -111,7 +133,7 @@ static void lru_remove(struct dentry *d) {
 static void unhash_locked(struct dentry *d) {
     if (d->flags & D_LRU) lru_remove(d);
     if (!(d->flags & D_HASHED)) return;
-    for (struct dentry **pp = &hash_tab[d->hash % HASH_SIZE]; *pp; pp = &(*pp)->hnext)
+    for (struct dentry **pp = &hash_tab[d->hash & (hash_size - 1)]; *pp; pp = &(*pp)->hnext)
         if (*pp == d) { *pp = d->hnext; break; }
     d->hnext = NULL;
     struct dentry *p = d->parent;
@@ -125,8 +147,8 @@ static void hash_locked(struct dentry *d) {
     struct dentry *p = d->parent;
 
     d->hash = name_hash(p, d->name, strlen(d->name));
-    d->hnext = hash_tab[d->hash % HASH_SIZE];
-    hash_tab[d->hash % HASH_SIZE] = d;
+    d->hnext = hash_tab[d->hash & (hash_size - 1)];
+    hash_tab[d->hash & (hash_size - 1)] = d;
     d->seq = ++seq_counter;
     d->sib_prev = p->child_tail;
     d->sib_next = NULL;
@@ -217,7 +239,7 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len) {
     struct dentry *d;
     uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
 
-    for (d = hash_tab[h % HASH_SIZE]; d; d = d->hnext) {
+    for (d = hash_tab[h & (hash_size - 1)]; d; d = d->hnext) {
         if (d->hash == h && d->parent == parent && strlen(d->name) == len && !memcmp(d->name, name, len)) {
             if (d->flags & D_LRU) lru_remove(d);
             d->refs++;
