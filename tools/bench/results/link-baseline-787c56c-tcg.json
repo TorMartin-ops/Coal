@@ -1,0 +1,157 @@
+{
+ "git": "787c56c",
+ "dirty": true,
+ "accel": "tcg",
+ "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+ "host_cpus": 2,
+ "calls": 50,
+ "links": {
+  "default": {
+   "run_true_ms": {
+    "median": 3.82,
+    "p10": 2.901,
+    "p90": 4.422,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 9.446,
+    "p10": 8.982,
+    "p90": 11.728,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 5.426,
+    "p10": 3.955,
+    "p90": 6.612,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 11.78,
+    "p10": 9.189,
+    "p90": 14.253,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 10.563,
+    "p10": 9.988,
+    "p90": 13.248,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 4.413,
+    "p10": 3.812,
+    "p90": 6.178,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 10.782,
+    "p10": 10.165,
+    "p90": 12.257,
+    "n": 50
+   },
+   "large_bytes": 1048576,
+   "large_write_mib_s": 0.117,
+   "large_read_mib_s": 0.372,
+   "large_intact": true,
+   "link": "?"
+  },
+  "com2": {
+   "run_true_ms": {
+    "median": 3.416,
+    "p10": 2.862,
+    "p90": 4.157,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 10.165,
+    "p10": 9.022,
+    "p90": 12.855,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 4.057,
+    "p10": 3.737,
+    "p90": 4.653,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 9.736,
+    "p10": 8.962,
+    "p90": 19.023,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 11.801,
+    "p10": 10.028,
+    "p90": 14.289,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 4.051,
+    "p10": 3.617,
+    "p90": 5.229,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 11.252,
+    "p10": 10.264,
+    "p90": 22.602,
+    "n": 50
+   },
+   "large_bytes": 1048576,
+   "large_write_mib_s": 0.117,
+   "large_read_mib_s": 0.369,
+   "large_intact": true,
+   "link": "?"
+  },
+  "console": {
+   "run_true_ms": {
+    "median": 2.219,
+    "p10": 2.088,
+    "p90": 2.743,
+    "n": 50
+   },
+   "write_1k_tmpfs_ms": {
+    "median": 0.72,
+    "p10": 0.573,
+    "p90": 0.889,
+    "n": 50
+   },
+   "read_1k_tmpfs_ms": {
+    "median": 0.693,
+    "p10": 0.559,
+    "p90": 0.834,
+    "n": 50
+   },
+   "rewrite_1k_tmpfs_ms": {
+    "median": 0.771,
+    "p10": 0.652,
+    "p90": 0.944,
+    "n": 50
+   },
+   "write_1k_ext2_ms": {
+    "median": 2.065,
+    "p10": 1.862,
+    "p90": 2.552,
+    "n": 50
+   },
+   "read_1k_ext2_ms": {
+    "median": 0.604,
+    "p10": 0.543,
+    "p90": 0.727,
+    "n": 50
+   },
+   "rewrite_1k_ext2_ms": {
+    "median": 2.218,
+    "p10": 2.057,
+    "p90": 2.536,
+    "n": 50
+   },
+   "large_bytes": 8388608,
+   "large_write_mib_s": 11.054,
+   "large_read_mib_s": 14.767,
+   "large_intact": true,
+   "link": "?"
+  }
+ }
+}
