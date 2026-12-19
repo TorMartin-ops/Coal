@@ -2,13 +2,26 @@
 
 #include "sh.h"
 
+/* Every variable is on two lists: `next` runs through all of them, newest first (the order in which set, export and
+ * the environment of a program list them), `hnext` through those whose names hash to the same bucket. Lookups use
+ * the buckets: a shell with the 40 or 200 variables of a real environment pays for one short chain, not for all of
+ * them, on every $name and on every look at IFS. */
 struct var {
-    struct var *next;
+    struct var *next, *hnext;
     char *name, *val;           /* val is NULL for a variable that is only marked for export */
     int exported;
 };
 
+#define VAR_BUCKETS 128u        /* a power of two */
+
 static struct var *vars;
+static struct var *buckets[VAR_BUCKETS];
+
+static unsigned bucket_of(const char *name) {
+    unsigned h = 2166136261u;
+    for (; *name; name++) h = (h ^ (unsigned char)*name) * 16777619u;
+    return (h ^ h >> 15) & (VAR_BUCKETS - 1);
+}
 struct params pos;
 const char *sh_name = "sh";
 
@@ -35,16 +48,18 @@ char *xstrdup(const char *s) {
 }
 
 static struct var *find(const char *name) {
-    for (struct var *v = vars; v; v = v->next)
+    for (struct var *v = buckets[bucket_of(name)]; v; v = v->hnext)
         if (!strcmp(v->name, name)) return v;
     return NULL;
 }
 
 static struct var *create(const char *name) {
-    struct var *v = xmalloc(sizeof *v);
+    struct var *v = xmalloc(sizeof *v), **b = &buckets[bucket_of(name)];
     v->name = xstrdup(name);
     v->val = NULL;
     v->exported = 0;
+    v->hnext = *b;
+    *b = v;
     v->next = vars;
     return vars = v;
 }
@@ -69,9 +84,11 @@ void var_export(const char *name) {
 
 void var_unset(const char *name) {
     for (struct var **pp = &vars; *pp; pp = &(*pp)->next) {
-        struct var *v = *pp;
+        struct var *v = *pp, **hp = &buckets[bucket_of(name)];
         if (strcmp(v->name, name)) continue;
         *pp = v->next;
+        while (*hp != v) hp = &(*hp)->hnext;
+        *hp = v->hnext;
         free(v->name);
         free(v->val);
         free(v);
