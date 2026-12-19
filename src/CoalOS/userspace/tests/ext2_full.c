@@ -68,6 +68,16 @@ int main(int argc, char **argv) {
     CHECK(statfs_(g_dir, &b) == 0 && b.f_bfree < 64 && b.f_bavail <= b.f_bfree);
     CHECK(fsync(fd) == 0);                                                   /* the data that was accepted is written */
     CHECK(used_by_content(fd, got) == 0);                                    /* and reads back whole */
+    {   /* The write that was refused left nothing behind: grown over that place, the file reads zeros there. */
+        static unsigned char tail[16384];
+        long n, nz = 0;
+
+        CHECK(__sc(SYS_FTRUNCATE, fd, got + (long)sizeof tail, 0, 0, 0) == 0);
+        n = __sc(SYS_PREAD64, fd, (long)tail, (long)sizeof tail, got, 0);
+        for (long k = 0; k < n; k++) nz += tail[k] != 0;
+        CHECK(n == (long)sizeof tail && nz == 0);
+        CHECK(__sc(SYS_FTRUNCATE, fd, got, 0, 0, 0) == 0);
+    }
     CHECK(pwrite_(fd, "x", 1, got + (1 << 20)) < 0 || 1);                    /* a sparse write far away may fail, must not hang */
     CHECK(__sc(SYS_FTRUNCATE, fd, got / 2, 0, 0, 0) == 0);                   /* shrinking always works */
     close(fd);

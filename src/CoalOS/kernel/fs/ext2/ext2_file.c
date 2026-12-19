@@ -154,14 +154,17 @@ static pc_page_t *page_get(struct inode *i, uint32_t idx) {
     return p ? p : page_read(i, idx);
 }
 
-/* Page idx for a write of [in, in+n): pages that are overwritten whole, or lie behind the end, need no disk read. */
-static pc_page_t *page_for_write(struct inode *i, uint32_t idx, uint32_t in, uint32_t n) {
+/* Page idx for a write of [in, in+n): pages that are overwritten whole, or lie behind the end, need no disk read.
+ * *raw is set when the page is new and holds nothing yet (the caller is about to fill all of it). */
+static pc_page_t *page_for_write(struct inode *i, uint32_t idx, uint32_t in, uint32_t n, bool *raw) {
     pc_page_t *p = pc_find(EI(i)->sbi, (uint32_t)i->ino, idx);
 
+    *raw = false;
     if (p) return p;
     if ((uint64_t)idx * PG < (uint64_t)i->size && !(in == 0 && n == PG)) return page_read(i, idx);
     p = page_new(i, idx);
     if (p && n != PG) memset(p->data, 0, PG);
+    else if (p) *raw = true;
     return p;
 }
 
@@ -299,15 +302,26 @@ ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
         uint64_t at = (uint64_t)pos + done;
         uint32_t idx = (uint32_t)(at / PG), in = (uint32_t)(at % PG);
         size_t n = MIN(len - done, (size_t)(PG - in));
-        pc_page_t *p = page_for_write(i, idx, in, (uint32_t)n);
+        bool raw;
+        pc_page_t *p = page_for_write(i, idx, in, (uint32_t)n, &raw);
+        uint32_t mapped = 0;
 
         if (!p) { err = -ENOMEM; break; }
         for (uint32_t b = in / sbi->bs; b <= (in + (uint32_t)n - 1) / sbi->bs && !err; b++) {
             uint32_t pb;
 
             err = ext2_bmap(i, idx * bpp + b, true, &pb);
+            if (!err) mapped++;
         }
-        if (err) { pc_put(p); break; }
+        if (err) {                                          /* no room (or no disk) part of the way through the page */
+            if (raw) memset(p->data, 0, PG);                /* the page stays cached: it must not keep what the allocator left in it */
+            if (mapped) {                                   /* blocks mapped before the failure get the page's bytes, */
+                pc_mark_dirty(p);                           /* not whatever the disk held in them */
+                note_dirty(ei, idx);
+            }
+            pc_put(p);
+            break;
+        }
         memcpy(p->data + in, (const uint8_t *)buf + done, n);
         pc_mark_dirty(p);
         note_dirty(ei, idx);
