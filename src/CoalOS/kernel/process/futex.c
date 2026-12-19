@@ -11,6 +11,7 @@
  */
 #define LOG_MODULE "futex"
 #include <kernel/core/log.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/process/futex.h>
 #include <kernel/process/signal.h>
 #include <kernel/drivers/timer/clock.h>
@@ -62,7 +63,12 @@ static void hash_init(void) {
 static struct bucket *bucket_of(const struct futex_key *k) {
     uint64_t h = ((uintptr_t)k->mm ^ (k->addr >> 2)) * 0x9E3779B97F4A7C15ull;
 
-    if (!g_hash_ready) hash_init();
+    if (!RACE_BENIGN(g_hash_ready)) {               /* the first futex call of all: set up once, not by two tasks at a time */
+        uintptr_t flags = local_irq_save();
+
+        if (!g_hash_ready) hash_init();
+        local_irq_restore(flags);
+    }
     return &g_hash[h >> 58];
 }
 
