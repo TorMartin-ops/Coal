@@ -311,10 +311,19 @@ static void test_names_and_dirs(void) {
     CHECK(mkdir(P("e2"), 0755) == 0 && unlink(P("e2")) < 0 && errno == EISDIR && rmdir(P("e2")) == 0);
 }
 
+/* After a failed statfs check: the two samples, so that the log of a failure says which counter moved and by how much.
+ * `before` is the failure count taken right before that check, so that a failure of any other check prints nothing. */
+static void statfs_note(const char *when, const struct statfs *a, const struct statfs *b, int before) {
+    if (g_failures == before) return;
+    printf("  statfs %s: free blocks %ld -> %ld (change %ld), free inodes %ld -> %ld (change %ld)\n", when, (long)a->f_bfree,
+           (long)b->f_bfree, (long)b->f_bfree - (long)a->f_bfree, (long)a->f_ffree, (long)b->f_ffree,
+           (long)b->f_ffree - (long)a->f_ffree);
+}
+
 static void test_statfs_and_sync(void) {
     struct statfs a, b;
     static uint8_t buf[64 * BLK];
-    int fd;
+    int fd, before;
 
     CHECK(statfs(g_dir, &a) == 0 && a.f_type == EXT2_MAGIC && a.f_bsize == BLK && a.f_namelen == 255);
     CHECK(a.f_bfree <= a.f_blocks && a.f_bavail <= a.f_bfree && a.f_ffree <= a.f_files);
@@ -323,11 +332,15 @@ static void test_statfs_and_sync(void) {
     CHECK(fd >= 0 && write(fd, buf, sizeof buf) == (ssize_t)sizeof buf);
     CHECK(fsync(fd) == 0 && fdatasync_(fd) == 0 && syncfs_(fd) == 0);
     sync();
+    before = g_failures;
     CHECK(statfs(g_dir, &b) == 0 && a.f_bfree - b.f_bfree >= 64 && a.f_bfree - b.f_bfree <= 70 && a.f_ffree - b.f_ffree == 1);
+    statfs_note("with the 64-block file", &a, &b, before);
     CHECK(fallocate_(fd, 0, 0, 100 * BLK) == 0 || fallocate_(fd, 0, 0, 100 * BLK) == -EOPNOTSUPP);
     close(fd);
     CHECK(unlink(P("sync")) == 0);
+    before = g_failures;
     CHECK(statfs(g_dir, &b) == 0 && b.f_bfree == a.f_bfree && b.f_ffree == a.f_ffree);
+    statfs_note("after its unlink", &a, &b, before);
 }
 
 static void test_times_and_modes(void) {
