@@ -6,6 +6,7 @@
 #define SIGNAL_H
 
 #include <kernel/core/types.h>
+#include <kernel/debug/racecheck.h>
 
 /** Who sent a pending signal, for siginfo: si_code (SI_USER, SI_TKILL, SI_KERNEL) and the sender's group id. */
 struct sigsrc { int32_t code; uint32_t pid; };
@@ -80,6 +81,19 @@ uint64_t signal_ready(const struct pcb *p);
 
 /** Removes sig from the pending sets of p and its group; false if another thread took it first. */
 bool signal_claim(struct pcb *p, int sig);
+
+/* Another thread's mask of blocked signals, as it is right now. Only its owner writes it, with interrupts on; a sender reads it
+ * after it has set the pending bit, and the owner looks at the pending bits after it has changed the mask (on its way out of
+ * the system call, or with interrupts off before it sleeps): whichever comes second sees the other, so no signal that became
+ * deliverable is left without a wake-up, though this read can be of the mask before or after a change in progress. */
+#define SIGNAL_BLOCKED_NOW(t) RACE_BENIGN((t)->sig_blocked)
+
+/** The action of one signal, read or replaced as a whole. The table is shared by the threads of a process (CLONE_SIGHAND) and
+ *  sigaction() runs with interrupts on: a thread switched out between the stores of an entry left the new handler with the old
+ *  flags and restorer, and a signal delivered to another thread meanwhile used that mix (a first handler without SA_RESTORER:
+ *  the process was killed with SIGSEGV). Both sides do it with interrupts off now. */
+struct sigact signal_action_get(struct pcb *p, int sig);
+void signal_action_set(struct pcb *p, int sig, const struct sigact *act);
 
 /** Queues sig for one thread (tkill, tgkill, SIGPIPE) unless it ignores it. p must be the caller or be protected by the tasklist lock. */
 void signal_send_thread(struct pcb *p, int sig);

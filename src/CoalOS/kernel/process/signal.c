@@ -6,6 +6,7 @@
  * layer, the rest act when a thread of the group next returns to user mode.
  */
 #include <kernel/process/process.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/process/signal.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/cpu/isr_frame.h>
@@ -41,18 +42,35 @@ bool signal_pending(void) {
     return false;
 }
 
+struct sigact signal_action_get(pcb_t *p, int sig) {
+    uintptr_t flags = local_irq_save();
+    struct sigact act = p->sighand->act[sig];
+
+    local_irq_restore(flags);
+    return act;
+}
+
+void signal_action_set(pcb_t *p, int sig, const struct sigact *act) {
+    uintptr_t flags = local_irq_save();
+
+    p->sighand->act[sig] = *act;
+    local_irq_restore(flags);
+}
+
 bool signal_claim(pcb_t *p, int sig) {
     uint64_t bit = SIGBIT(sig);
 
-    if (__atomic_fetch_and(&p->pending_signals, ~bit, __ATOMIC_ACQ_REL) & bit) { p->sig_claimed = p->sig_src[sig]; return true; }
+    /* The sender is noted before the bit is set and read after it is cleared, without a lock: signals are not queued, and a second
+     * one that arrives in between replaces the first's sender. One word each. */
+    if (__atomic_fetch_and(&p->pending_signals, ~bit, __ATOMIC_ACQ_REL) & bit) { p->sig_claimed = RACE_BENIGN(p->sig_src[sig]); return true; }
     if (!(__atomic_fetch_and(&p->tg->shared_pending, ~bit, __ATOMIC_ACQ_REL) & bit)) return false;
-    p->sig_claimed = p->tg->sig_src[sig];
+    p->sig_claimed = RACE_BENIGN(p->tg->sig_src[sig]);
     return true;
 }
 
 void signal_return_to_user(isr_frame_t *regs, int restart_nr) {
     pcb_t *p = get_current_process();
-    uint64_t pending = p->pending_signals | p->tg->shared_pending;
+    uint64_t pending = RACE_BENIGN(p->pending_signals | p->tg->shared_pending);    /* atomically changed words; each signal is claimed atomically below */
 
     if (!pending) return;
     if (p->exec_kill) {                     /* execve() in another thread: leave without a word */
@@ -73,8 +91,8 @@ void signal_return_to_user(isr_frame_t *regs, int restart_nr) {
 void signal_force(int sig) {
     pcb_t *p = get_current_process();
 
-    if (p->sighand->act[sig].handler <= SIG_IGN || (p->sig_blocked & SIGBIT(sig))) {
-        p->sighand->act[sig] = (struct sigact){0};
+    if (RACE_BENIGN(p->sighand->act[sig].handler) <= SIG_IGN || (p->sig_blocked & SIGBIT(sig))) {      /* one word */
+        signal_action_set(p, sig, &(struct sigact){0});
         p->sig_blocked &= ~SIGBIT(sig);
     }
     __atomic_fetch_or(&p->pending_signals, SIGBIT(sig), __ATOMIC_ACQ_REL);
@@ -84,7 +102,7 @@ void signal_force(int sig) {
 static bool discarded(pcb_t *t, int sig) {
     int disp = signal_disposition(t, sig);
 
-    if (t->task.state != TASK_ZOMBIE && ((t->sig_blocked | t->sig_waiting) & SIGBIT(sig))) return false;
+    if (t->task.state != TASK_ZOMBIE && ((SIGNAL_BLOCKED_NOW(t) | t->sig_waiting) & SIGBIT(sig))) return false;
     return t->task.state == TASK_ZOMBIE || disp == SIGDISP_IGNORE ||
            (disp == SIGDISP_DEFAULT && (SIGBIT(sig) & IGNORED_BY_DEFAULT));
 }
@@ -96,7 +114,7 @@ void signal_send_thread_from(pcb_t *p, int sig, struct sigsrc src) {
     p->sig_src[sig] = src;
     __atomic_fetch_or(&p->pending_signals, SIGBIT(sig), __ATOMIC_ACQ_REL);
     signal_fd_notify();
-    if (!(p->sig_blocked & SIGBIT(sig)))
+    if (!(SIGNAL_BLOCKED_NOW(p) & SIGBIT(sig)))
         scheduler_wake(&p->task);           /* a blocked call returns -EINTR */
 }
 
@@ -110,7 +128,7 @@ void signal_send_group_locked_from(tgroup_t *tg, int sig, struct sigsrc src) {
     __atomic_fetch_or(&tg->shared_pending, SIGBIT(sig), __ATOMIC_ACQ_REL);
     signal_fd_notify();
     for (; t; t = t->thread_next) {
-        if (t->sig_blocked & SIGBIT(sig)) continue;
+        if (SIGNAL_BLOCKED_NOW(t) & SIGBIT(sig)) continue;
         scheduler_wake(&t->task);           /* one thread is enough: the first that takes it clears the bit */
         break;
     }

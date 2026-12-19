@@ -187,7 +187,14 @@ static struct sighand *sighand_dup(const struct sighand *src) {
     struct sighand *h = kmalloc(sizeof(*h));
 
     if (!h) return NULL;
-    if (src) *h = *src; else memset(h, 0, sizeof(*h));
+    if (src) {                          /* entry by entry what signal_action_set() writes: no half-written action reaches the copy */
+        uintptr_t flags = local_irq_save();
+
+        *h = *src;
+        local_irq_restore(flags);
+    } else {
+        memset(h, 0, sizeof(*h));
+    }
     h->refs = 1;
     return h;
 }

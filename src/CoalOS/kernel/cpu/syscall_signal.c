@@ -8,6 +8,7 @@
  */
 
 #include "syscall_internal.h"
+#include <kernel/debug/racecheck.h>
 #include <kernel/lib/string.h>
 #include <kernel/process/fpu.h>
 #include <kernel/cpu/gdt.h>
@@ -53,9 +54,9 @@ int signal_disposition(struct pcb *p, int sig) {
     uintptr_t h;
 
     if (sig == SIGKILL || sig == SIGSTOP) return SIGDISP_DEFAULT;
-    h = p->sighand->act[sig].handler;
+    h = RACE_BENIGN(p->sighand->act[sig].handler);      /* one word: the handler of before or after a sigaction() in another thread */
     if (h == SIG_IGN) return SIGDISP_IGNORE;
-    return (p->sig_blocked & SIGBIT(sig)) || h > SIG_IGN ? SIGDISP_HOLD : SIGDISP_DEFAULT;
+    return (SIGNAL_BLOCKED_NOW(p) & SIGBIT(sig)) || h > SIG_IGN ? SIGDISP_HOLD : SIGDISP_DEFAULT;
 }
 
 long sc_rt_sigaction(uint32_t sig, uintptr_t uact, uintptr_t uoact, size_t size) {
@@ -67,9 +68,13 @@ long sc_rt_sigaction(uint32_t sig, uintptr_t uact, uintptr_t uoact, size_t size)
         if (sig == SIGKILL || sig == SIGSTOP) return -EINVAL;
         if (copy_from_user(&act, (const void *)uact, sizeof(act)) != 0) return -EFAULT;
     }
-    if (uoact && copy_to_user((void *)uoact, &ps->sighand->act[sig], sizeof(act)) != 0) return -EFAULT;
+    if (uoact) {
+        struct sigact old = signal_action_get(ps, sig);
+
+        if (copy_to_user((void *)uoact, &old, sizeof(old)) != 0) return -EFAULT;
+    }
     if (uact) {
-        ps->sighand->act[sig] = (struct sigact){ act.handler, act.flags, act.restorer, act.mask };
+        signal_action_set(ps, sig, &(struct sigact){ act.handler, act.flags, act.restorer, act.mask });
         if (act.handler == SIG_IGN) {                   /* an ignored signal is discarded wherever it is pending */
             __atomic_fetch_and(&ps->pending_signals, ~SIGBIT(sig), __ATOMIC_ACQ_REL);
             __atomic_fetch_and(&ps->tg->shared_pending, ~SIGBIT(sig), __ATOMIC_ACQ_REL);
@@ -155,11 +160,16 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
 
     if (!(ready = signal_ready(p))) return;
     for (sig = 1; sig <= NSIG; sig++)
-        if ((ready & SIGBIT(sig)) && p->sighand->act[sig].handler > SIG_IGN && signal_claim(p, sig)) break;
+        if ((ready & SIGBIT(sig)) && RACE_BENIGN(p->sighand->act[sig].handler) > SIG_IGN && signal_claim(p, sig)) break;   /* a first look; the action is read whole below */
     if (sig > NSIG) return;
 
-    struct sigact act = p->sighand->act[sig];
+    struct sigact act = signal_action_get(p, sig);
     struct rt_sigframe f;
+
+    if (act.handler <= SIG_IGN) {               /* another thread changed the action between the look above and here */
+        if (act.handler == SIG_DFL) __atomic_fetch_or(&p->pending_signals, SIGBIT(sig), __ATOMIC_ACQ_REL);    /* the default action, at the next return to user mode */
+        return;
+    }
 
     if (!(act.flags & SA_RESTORER)) process_exit(SIGSEGV);     /* there is no default trampoline: Linux forces SIGSEGV here */
 
@@ -199,7 +209,7 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
         process_exit(SIGSEGV);                  /* no usable stack: Linux forces SIGSEGV */
 
     p->sig_blocked |= (act.mask | ((act.flags & SA_NODEFER) ? 0 : SIGBIT(sig))) & ~UNBLOCKABLE;
-    if (act.flags & SA_RESETHAND) p->sighand->act[sig] = (struct sigact){0};
+    if (act.flags & SA_RESETHAND) signal_action_set(p, sig, &(struct sigact){0});
     regs->rip = act.handler;
     regs->rsp = sp;
     regs->rdi = sig;

@@ -7,6 +7,7 @@
 #define LOG_MODULE "pf"
 
 #include <kernel/memory/paging.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/memory/mm.h>
 #include <kernel/process/process.h>
 #include <kernel/process/signal.h>
@@ -70,7 +71,7 @@ void page_fault_handler(isr_frame_t *regs) {
     } else if (r != VM_FAULT_OK) {
         /* Logged only when the signal kills (as Linux's show_unhandled_signals): a program that catches SIGSEGV on purpose (a guard page, a
          * probe of its own mappings) would otherwise fill the log, and the number of such faults is timing-dependent. */
-        if (p->sighand->act[SIGSEGV].handler <= SIG_IGN || (p->sig_blocked & SIGBIT(SIGSEGV))) {
+        if (RACE_BENIGN(p->sighand->act[SIGSEGV].handler) <= SIG_IGN || (p->sig_blocked & SIGBIT(SIGSEGV))) {     /* one word, for the log line only */
             char where[96];
 
             mm_describe(p->mm, addr, where, sizeof where);
