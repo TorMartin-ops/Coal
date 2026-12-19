@@ -10,6 +10,9 @@
 /** Reads the CMOS clock: Unix time in seconds, 1 s resolution. */
 uint32_t rtc_unix_time(void);
 
+/** Stops the CMOS clock (it is not read after boot), so that an emulated one keeps no timer for it. */
+void rtc_hold(void);
+
 /** Current Unix time in seconds. */
 uint32_t wall_seconds(void);
 

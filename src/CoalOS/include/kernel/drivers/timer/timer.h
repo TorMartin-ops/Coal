@@ -36,6 +36,7 @@ struct clockevent {
     const char *name;
     uint32_t max_delta_ns;              /* longest one-shot the device can count */
     void (*arm)(uint32_t delta_ns);     /* interrupt once in delta_ns; NULL: free-running 1 kHz device */
+    void (*stop)(void);                 /* no interrupt until armed again; NULL: the device cannot */
 };
 
 /** Picks the clock event device and starts the wheel. After the memory manager and idt_init(), with interrupts off. */
@@ -50,6 +51,22 @@ void clockevent_request(uint64_t abs_ns);
 /** A block request is in flight / done: while any is, the clock event fires every few hundred microseconds (test mode). */
 void clockevent_io_begin(void);
 void clockevent_io_end(void);
+
+/**
+ * Holds the clock event device still (one CPU, interrupts off): it is stopped, and until clockevent_thaw() every request and
+ * a timer interrupt that was already on its way are only noted. A halted CPU then has no timer to wake it, which under
+ * QEMU's icount means that guest time stands still until a device interrupt arrives. Returns false when the device cannot
+ * be stopped. clockevent_thaw() arms the device for the earliest event that was held back.
+ * clockevent_only() comes first, once: it stops the machine's other timers (the CMOS clock, which was read at boot, and
+ * PIT channel 0), whose emulated versions would move a halted CPU's clock; false when the clock event device is one of them.
+ */
+bool clockevent_only(void);
+bool clockevent_freeze(void);
+void clockevent_thaw(void);
+
+/** Sleeps until clock_ns() >= abs_ns, to the precision of the clock event device (the wheel counts milliseconds).
+ *  Interrupts off, like drv_wait(); not ended by signals. */
+void clock_sleep_until(uint64_t abs_ns);
 
 /** The device's interrupt handlers call this after acknowledging the interrupt. */
 void timer_interrupt(void);

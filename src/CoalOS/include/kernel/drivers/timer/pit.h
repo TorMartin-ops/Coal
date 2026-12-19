@@ -20,6 +20,10 @@ uint64_t clock_ns(void);
 /** TSC frequency in kHz from that calibration (0: no TSC); *tsc0 is the TSC value at the start of the uptime. */
 uint32_t timer_tsc_khz(uint64_t *tsc0);
 
+/** Ends channel 0's count (the calibration's, or the firmware's) so that an emulated PIT keeps no timer for it. Only when
+ *  the PIT is not the clock event device. */
+void pit_park(void);
+
 /** Nanoseconds of the PIT periodic tick count (the clock when there is no TSC). */
 uint64_t pit_tick_ns(void);
 

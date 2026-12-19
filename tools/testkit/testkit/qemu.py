@@ -21,6 +21,7 @@ from . import ext2img, load, slots
 
 DEFAULT_SHIFT = 6                  # 64 ns per instruction: the highest resolution that QEMU can record and replay
 BASE_ICOUNT = "shift=%d,sleep=off,align=off"
+IO_DELAY = ""                    # coaltest --io-delay US[:SEED]: every guest boots with coal.iodelay= (see kernel_cmdline)
 SMP = 1                          # coaltest --smp N: CPUs of every guest run (>1: multi-threaded TCG, no icount, no record/replay)
 RTC = "base=2026-01-01T00:00:00,clock=vm"
 MARKER = re.compile(r"@@COALTEST exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)")
@@ -138,6 +139,9 @@ def kernel_cmdline(spec, seed):
     words = ["root=%s" % ("hda" if spec.profile == "ide" else "vda")] + (["rootfstype=fat"] if spec.fs == "fat" else []) + [
              "coal.seed=%d" % seed,
              "coal.budget=%d" % effective_budget(spec), "coal.test=" + ",".join(spec.argv)] + list(spec.cmdline)
+    if IO_DELAY and SMP <= 1 and not any(w.startswith("coal.iodelay=") for w in words):
+        # virtio-blk requests cost a fixed guest time instead of the host's: the run no longer depends on host I/O latency
+        words.append("coal.iodelay=" + IO_DELAY)
     if spec.profile == "microvm":
         words.append("virtio_mmio.device=512@0xfeb02e00:28")
     return words

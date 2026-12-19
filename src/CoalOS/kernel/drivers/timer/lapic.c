@@ -71,6 +71,10 @@ static void arm_deadline(uint32_t delta_ns) {
     wrmsr(MSR_TSC_DEADLINE, tsc_read() + ns_to_cycles(delta_ns));
 }
 
+static void stop_oneshot(void) { wr(REG_TIMER_INIT, 0); }
+
+static void stop_deadline(void) { wrmsr(MSR_TSC_DEADLINE, 0); }
+
 static void lapic_timer_irq(isr_frame_t *frame) {
     (void)frame;
     wr(REG_EOI, 0);
@@ -95,11 +99,12 @@ static uint32_t calibrate(void) {
     return elapsed / CALIBRATE_MS;
 }
 
-static const struct clockevent *finish(const char *name, void (*arm)(uint32_t), uint32_t max_ns) {
+static const struct clockevent *finish(const char *name, void (*arm)(uint32_t), void (*stop)(void), uint32_t max_ns) {
     static struct clockevent ev;
 
     ev.name = name;
     ev.arm = arm;
+    ev.stop = stop;
     ev.max_delta_ns = max_ns;
     pic_mask(0);                        /* the PIT no longer drives anything */
     return &ev;
@@ -190,7 +195,7 @@ const struct clockevent *lapic_clockevent_init(void) {
         s_timer_lvt = LAPIC_TIMER_VECTOR | LVT_TSC_DEADLINE;
         wr(REG_LVT_TIMER, s_timer_lvt);
         asm volatile("mfence" ::: "memory");        /* the mode switch must land before the first WRMSR */
-        return finish("lapic-tsc-deadline", arm_deadline, 0xFFFFFFFFu);
+        return finish("lapic-tsc-deadline", arm_deadline, stop_deadline, 0xFFFFFFFFu);
     }
 
     khz = calibrate();
@@ -199,5 +204,5 @@ const struct clockevent *lapic_clockevent_init(void) {
     s_timer_lvt = LAPIC_TIMER_VECTOR;               /* one-shot */
     wr(REG_LVT_TIMER, s_timer_lvt);
     max_ns = div64_32(0xFFFFFFFFull << CYC_SHIFT, s_cyc_mult);
-    return finish("lapic", arm_oneshot, max_ns > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)max_ns);
+    return finish("lapic", arm_oneshot, stop_oneshot, max_ns > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)max_ns);
 }

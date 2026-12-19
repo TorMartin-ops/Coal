@@ -30,6 +30,16 @@ uint32_t rtc_unix_time(void) {
     return ((days * 24 + hour) * 60 + min) * 60 + sec;
 }
 
+/* The clock was read once at boot and is not needed again. An emulated RTC keeps a timer for its next update or alarm
+ * (QEMU: the alarm, up to a day ahead); with the divider chain held in reset (register A, DV = 11x) it counts nothing and
+ * keeps none. */
+void rtc_hold(void) {
+    uint8_t a = (uint8_t)cmos(0x0A);
+
+    outb(0x70, 0x0A);
+    outb(0x71, (uint8_t)((a & 0x0F) | 0x60));
+}
+
 uint32_t wall_seconds(void) {
     return (uint32_t)(clock_realtime_ns() / 1000000000u);
 }

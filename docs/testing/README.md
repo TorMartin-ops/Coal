@@ -116,6 +116,20 @@ Idle time and block I/O: with `sleep=off` an idle CPU that waits for the disk wo
 timer. In test mode (`coal.test=`) the kernel keeps a 200 us clock event armed while a virtio-blk request is in flight, so
 an idle step is short. `guest/ext2_test` costs 166 M instructions instead of 425 M, and the boot clock no longer jumps.
 
+What that leaves host dependent, and the switch that removes it: a virtio-blk request is finished by the host in host
+time, so how many instructions the other tasks run (or how many 200 us steps the idle clock makes) before the completion
+interrupt differs from run to run. The verdict normally does not depend on it; the guest clock, every time stamp and any
+ordering between a task and the flusher do (`guest/ext2_test` failed two checks in 11 of 12 runs for that reason until the
+kernel was fixed, with different numbers each time). With `coal.iodelay=US[:SEED]` on the kernel command line
+(`coaltest --io-delay US[:SEED]`, or `$COAL_IO_DELAY`, adds it to every guest) the driver stops the clock event device,
+hands the request to the device and halts: nothing runs and no timer moves the clock until the completion interrupt, so the
+request costs no guest time whatever the host needed. Then the caller sleeps until US microseconds after it issued the
+request (with SEED: 0..2*US, drawn per request from a generator started with SEED) and the other tasks run in that window.
+A run then repeats bit for bit, time stamps and `ns=` included, on a busy host as on an idle one, and each value is one
+interleaving of disk waits that can be swept (`--io-delay 200`, `--io-delay 100:3`, ...). Needs one CPU and the local
+APIC timer; the kernel also stops the CMOS clock and PIT channel 0, whose emulated timers would move a halted CPU's clock.
+It is off by default: without it the disk waits overlap with other tasks the way they do on real hardware.
+
 ## Outputs
 
 `coaltest` prints a table (result, runs, cases or checks counted, guest milliseconds, guest Mi-instructions, host
@@ -196,7 +210,8 @@ runs it by hand; `--keep` saves the log, the events and the image of every faili
 time to the next timer while the guest waits for host disk I/O, so under host load the budget is consumed by I/O latency (this was
 the seed-7 stall; it is not a deadlock, `coal.ext2wd=SECONDS` starts a watchdog that dumps lock owners and task wait states).
 The verdict and the printed output are identical between runs. The logged data bytes are not bit-identical, because guest
-timestamps in the inodes come from a clock that jumps with that warp. Investigated kit-wide fixes for the warp, none is clean. With `sleep=off`, QEMU advances virtual time to the next timer when every
+timestamps in the inodes come from a clock that jumps with that warp (`coal.iodelay`, above, removes that for a run that wants it).
+Kit-wide fixes on the QEMU side were investigated, none is clean. With `sleep=off`, QEMU advances virtual time to the next timer when every
 vCPU is halted, and a virtio completion is delivered by the host main loop in real time, so the guest time at which an I/O
 completes depends on host I/O latency. `blkreplay` in run mode is a pass-through and cannot order completions; record/replay
 makes it exact but needs `sleep=on`, which ties virtual time to wall time. Spinning in the guest while requests are in flight

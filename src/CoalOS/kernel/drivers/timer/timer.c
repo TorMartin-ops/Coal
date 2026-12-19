@@ -10,6 +10,8 @@
 #include <kernel/drivers/timer/timer.h>
 #include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/lapic.h>
+#include <kernel/drivers/timer/rtc.h>
+#include <kernel/drivers/wait.h>
 #include <kernel/cpu/percpu.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/lib/div64.h>
@@ -203,10 +205,16 @@ bool timer_del(struct ktimer *t) {
 
 /* ---- clock event device -------------------------------------------------------------- */
 
+static bool g_frozen;                           /* clockevent_freeze(): one CPU only, so not per CPU */
+static uint64_t g_held_ns;                      /* earliest event asked for while frozen, 0: none */
+static drv_waitq_t g_until_wq;                  /* clock_sleep_until() */
+
 void clockevent_request(uint64_t abs_ns) {
     uintptr_t flags = local_irq_save();
 
-    if (dev && dev->arm && (!armed_ns || abs_ns < armed_ns)) {
+    if (g_frozen) {
+        if (!g_held_ns || abs_ns < g_held_ns) g_held_ns = abs_ns ? abs_ns : 1;
+    } else if (dev && dev->arm && (!armed_ns || abs_ns < armed_ns)) {
         uint64_t now = clock_ns(), delta = abs_ns > now ? abs_ns - now : 0;
 
         if (delta > dev->max_delta_ns) delta = dev->max_delta_ns;
@@ -215,6 +223,40 @@ void clockevent_request(uint64_t abs_ns) {
         dev->arm((uint32_t)delta);
     }
     local_irq_restore(flags);
+}
+
+bool clockevent_only(void) {
+    if (!dev || !dev->stop) return false;                   /* the PIT is the device, or there is none yet */
+    rtc_hold();
+    pit_park();
+    return true;
+}
+
+bool clockevent_freeze(void) {
+    if (!dev || !dev->stop) return false;
+    if (!g_frozen) {
+        g_frozen = true;
+        g_held_ns = armed_ns;
+        armed_ns = 0;
+        dev->stop();
+    }
+    return true;
+}
+
+void clockevent_thaw(void) {
+    uint64_t held = g_held_ns;
+
+    if (!g_frozen) return;
+    g_frozen = false;
+    g_held_ns = 0;
+    if (held) clockevent_request(held);
+}
+
+void clock_sleep_until(uint64_t abs_ns) {
+    while (clock_ns() < abs_ns) {
+        clockevent_request(abs_ns);
+        drv_wait_uninterruptible(&g_until_wq);              /* every timer interrupt wakes the queue */
+    }
 }
 
 /* Block I/O in flight: an idle CPU that waits for the disk would otherwise sleep until the next far timer, and under
@@ -249,8 +291,13 @@ static int g_rr = -1;
 void timer_interrupt(void) {
     uint64_t now_ns = clock_ns(), now_ms = div64_32(now_ns, NS_PER_MS);
 
+    if (g_frozen) {                     /* it fired just before the device was stopped: served right after the thaw */
+        g_held_ns = 1;
+        return;
+    }
     armed_ns = 0;
     wheel_run((uint32_t)now_ms);
+    if (g_until_wq.head) drv_wake_queue(&g_until_wq);
     request_wheel(now_ms, next_due);
     if (__atomic_load_n(&g_io_inflight, __ATOMIC_ACQUIRE) > 0) clockevent_request(now_ns + IO_STEP_NS);
     if (g_rr < 0) {

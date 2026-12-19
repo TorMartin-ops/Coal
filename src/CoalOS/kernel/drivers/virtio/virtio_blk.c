@@ -10,10 +10,13 @@
 #include <kernel/drivers/virtio/virtio.h>
 #include <kernel/drivers/virtio/virtio_blk.h>
 #include <kernel/drivers/wait.h>
+#include <kernel/drivers/timer/pit.h>
 #include <kernel/drivers/timer/timer.h>
+#include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
 #include <kernel/memory/dma.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/sync/bkl.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 #include <kernel/fs/vfs/fs_errno.h>
@@ -72,6 +75,67 @@ static void blk_done(virtqueue_t *vq) {
     drv_wake_all(&b->wq);
 }
 
+/* ---- requests that take a fixed guest time (coal.iodelay=US[:SEED]) --------------------------------------------------
+ * Under QEMU's icount the guest clock is the instruction count, but a disk request is finished by the host, in host time:
+ * how many instructions other tasks run, or how many idle steps the clock makes, before the completion interrupt arrives
+ * depends on how busy the host is. So a guest that waits for the disk does not repeat exactly, and an ordering between
+ * a task and the flusher can differ from run to run.
+ * With coal.iodelay the caller does not sleep while the device works: the clock event device is stopped and the CPU halts,
+ * so no instruction runs and no timer moves the clock until the completion interrupt; the request has then cost no guest
+ * time, whatever the host needed. After that the caller sleeps until US microseconds after it issued the request, and the
+ * other tasks run in that window, as they would while a real disk works. With SEED the time of each request is drawn
+ * from 0..2*US by a generator started from SEED, so one number names one interleaving of disk waits and can be swept.
+ * One CPU only (the halted CPU holds the big kernel lock); with more CPUs, or a clock event device that cannot be
+ * stopped, requests wait the ordinary way. */
+static int g_iodelay = -1;                      /* -1: command line not read yet, 0: off, 1: on */
+static uint32_t g_iodelay_us, g_iodelay_rng;
+
+static bool iodelay_on(void) {
+    if (g_iodelay < 0) {
+        char v[32];
+        const char *end = NULL;
+        uint64_t us = 0, seed = 0;
+
+        g_iodelay = 0;
+        if (cmdline_get("coal.iodelay", 0, v, sizeof v) && cmdline_number(v, &end, &us) && us <= 10000000u) {
+            if (end && *end == ':' && cmdline_number(end + 1, NULL, &seed)) g_iodelay_rng = ((uint32_t)seed * 2654435761u) | 1;
+            g_iodelay_us = (uint32_t)us;
+            if (clockevent_only()) {
+                g_iodelay = 1;
+                LOG_INFO("every request takes %s%u us of guest time (coal.iodelay)", g_iodelay_rng ? "0 to " : "",
+                         g_iodelay_rng ? 2 * g_iodelay_us : g_iodelay_us);
+            } else {
+                LOG_WARN("coal.iodelay needs the local APIC timer: ignored");
+            }
+        }
+    }
+    return g_iodelay > 0 && g_ncpus <= 1;
+}
+
+static uint64_t iodelay_next_ns(void) {
+    uint32_t x = g_iodelay_rng;
+
+    if (!x) return (uint64_t)g_iodelay_us * 1000;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;                /* xorshift32 */
+    g_iodelay_rng = x ? x : 1;
+    return (uint64_t)(x % (2 * g_iodelay_us + 1)) * 1000;
+}
+
+/* Hands the request to the device and waits for it with the clock held still, then lets the request's guest time pass.
+ * Interrupts are off. The clock event device is stopped before the device hears of the request, and a timer interrupt
+ * that had fired just before is taken in a window of its own: during the wait the completion is then the only interrupt,
+ * and the CPU executes the same instructions whether it arrives before the halt or long after. */
+static void issue_fixed(virtio_blk_t *b, const struct blk_request *req) {
+    uint64_t issued_ns = clock_ns();
+
+    clockevent_freeze();
+    asm volatile("sti; nop; cli" ::: "memory");
+    vq_kick(b->vq);
+    while (!req->done && !vq_broken(b->vq)) asm volatile("sti; hlt; cli" ::: "memory");     /* the queue interrupt sets req->done */
+    clockevent_thaw();
+    if (scheduler_is_ready() && g_iodelay_us) clock_sleep_until(issued_ns + iodelay_next_ns());
+}
+
 /* Issues one request (header + data + status) and sleeps until the device is done with it. */
 static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t *data, unsigned nd) {
     struct blk_request *req = dma_kmalloc(sizeof(*req));  /* kernel stacks are not direct mapped: no DMA from them */
@@ -89,10 +153,14 @@ static int submit(virtio_blk_t *b, uint32_t type, uint64_t sector, const vq_sg_t
     while ((rc = vq_add(b->vq, sg, type == T_OUT ? n - 1 : 1, type == T_OUT ? 1 : n - 1, req)) == -ENOSPC)
         drv_wait_uninterruptible(&b->wq);                   /* ring full: wait for a completion */
     if (rc == 0) {
-        vq_kick(b->vq);
-        clockevent_io_begin();
-        while (!req->done && !vq_broken(b->vq)) drv_wait_uninterruptible(&b->wq);    /* the device owns req until it completes */
-        clockevent_io_end();
+        if (iodelay_on()) {
+            issue_fixed(b, req);
+        } else {
+            vq_kick(b->vq);
+            clockevent_io_begin();
+            while (!req->done && !vq_broken(b->vq)) drv_wait_uninterruptible(&b->wq);    /* the device owns req until it completes */
+            clockevent_io_end();
+        }
     }
     local_irq_restore(fl);
 

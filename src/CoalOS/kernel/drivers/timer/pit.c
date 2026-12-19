@@ -143,6 +143,15 @@ static void pit_arm(uint32_t delta_ns) {
     outb(PIT_CH0, (uint8_t)(count >> 8));
 }
 
+/* Channel 0 is still counting down the 54 ms of the calibration, or what the firmware left: an emulated PIT keeps a timer
+ * for the moment its output changes. A one-shot of one count ends at once and leaves nothing behind. Not for a PIT that
+ * is the clock event device. */
+void pit_park(void) {
+    outb(PIT_CMD, PIT_CMD_CH0_ONESHOT);
+    outb(PIT_CH0, 1);
+    outb(PIT_CH0, 0);
+}
+
 static void pit_ack(void) {
     if (!s_tsc_khz) s_pit_ticks++;      /* periodic mode: the interrupt is the clock */
     pic_send_eoi(0);
@@ -154,8 +163,8 @@ static void pit_irq(isr_frame_t *frame) {
     timer_interrupt();
 }
 
-static const struct clockevent pit_oneshot = { "pit", PIT_ONESHOT_MAX_NS, pit_arm };
-static const struct clockevent pit_periodic = { "pit-periodic", 0, NULL };
+static const struct clockevent pit_oneshot = { "pit", PIT_ONESHOT_MAX_NS, pit_arm, NULL };
+static const struct clockevent pit_periodic = { "pit-periodic", 0, NULL, NULL };
 
 const struct clockevent *pit_clockevent_init(void) {
     const uint16_t divisor = (uint16_t)(PIT_BASE_HZ / 1000);

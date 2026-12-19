@@ -36,6 +36,23 @@ class DirLock(unittest.TestCase):
         self.assertEqual(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True).returncode, 0)
 
 
+class IoDelay(unittest.TestCase):
+    """--io-delay puts coal.iodelay= on every guest's command line; a test's own setting wins, and several CPUs get none."""
+
+    def tearDown(self):
+        qemu.IO_DELAY, qemu.SMP = "", 1
+
+    def test_command_line(self):
+        spec = qemu.GuestSpec(argv=["/usr/bin/hello"])
+        self.assertFalse(any("iodelay" in w for w in qemu.kernel_cmdline(spec, 1)))
+        qemu.IO_DELAY = "200:3"
+        self.assertIn("coal.iodelay=200:3", qemu.kernel_cmdline(spec, 1))
+        own = qemu.GuestSpec(argv=["/usr/bin/hello"], cmdline=["coal.iodelay=1000:2"])
+        self.assertEqual([w for w in qemu.kernel_cmdline(own, 1) if "iodelay" in w], ["coal.iodelay=1000:2"])
+        qemu.SMP = 2
+        self.assertFalse(any("iodelay" in w for w in qemu.kernel_cmdline(spec, 1)))
+
+
 class SlotDir(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

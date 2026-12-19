@@ -39,6 +39,10 @@ def parse(argv):
                     "deterministic, so verdicts only: no replay, no output comparison, no VM snapshots")
     ap.add_argument("--smp-profile", action="store_true", help="every guest test (and debug/guests_panic_mode) with --smp N (2 unless "
                     "given), verdicts only; the CI exclusions (network, bench, long...) apply")
+    ap.add_argument("--io-delay", metavar="US[:SEED]", default=os.environ.get("COAL_IO_DELAY", ""),
+                    help="guests boot with coal.iodelay=US[:SEED]: a virtio-blk request costs US microseconds of guest time (with SEED: "
+                    "0..2*US, drawn per request) whatever the host needs for it, so a run that waits for the disk repeats exactly; "
+                    "different values give different, repeatable interleavings of disk waits with the other tasks")
     ap.add_argument("--accel", choices=("auto", "tcg", "kvm"), default=os.environ.get("COAL_ACCEL") or "auto",
                     help="kvm is fast but not repeatable: determinism checks and replay are off. auto (the default, or "
                     "$COAL_ACCEL): kvm when /dev/kvm is usable, except for --ci, which stays deterministic on tcg")
@@ -216,6 +220,7 @@ def main(argv=None):
     if args.smp_profile and args.smp == 1:
         args.smp = 2
     tests = select(args, all_suites)
+    qemu.IO_DELAY = args.io_delay
     if args.smp > 1:
         qemu.SMP = args.smp
         args.no_record = True
