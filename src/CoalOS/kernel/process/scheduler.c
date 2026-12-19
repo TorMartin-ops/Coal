@@ -540,7 +540,7 @@ __attribute__((no_sanitize("thread"))) bool scheduler_racecheck_others(void) {  
 void yield(void) {
     tcb_t *t = g_current;
 
-    if (g_started && t != IDLE) {                  /* go behind the others: give up the rest of the slice */
+    if (g_started && !IS_IDLE(t)) {                /* go behind the others: give up the rest of the slice (no this_cpu(): interrupts are on) */
         uintptr_t flags;
         struct runq *q = this_rq_lock_irqsave(&flags);
 
@@ -808,7 +808,7 @@ void scheduler_charge_current(void) {
     uintptr_t flags;
     tcb_t *cur = g_current;
 
-    if (!g_started || cur == IDLE) return;
+    if (!g_started || IS_IDLE(cur)) return;         /* not `== IDLE`: that reads this CPU's number, and interrupts are on */
     struct runq *q = this_rq_lock_irqsave(&flags);
 
     if (update_curr(q, cur, clock_ns()) && queued(q)) set_need_resched(true);
