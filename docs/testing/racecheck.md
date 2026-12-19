@@ -76,9 +76,13 @@ Kernel command line: `coal.race=warn|panic|off` (default warn: report and go on)
 `coal.racemax=N`. The counters are printed at power-off (`RACE-STAT:`).
 
 `debug/racecheck` in the test kit runs a fixed selection at seed 1 (`tools/sanitizers/kit.py race`, eleven guests, about a
-minute after the build). Before the fixes that came with the checker it failed with reports about the FPU owner, the
-process CPU clock, signal actions and the mount table; it is the regression test for those that have no test of their
-own on the release kernel.
+minute after the build). On the tree with the fixes that came with the checker taken out it fails with reports about
+the FPU owner (percpu and preempt in `fpu_release`), the idle-task comparisons (percpu in `yield` and
+`scheduler_charge_current`), the process CPU clock (preempt, interrupt and changed in `clock_read` and `sc_getrusage`
+against `rlimit_charge`), the mount table (preempt: `vfs_mount`/`vfs_umount` against `vfs_sync`, and a kernel panic in
+`vfs_sync` on the freed super block) and the futex set-up (preempt in `spinlock_init_at` on `g_hash`). It is the
+regression test for those that have no test of their own on the release kernel. The signal-action race is not reported
+at seed 1; its test is `threads/sig_install` on the release kernel.
 
 ## Reading a report
 

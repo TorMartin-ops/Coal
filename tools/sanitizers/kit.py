@@ -3,6 +3,7 @@
 
   kit.py guests              every guest test program on the debug kernel, sanitizers in panic mode
   kit.py selftest            the 21 deliberate bugs, each must be reported
+  kit.py race                the preemption race checker's kernel on a selection of thread tests (docs/testing/racecheck.md)
   kit.py fuzz [SECONDS]      fixed-seed fuzz run from the committed seed corpus; fails on a finding not in known_crashes.txt
   kit.py nightly [MINUTES]   a longer campaign in 9 minute chunks (takes the host slot itself, per chunk)
 
@@ -75,6 +76,20 @@ def selftest():
     return 0 if d.get("passed") else 1
 
 
+# Tests in which tasks meet in the kernel and that finish on the checker's kernel (those that calibrate a sweep on time do not).
+RACE_SELECT = ("thr_pthread_musl,thr_torture_musl,pipe_writers_musl,futex_fork_musl,sig_corner_musl,sched_migrate_glibc,poll_wake_musl,"
+               "sync_umount_musl,sig_install_musl,preempt_model_musl,cpu_clock_musl")
+
+
+def race():
+    """The race checker's kernel ($COAL_RACE_BUILD, default build/race) on tests in which tasks meet in the kernel, seed 1. Fails on a
+    report that tools/sanitizers/racecheck_known.txt does not list, and on a guest without a result."""
+    d = os.environ.get("COAL_RACE_BUILD") or os.path.join(REPO, "build", "race")
+    out = tempfile.mkdtemp(prefix="coalrace-")
+    return subprocess.call([sys.executable, os.path.join(HERE, "racecheck.py"), "run", d, "--out", out,
+                            "--select", os.environ.get("COAL_RACE_SELECT", RACE_SELECT)])
+
+
 def fuzz(seconds):
     out = tempfile.mkdtemp(prefix="coalfuzz-")
     fz = os.path.join(REPO, "tools", "fuzz")
@@ -98,6 +113,8 @@ if __name__ == "__main__":
         sys.exit(guests())
     if cmd == "selftest":
         sys.exit(selftest())
+    if cmd == "race":
+        sys.exit(race())
     if cmd == "fuzz":
         sys.exit(fuzz(int(arg or 300)))
     if cmd == "nightly":
