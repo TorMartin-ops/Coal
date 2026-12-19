@@ -458,8 +458,9 @@ int mkfifo_main(int argc, char **argv) {
 
 int rmdir_main(int argc, char **argv) {
     int rc = 0;
-    if (argc < 2) return cb_usage("DIRECTORY...");
-    for (int i = 1; i < argc; i++)
+    while (getopt(argc, argv, "") != -1) return 1;      /* no options; "--" ends them */
+    if (optind == argc) return cb_usage("DIRECTORY...");
+    for (int i = optind; i < argc; i++)
         if (rmdir(argv[i]) < 0) rc = cb_err("failed to remove", argv[i]);
     return rc;
 }

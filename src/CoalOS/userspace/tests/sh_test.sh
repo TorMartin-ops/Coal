@@ -178,6 +178,33 @@ t printf-file 'a-1|b-2|'              'printf "%s-%d\n" a 1 b 2 > p1; cat p1'
 t printf-sub  '[07]|'                 'x=$(printf "%02d" 7); echo "[$x]"'
 t pwd-redir   '/tmp|'                 'cd /tmp; pwd > '"$T"'/pw; cat '"$T"'/pw'
 
+# --- mkdir and rmdir run inside the shell when PATH has no program of that name (statuses only: the wording of
+#     the messages differs between implementations)
+t mkdir-status 'rc=0|rc=1|d|'         'mkdir md1; echo rc=$?; mkdir md1 2>/dev/null; echo rc=$?; [ -d md1 ] && echo d'
+t mkdir-p      'rc=0|rc=0|d|'         'mkdir -p mp/a/b; echo rc=$?; mkdir -p mp/a/b; echo rc=$?; [ -d mp/a/b ] && echo d'
+t mkdir-many   'rc=1|d|d|'            'mkdir mm1; mkdir mm1 mm2 mm3 2>/dev/null; echo rc=$?; [ -d mm2 ] && echo d; [ -d mm3 ] && echo d'
+t mkdir-dashes 'rc=0|d|rc=0|gone|'    'mkdir -- -md; echo rc=$?; [ -d ./-md ] && echo d; rmdir -- -md; echo rc=$?; [ -d ./-md ] || echo gone'
+t mkdir-badopt 'rc=1|none|rc=0|d|'    'mkdir -Q mq 2>/dev/null; echo rc=$?; [ -e mq ] || echo none; mkdir -p mq2; echo rc=$?; [ -d mq2 ] && echo d'
+t mkdir-noarg  'rc=1|rc=1|'           'mkdir 2>/dev/null; echo rc=$?; rmdir 2>/dev/null; echo rc=$?'
+t mkdir-redir  'failed|none|after|'   'mkdir mr 2>/dev/null > /nonexistent/dir/f || echo failed; [ -e mr ] || echo none; echo after'
+t mkdir-out    'd|kept|'              'mkdir mo > mo.out 2>&1; [ -d mo ] && echo d; [ -s mo.out ] || echo kept'
+t mkdir-pipe   'd|d|d|'               'mkdir mk1 | cat; [ -d mk1 ] && echo d; (mkdir mk2); [ -d mk2 ] && echo d; mkdir mk3 & wait; [ -d mk3 ] && echo d'
+t mkdir-assign '[]|d|'                'X=1 mkdir ma; echo "[$X]"; [ -d ma ] && echo d'
+t mkdir-sete   'one|'                 'set -e; mkdir ms; echo one; mkdir ms 2>/dev/null; echo two'
+t mkdir-cond   'no|yes|'              'mkdir mc; if mkdir mc 2>/dev/null; then echo yes; else echo no; fi; mkdir mc2 && echo yes'
+t rmdir-status 'rc=0|gone|rc=1|rc=1|d|' 'mkdir rd1 rd2; echo x > rd2/f; rmdir rd1; echo rc=$?; [ -e rd1 ] || echo gone; rmdir rd2 2>/dev/null; echo rc=$?; rmdir nodir 2>/dev/null; echo rc=$?; [ -d rd2 ] && echo d'
+t rmdir-badopt 'rc=1|d|'              'mkdir rb; rmdir -Q rb 2>/dev/null; echo rc=$?; [ -d rb ] && echo d'
+mkdir pb pb2
+printf '#!/bin/sh\necho "mine $*"\nexit 7\n' > pb/mkdir
+cp pb/mkdir pb/rmdir
+cp pb/mkdir pb2/mkdir
+chmod +x pb/mkdir pb/rmdir
+chmod -x pb2/mkdir
+t mkdir-path   'mine -p px|rc=7|none|mine px|rc=7|' 'PATH=$PWD/pb:$PATH; mkdir -p px; echo rc=$?; [ -e px ] || echo none; rmdir px; echo rc=$?'
+t mkdir-path-x 'rc=0|d|'              'PATH=$PWD/pb2:$PATH; mkdir py; echo rc=$?; [ -d py ] && echo d'
+t mkdir-path-late 'rc=0|mine pz2|rc=7|' 'mkdir pz; echo rc=$?; PATH=$PWD/pb:$PATH; mkdir pz2; echo rc=$?'
+t mkdir-slash  'mine sl|rc=7|'        'pb/mkdir sl; echo rc=$?'
+
 # --- set -e and set -x
 t errexit     ''                      'set -e; false; echo not'
 t errexit-or  'ok|'                   'set -e; false || true; echo ok'

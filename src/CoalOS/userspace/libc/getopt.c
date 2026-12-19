@@ -7,6 +7,10 @@ int optind = 1, opterr = 1, optopt;
 
 int getopt(int argc, char *const argv[], const char *opts) {
     static int pos;
+    if (optind == 0) {                  /* the caller starts on a new argument vector (as in glibc) */
+        optind = 1;
+        pos = 0;
+    }
     if (!pos) {
         if (optind >= argc || argv[optind][0] != '-' || !argv[optind][1]) return -1;
         if (!strcmp(argv[optind], "--")) { optind++; return -1; }

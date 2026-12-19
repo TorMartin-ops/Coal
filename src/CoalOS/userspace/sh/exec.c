@@ -512,6 +512,51 @@ static const struct builtin *find_builtin(const char *name) {
     return NULL;
 }
 
+/* Applets that the shell runs itself, without a process, when no program of that name is on PATH (where the shell
+ * would otherwise start /bin/coalbox for them). They are the ones that cannot run for long, never read input and
+ * leave nothing behind in the process: one or a few system calls per operand. busybox ash does the same with its
+ * NOFORK applets; a program of the same name in a PATH directory still wins, as it does over the coalbox applet. */
+extern const char *prog;                                        /* coalbox/cb.c: the name in the applet's messages */
+int mkdir_main(int argc, char **argv);                          /* coalbox/files.c */
+int rmdir_main(int argc, char **argv);
+
+static const struct builtin inproc[] = { { "mkdir", mkdir_main }, { "rmdir", rmdir_main } };
+
+/* An executable regular file called name in a directory of PATH. */
+static int on_path(const char *name) {
+    const char *path = var_get("PATH");
+    size_t nl = strlen(name);
+    if (!path) path = "/bin:/usr/bin";
+    while (*path) {
+        const char *e = strchr(path, ':');
+        size_t dl = e ? (size_t)(e - path) : strlen(path);
+        char buf[512];
+        struct stat st;
+        if (dl + nl + 2 <= sizeof buf) {
+            memcpy(buf, path, dl);
+            buf[dl] = '/';
+            memcpy(buf + dl + 1, name, nl + 1);
+            if (stat(buf, &st) == 0 && S_ISREG(st.st_mode) && access(buf, X_OK) == 0) return 1;
+        }
+        path += dl + (e != NULL);
+    }
+    return 0;
+}
+
+static const struct builtin *find_inproc(const char *name) {
+    for (unsigned i = 0; i < sizeof inproc / sizeof *inproc; i++)
+        if (!strcmp(name, inproc[i].name)) return on_path(name) ? NULL : &inproc[i];
+    return NULL;
+}
+
+static int run_inproc(const struct builtin *a, int argc, char **argv) {
+    prog = a->name;
+    optind = 0;                                                 /* getopt starts over */
+    int st = a->fn(argc, argv);
+    fflush(stdout);
+    return st;
+}
+
 /* ------------------------------------------------------------ simple commands */
 
 static int is_assignment(const char *w) {
@@ -621,7 +666,8 @@ static int run_simple(struct node *n, int forked) {
     struct func *f = NULL;
     for (f = funcs; f && strcmp(f->name, name); f = f->next) {}
     const struct builtin *b = f ? NULL : find_builtin(name);
-    if (f || b) {
+    const struct builtin *a = f || b ? NULL : find_inproc(name);
+    if (f || b || a) {
         struct saved sv[MAXRD];
         struct tmpvar *tv = xmalloc((size_t)(ia + 1) * sizeof *tv);
         int nsv = 0, ntv = assign_temp(n, ia, tv);
@@ -629,7 +675,7 @@ static int run_simple(struct node *n, int forked) {
             st = 1;
         } else {
             fflush(stdout);
-            st = f ? call_func(f, &argv) : b->fn(argv.n, argv.v);
+            st = f ? call_func(f, &argv) : b ? b->fn(argv.n, argv.v) : run_inproc(a, argv.n, argv.v);
         }
         if (b && b->fn == b_exec && argv.n == 1 && !st) {   /* exec with only redirections: they stay */
             for (int i = 0; i < nsv; i++) if (sv[i].copy >= 0) close(sv[i].copy);
