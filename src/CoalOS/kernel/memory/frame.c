@@ -9,6 +9,7 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 #include <kernel/lib/assert.h>
+#include <kernel/debug/racecheck.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #define LOG_MODULE "frame"
@@ -31,8 +32,8 @@ static inline unsigned zone_of_phys(uintptr_t phys) { return phys >= ZONE_HIGH_S
 /* Take a pool frame; only a lowmem one if `low` (page tables must be reachable). */
 static uintptr_t pool_pop(bool low) {
     uintptr_t phys = 0;
-    if (!g_pool_n)
-        return 0;                       /* the common case when busy: no lock */
+    if (!RACE_BENIGN(g_pool_n))
+        return 0;                       /* the common case when busy: no lock (a look; the count is read again under it) */
     uintptr_t flags = spinlock_acquire_irqsave(&g_pool_lock);
     if (g_pool_n && (!low || g_pool[g_pool_n - 1] < ZONE_HIGH_START_PHYS)) {
         phys = g_pool[--g_pool_n];
@@ -47,8 +48,8 @@ static void clear_frame(uintptr_t phys) {
 }
 
 bool frame_refill_zeroed(void) {
-    if (g_pool_n >= ZERO_POOL || buddy_free_pages_count(ZONE_LOW) + buddy_free_pages_count(ZONE_HIGH) < POOL_RESERVE)
-        return false;
+    if (RACE_BENIGN(g_pool_n) >= ZERO_POOL || buddy_free_pages_count(ZONE_LOW) + buddy_free_pages_count(ZONE_HIGH) < POOL_RESERVE)
+        return false;                   /* a look without the lock; the frame is only kept if there is room under it */
     uintptr_t phys = buddy_alloc_page_user();
     if (!phys)
         return false;
@@ -80,12 +81,16 @@ struct ftrack {
 };
 static struct ftrack g_ft[FT_PAGES];
 
+/* The history is a diagnostic kept without a lock (two tasks that drop references to one shared frame can interleave their
+ * entries): the race checker does not look at it. */
 static void ft_alloc(uintptr_t phys) {
     uintptr_t i = phys >> 12;
 
     if (i < FT_PAGES) {
+        racecheck_off();
         g_ft[i].n_alloc = (uint8_t)ksan_capture(g_ft[i].alloc, FT_DEPTH);
         g_ft[i].n_put[0] = g_ft[i].n_put[1] = 0;
+        racecheck_on();
     }
 }
 
@@ -95,11 +100,13 @@ static void ft_put(uintptr_t phys, uint16_t old) {
     if (i < FT_PAGES) {
         struct ftrack *t = &g_ft[i];
 
+        racecheck_off();
         memcpy(t->put[1], t->put[0], sizeof t->put[0]);
         t->n_put[1] = t->n_put[0];
         t->old_put[1] = t->old_put[0];
         t->n_put[0] = (uint8_t)ksan_capture(t->put[0], FT_DEPTH);
         t->old_put[0] = old;
+        racecheck_on();
     }
 }
 

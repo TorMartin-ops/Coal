@@ -239,4 +239,6 @@ void buddy_free_pages(uintptr_t phys) {
 }
 
 size_t buddy_total_pages(unsigned zone) { return g_zone_pages[zone]; }
-size_t buddy_free_pages_count(unsigned zone) { return g_zone_free[zone]; }
+/* Read without the lock: one word, for decisions that tolerate a count that is one allocation old (refill the zero pool, call
+ * the OOM killer, /proc/meminfo). */
+size_t buddy_free_pages_count(unsigned zone) { return RACE_BENIGN(g_zone_free[zone]); }

@@ -4,6 +4,7 @@
  */
 
 #include <kernel/memory/mm.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/mapcache.h>
@@ -932,7 +933,13 @@ bool mm_access_ok(mm_struct_t *mm, uintptr_t addr, size_t len, bool write, bool 
         if (populate) {
             for (uintptr_t p = PAGE_ALIGN_DOWN(a); p < seg_end; p += PAGE_SIZE) {
                 pte_t *pte = paging_pte(mm->pgd_phys, p, false);
-                if ((!pte || !(*pte & PAGE_PRESENT) || (write && !(*pte & PAGE_RW))) &&
+                /* A look without mm->lock, only to decide whether fault_page() has to be called; fault_page() decides under
+                 * the lock. Another thread may change or unmap the page right after either way (the lock would not keep the
+                 * answer true once it is dropped): callers that need the page to stay look again under the lock (user_byte,
+                 * mm_poke), and a copy that finds it gone faults and is handled. */
+                pte_t seen = pte ? RACE_BENIGN(*pte) : 0;
+
+                if ((!(seen & PAGE_PRESENT) || (write && !(seen & PAGE_RW))) &&
                     fault_page(mm, p, write, false, false) != VM_FAULT_OK)
                     return false;
             }
