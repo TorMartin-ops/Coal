@@ -302,6 +302,7 @@ struct mount {
     struct super_block *sb;
     struct dentry *root;
     int            refs;                /* paths (open files, working directories) inside it */
+    int            syncers;             /* sync and shutdown calls into its file system right now (dcache_lock) */
     bool           used;
     bool           dying;
     char           path[48];            /* for /proc/mounts */

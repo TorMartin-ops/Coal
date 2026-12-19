@@ -26,6 +26,7 @@
 static vfs_driver_t *drivers[MAX_DRIVERS];
 static struct mount mounts[MAX_MOUNTS];
 static mutex_t mount_mutex;
+static drv_waitq_t sync_wq;                   /* a umount waits here for the syncs in its file system (mount.syncers) */
 static uint32_t next_dev = 8;
 mutex_t vfs_rename_lock;
 
@@ -52,15 +53,22 @@ static vfs_driver_t *find_driver(const char *name) {
 
 /* ---- mounts ------------------------------------------------------------------ */
 
+/* The look at a mount and the read of its super block are one step under dcache_lock, the lock umount marks a mount dying
+ * under: with interrupts on in between, a umount could free the super block first. */
 bool vfs_mount_next(unsigned *cursor, const char **path, const char **dev, const char **fs_name, const char **opts) {
     for (; *cursor < MAX_MOUNTS; (*cursor)++) {
         const struct mount *m = &mounts[*cursor];
+        uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+        bool live = m->used && !m->dying;
 
-        if (!m->used || m->dying) continue;
-        *path = m->path;
-        *dev = m->dev;
-        *fs_name = m->sb->drv->fs_name;
-        *opts = m->opts;
+        if (live) {
+            *path = m->path;
+            *dev = m->dev;
+            *fs_name = m->sb->drv->fs_name;
+            *opts = m->opts;
+        }
+        spinlock_release_irqrestore(&dcache_lock, fl);
+        if (!live) continue;
         (*cursor)++;
         return true;
     }
@@ -116,7 +124,9 @@ int vfs_mount(const char *target, const char *fs_name, const char *device, const
     d_instantiate(rd, ri, false);                       /* the one reference the mount holds */
     sb->root = rd;
 
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);      /* the slot is free, but sync_get() looks at it under this lock */
     memset(m, 0, sizeof(*m));
+    spinlock_release_irqrestore(&dcache_lock, fl);
     m->sb = sb;
     m->root = rd;
     strncpy(m->dev, device ? device : "", sizeof(m->dev) - 1);
@@ -131,7 +141,7 @@ int vfs_mount(const char *target, const char *fs_name, const char *device, const
         if (d_path(&nd.path, m->path, sizeof(m->path)) < 0) strcpy(m->path, "?");
         m->parent = nd.path.mnt;                        /* the walk's references move to the mount */
         m->mountpoint = nd.path.dentry;
-        uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+        fl = spinlock_acquire_irqsave(&dcache_lock);
         nd.path.dentry->mounted = m;
         m->used = true;
         spinlock_release_irqrestore(&dcache_lock, fl);
@@ -165,6 +175,13 @@ int vfs_umount(const char *target) {
     spinlock_release_irqrestore(&dcache_lock, fl);
     path_put(&nd.path);
     if (rc < 0) goto out;
+    fl = spinlock_acquire_irqsave(&dcache_lock);        /* a sync that took the mount before it was marked dying ends first */
+    while (m->syncers) {
+        spinlock_release(&dcache_lock);
+        drv_wait_uninterruptible(&sync_wq);             /* interrupts stay off from the look to the sleep */
+        spinlock_acquire(&dcache_lock);
+    }
+    spinlock_release_irqrestore(&dcache_lock, fl);
 
     sb = m->sb;
     dcache_purge_sb(sb);
@@ -182,10 +199,35 @@ int vfs_umount(const char *target) {
     if (sb->drv->kill_sb) sb->drv->kill_sb(sb);         /* drops what the tree pins */
     dput(m->root);
     kfree(sb);
+    fl = spinlock_acquire_irqsave(&dcache_lock);        /* the slot is free: sync_get() and vfs_mount_next() look under this lock */
     m->used = false;
+    spinlock_release_irqrestore(&dcache_lock, fl);
 out:
     mutex_unlock(&mount_mutex);
     return rc;
+}
+
+/* sync(2), the flusher thread and shutdown call into every mounted file system. A mount is taken with a count (syncers) in the
+ * same step as the look at it (used, not dying), under dcache_lock; umount marks the mount dying under that lock and waits for
+ * the count to fall to zero before it frees anything. Without that, a umount ran to its end between the look and the call,
+ * with interrupts on: the call read the driver and its context through the freed super block. Neither side holds the mount
+ * mutex for it, so a task that mounts and unmounts in a loop cannot keep sync (and the flusher) out, and a sync in progress
+ * delays only the umount of the one file system it is in. */
+static bool sync_get(struct mount *m) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+    bool live = m->used && !m->dying;
+
+    if (live) m->syncers++;
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    return live;
+}
+
+static void sync_put(struct mount *m) {
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+    bool wake = --m->syncers == 0 && m->dying;
+
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    if (wake) drv_wake_all(&sync_wq);
 }
 
 void vfs_sync(void) {
@@ -193,7 +235,9 @@ void vfs_sync(void) {
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct mount *m = &mounts[i];
 
-        if (m->used && !m->dying && m->sb->drv->sync && m->sb->ctx) m->sb->drv->sync(m->sb->ctx);
+        if (!sync_get(m)) continue;
+        if (m->sb->drv->sync && m->sb->ctx) m->sb->drv->sync(m->sb->ctx);
+        sync_put(m);
     }
 }
 
@@ -203,7 +247,9 @@ void vfs_shutdown(void) {
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct mount *m = &mounts[i];
 
-        if (m->used && !m->dying && m->sb->drv->shutdown && m->sb->ctx) m->sb->drv->shutdown(m->sb->ctx);
+        if (!sync_get(m)) continue;
+        if (m->sb->drv->shutdown && m->sb->ctx) m->sb->drv->shutdown(m->sb->ctx);
+        sync_put(m);
     }
 }
 
