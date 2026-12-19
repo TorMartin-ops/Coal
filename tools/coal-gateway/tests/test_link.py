@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from coal_gateway import machine as machine_mod  # noqa: E402
-from coal_gateway.agent import AgentClient, wait_any_ready  # noqa: E402
+from coal_gateway.agent import AgentClient, scaled, wait_any_ready  # noqa: E402
 from coal_gateway.frames import Decoder  # noqa: E402
 from coal_gateway.machine import DEFAULT_VIRTIO, Machine, holds_back, parse_virtio  # noqa: E402
 from coal_gateway.transport import parse_address  # noqa: E402
@@ -124,7 +124,7 @@ class LinkChoice(unittest.TestCase):
         guests, clients = self.pair(False, True)
         t = time.monotonic()
         self.assertIs(wait_any_ready(clients, 5), clients[1])
-        self.assertLess(time.monotonic() - t, 0.25)          # one round is 0.3 s: the answer came inside the first
+        self.assertLess(time.monotonic() - t, scaled(0.25))  # one round is scaled(0.3): the answer came inside the first
 
     def test_a_guest_that_answers_late_is_found(self):
         guests, clients = self.pair(False, True, delay=0.8)
@@ -135,7 +135,9 @@ class LinkChoice(unittest.TestCase):
         guests, clients = self.pair(False, False)
         t = time.monotonic()
         self.assertIsNone(wait_any_ready(clients, 0.7))
-        self.assertLess(time.monotonic() - t, 3)
+        # The wait and its rounds stretch with $COAL_TIMEOUT_SCALE, so the bound does too: the 0.7 s, the round that
+        # was running when it ended, and a second of slack. A fixed 3 s failed at a scale of about 3.7.
+        self.assertLess(time.monotonic() - t, scaled(0.7) + scaled(0.3) + scaled(1.0))
         self.assertEqual(clients[0].pending, {})
 
     def test_a_dead_guest_ends_the_wait(self):
