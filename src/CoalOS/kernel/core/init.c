@@ -39,6 +39,7 @@
 #include <kernel/lib/string.h>
 #include <kernel/lib/assert.h>
 #include <kernel/debug/ksan.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/memory/kfence.h>
 
 #define INIT_PATH "/sbin/init"
@@ -101,6 +102,7 @@ void kernel_main_init(uint32_t magic, uintptr_t boot_info) {
     boot_info_memmap(magic, boot_info, &map);
     memory_init(&map);
     ksan_init();
+    racecheck_init();
 #ifdef COAL_DEBUG_KERNEL
     kfence_init();
 #endif
@@ -131,6 +133,7 @@ void kernel_main_init(uint32_t magic, uintptr_t boot_info) {
     configure_keyboard_controller();
     LOG_INFO("starting %s", INIT_PATH);
     klog_console_quiet();
+    racecheck_start();
     asm volatile("sti");
     scheduler_start();
     KERNEL_PANIC_HALT("scheduler_start() returned");

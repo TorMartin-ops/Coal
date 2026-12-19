@@ -53,6 +53,12 @@ typedef struct tcb {
 #ifdef COAL_DEBUG_KERNEL
     struct lockdep_state ld;    /* lock checker state while the task is switched out */
 #endif
+#ifdef COAL_RACECHECK
+    uint8_t      rc_busy;       /* the race checker has preempted the task at a watched access (racecheck.c) */
+    uint8_t      rc_force;      /* the next schedule() takes another task if one is queued, whatever the deadlines */
+    uint8_t      rc_off;        /* inside RACE_BENIGN: accesses are not checked */
+    uint8_t      rc_mutexes;    /* mutexes the task holds */
+#endif
 } tcb_t;
 
 /** Creates the idle task. Call once, before any task is added. */
@@ -139,5 +145,12 @@ void task_start(void);
 
 /** Second half of a context switch; see scheduler.c. */
 void scheduler_finish_switch(void);
+
+#ifdef COAL_RACECHECK
+/** The race checker's preemption: what a clock event at the end of the slice does, in favour of any queued task. */
+void scheduler_racecheck_preempt(void);
+/** True if a preemption of the running task would let something else run: a task queued on this CPU, or another CPU. */
+bool scheduler_racecheck_others(void);
+#endif
 
 #endif

@@ -17,7 +17,8 @@
 
 static struct { const char *site; uint64_t after; uint64_t reported; } g_class[MAX_CLASSES] = { { "unclassified", 0, 0 } };
 static unsigned g_nclasses = 1;                 /* class 0 is "no class yet" */
-static struct lockdep_state g_st;               /* the running task's */
+struct lockdep_state g_lockdep_state;           /* the running task's */
+#define g_st        g_lockdep_state
 #define g_held      g_st.held
 #define g_nheld     g_st.nheld
 #define g_irq_depth g_st.irq_depth

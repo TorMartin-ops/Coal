@@ -38,6 +38,9 @@ struct percpu {
     volatile uint8_t bkl_waiting;   /* in bkl_lock: touches no user mapping until it holds the lock (a shootdown may mark it instead, ipi.c) */
     volatile uint8_t tlb_stale;     /* marked by a shootdown while waiting: flushes all its user entries once it holds the lock */
     volatile uint32_t in_nmi;       /* in the NMI handler: runs beside the big kernel lock's holder, whatever this CPU interrupted */
+#ifdef COAL_RACECHECK
+    uint8_t rc_switching;           /* inside schedule() with the run queue locked: the race checker only compares with its watch */
+#endif
 };
 
 _Static_assert(offsetof(struct percpu, bkl_held) == 36 && offsetof(struct percpu, need_resched) == 37, "update PC_BKL_HELD, PC_NEED_RESCHED in cpu_defs.inc");

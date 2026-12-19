@@ -17,7 +17,7 @@ struct isr_frame;
 
 #ifdef COAL_DEBUG_KERNEL
 
-enum ksan_kind { KSAN_UBSAN, KSAN_MEM, KSAN_LOCK, KSAN_KINDS };
+enum ksan_kind { KSAN_UBSAN, KSAN_MEM, KSAN_LOCK, KSAN_RACE, KSAN_KINDS };
 
 #define KSAN_BT_MAX 8
 

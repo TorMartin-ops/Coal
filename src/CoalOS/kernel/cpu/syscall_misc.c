@@ -19,6 +19,7 @@
 #include <kernel/lib/string.h>
 #include <kernel/core/log.h>
 #include <kernel/process/stalldump.h>
+#include <kernel/debug/racecheck.h>
 
 #define NSEC_PER_SEC 1000000000ull
 #define SLEEP_CHUNK_S 1000000u          /* 10^9 ms still fits the tick compare */
@@ -343,6 +344,7 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     case LINUX_REBOOT_CMD_POWER_OFF:
     case LINUX_REBOOT_CMD_HALT:
         vfs_shutdown();
+        racecheck_summary();
         acpi_power_off();               /* ACPI S5 from the FADT/DSDT, then the fixed QEMU/Bochs/VirtualBox ports */
     case LINUX_REBOOT_CMD_RESTART:
         vfs_shutdown();

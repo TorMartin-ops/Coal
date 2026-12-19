@@ -47,6 +47,7 @@ void lockdep_no_locks(const char *what);
  *  context is returned and the global left empty for the next holder; after the lock is taken again the state must be empty and
  *  the depth is put back. */
 unsigned lockdep_bkl_release(void);
+extern struct lockdep_state g_lockdep_state;    /* the running context's: irq_depth 0 is a task (read by the race checker) */
 void lockdep_bkl_reacquire(unsigned irq_depth);
 
 #define might_sleep() lockdep_might_sleep(__func__)

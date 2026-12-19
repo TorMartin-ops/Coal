@@ -15,6 +15,7 @@
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/ksan.h>
 #endif
+#include <kernel/debug/racecheck.h>
 
 #define META_FREE  0x80u
 #define META_ALLOC 0x40u
@@ -109,6 +110,7 @@ static void poison_pages(size_t idx, unsigned order) {
     if (cr3 >= lo && cr3 < lo + (PAGE_SIZE << order))
         ksan_report(KSAN_MEM, "freeing page %#lx, the page directory loaded in CR3", (unsigned long)lo);
     memset(phys_to_virt(g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT)), DBG_POISON, PAGE_SIZE << order);
+    racecheck_forget(phys_to_virt(g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT)), PAGE_SIZE << order);     /* the race checker's inventory: a new life */
     for (size_t i = 0; i < ((size_t)1 << order); i++)
         g_buddy_pages[idx + i].dbg = 1;
 }

@@ -38,6 +38,13 @@ Spinlock classes are the init site (file:line) or the address for static locks. 
 the class graph), recursive acquire, release of a lock not held, sleeping (mutex, uaccess, `schedule()`) with a
 lock held or in interrupt context, locks still held at system call exit.
 
+## Preemption races
+
+Code that reads shared state and uses it again with interrupts on, as if nothing could run in between, is the business of a
+separate kernel variant, the race checker (`-DCOAL_RACECHECK=ON`, report prefix `RACE:`, `coal.race=panic`): it preempts
+tasks at their memory accesses and compares what the others touch meanwhile. See [racecheck.md](racecheck.md). The static
+companion `tools/sanitizers/irqstate.py` lists every global with the interrupt state of its accesses.
+
 ## Running
 
     flock /tmp/coal-testkit/slots/0 python3 tools/sanitizers/suite.py BUILD_DIR      # whole test set, JSON result

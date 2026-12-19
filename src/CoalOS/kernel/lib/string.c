@@ -2,6 +2,15 @@
 #include <libc/stdint.h> // For uintptr_t, uint8_t etc. used in optimized memcpy
 #include <libc/stddef.h> // For size_t, NULL
 
+/* The copies and fills below are assembly, which the race checker's compiler pass does not see: they report their ranges
+ * themselves (this file is built without the pass). */
+#ifdef COAL_RACECHECK
+#include <kernel/debug/racecheck.h>
+#define RACE_RANGE(p, n, write) racecheck_range((p), (n), (write), (uintptr_t)__builtin_return_address(0))
+#else
+#define RACE_RANGE(p, n, write) ((void)0)
+#endif
+
 /* --- Memory Manipulation Functions --- */
 
 /* Whole qwords with rep movsq/stosq, then at most seven tail bytes. */
@@ -10,6 +19,7 @@ void *memset(void *dest, int c, size_t n) {
     void *d = dest;
     size_t words = n >> 3, tail = n & 7;
     uint64_t v = (uint8_t)c * 0x0101010101010101ull;
+    RACE_RANGE(dest, n, true);
     asm volatile("rep stosq" : "+D"(d), "+c"(words) : "a"(v) : "memory");
     asm volatile("rep stosb" : "+D"(d), "+c"(tail) : "a"(v) : "memory");
     return dest;
@@ -39,6 +49,8 @@ size_t memspan(const void *s, int c, size_t n) {
 void *memcpy(void *dest, const void *src, size_t n) {
     void *d = dest;
     size_t words = n >> 3, tail = n & 7;
+    RACE_RANGE(src, n, false);
+    RACE_RANGE(dest, n, true);
     asm volatile("rep movsq" : "+D"(d), "+S"(src), "+c"(words) : : "memory");
     asm volatile("rep movsb" : "+D"(d), "+S"(src), "+c"(tail) : : "memory");
     return dest;
@@ -51,6 +63,8 @@ void *memmove(void *dest, const void *src, size_t n) {
 
     /* Overlap with dest above src: copy backwards, tail bytes first. */
     size_t words = n >> 3, tail = n & 7;
+    RACE_RANGE(src, n, false);
+    RACE_RANGE(dest, n, true);
     d += n - 1;
     s += n - 1;
     asm volatile("std\n\trep movsb\n\tsubq $7, %%rdi\n\tsubq $7, %%rsi\n\t"

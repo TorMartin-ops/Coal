@@ -18,7 +18,7 @@ uintptr_t __stack_chk_guard = 0x595e9fbd94fda766ul;
 static bool g_panic[KSAN_KINDS];
 static bool g_in_report;
 
-static const char *const kind_name[KSAN_KINDS] = { "UBSAN", "KSAN", "LOCKDEP" };
+static const char *const kind_name[KSAN_KINDS] = { "UBSAN", "KSAN", "LOCKDEP", "RACE" };
 
 /* The canary needs no function with a protector to be live across the change: this runs first, in a function that
  * never returns to a protected frame, and the zero low byte stops string overruns from copying it. */
@@ -39,6 +39,7 @@ void ksan_init(void) {
     read_mode("coal.ubsan", KSAN_UBSAN);
     read_mode("coal.san", KSAN_MEM);
     read_mode("coal.lockdep", KSAN_LOCK);
+    read_mode("coal.race", KSAN_RACE);          /* the preemption race checker (racecheck.h), when it is built in */
 }
 
 void ksan_halt(const char *why) {

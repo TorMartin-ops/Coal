@@ -49,11 +49,35 @@ if(COAL_DEBUG_KERNEL)
         -fsanitize=undefined -fno-sanitize=vptr -fno-sanitize-recover=unreachable,return)
 endif()
 
+# The preemption race checker (docs/testing/racecheck.md): a debug kernel whose every memory access calls
+# kernel/debug/racecheck.c first (-fsanitize=thread, the calls only: the kernel implements them). Off by default: it
+# is several times slower than the debug kernel.
+option(COAL_RACECHECK "Debug kernel with the preemption race checker" OFF)
+if(COAL_RACECHECK AND NOT COAL_DEBUG_KERNEL)
+    message(FATAL_ERROR "COAL_RACECHECK needs the debug kernel (-DCOAL_PROFILE=test or -DCOAL_DEBUG_KERNEL=ON)")
+endif()
+if(COAL_RACECHECK)
+    list(APPEND FREESTANDING_FLAGS -DCOAL_RACECHECK=1)
+endif()
+
 # --- Kernel -----------------------------------------------------------------
 file(GLOB_RECURSE KERNEL_SOURCES CONFIGURE_DEPENDS
     boot/*.asm kernel/*.c kernel/*.asm)
 if(NOT COAL_DEBUG_KERNEL)
     list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/debug/")
+endif()
+if(COAL_RACECHECK)
+    # Not instrumented: the checkers themselves, code that runs without the big kernel lock (the lock, IPIs, the NMI
+    # dump), and the assembly copies in string.c, which report their ranges by hand.
+    foreach(src IN LISTS KERNEL_SOURCES)
+        if(src MATCHES "\\.c$" AND NOT src MATCHES "/kernel/(debug/|sync/bkl\\.c|cpu/ipi\\.c|process/stalldump\\.c|lib/string\\.c)")
+            set_property(SOURCE ${src} APPEND PROPERTY COMPILE_OPTIONS
+                -fsanitize=thread --param=tsan-instrument-func-entry-exit=0 --param=tsan-distinguish-volatile=1)
+        endif()
+    endforeach()
+    # The checker runs before every memory access of the kernel: no checks of its own code on that path.
+    set_property(SOURCE ${CMAKE_SOURCE_DIR}/kernel/debug/racecheck.c APPEND PROPERTY COMPILE_OPTIONS
+        -fno-sanitize=undefined -fno-stack-protector)
 endif()
 # NASM 2.16's -MD depfile names the source but not the files it pulls in with %include (nasm -M does list them), so an
 # incremental build never reassembled syscall.asm when the BKL_RELEASE macro in cpu_defs.inc changed: the old object
@@ -124,6 +148,13 @@ else()
     target_compile_options(kernel PRIVATE $<$<COMPILE_LANGUAGE:C>:${FREESTANDING_FLAGS}>)
 endif()
 set_target_properties(kernel PROPERTIES OUTPUT_NAME kernel.bin LINK_DEPENDS ${ARCH_DIR}/linker.ld)
+if(COAL_RACECHECK)
+    # The kernel's memset and memcpy report to the checker, and the compiler turns a struct assignment or initialiser into a
+    # call of them: the checker would re-enter itself (it once overwrote the UART's state that way). None may be left.
+    add_custom_command(TARGET kernel POST_BUILD
+        COMMAND sh -c "! objdump -dr ${CMAKE_BINARY_DIR}/CMakeFiles/kernel_objs.dir/kernel/debug/racecheck.c.o | grep -E 'R_X86_64_[A-Z0-9]+[[:space:]]+(memset|memcpy|memmove|__tsan_)'"
+        COMMENT "Checking that the race checker calls no checked function" VERBATIM)
+endif()
 target_link_options(kernel PRIVATE ${KERNEL_LINK_OPTIONS})
 
 # --- User programs ------------------------------------------------------------

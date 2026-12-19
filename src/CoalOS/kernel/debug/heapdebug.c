@@ -4,6 +4,7 @@
  */
 #include <kernel/memory/heapdebug.h>
 #include <kernel/debug/ksan.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 
@@ -34,8 +35,11 @@ static void report(const char *what, void *obj, const struct hd_trailer *t, cons
 void hd_on_alloc(void *obj, size_t cap, size_t req, struct hd_trailer *t, const uintptr_t *bt, unsigned n) {
     if (req > cap)
         req = cap;
+    racecheck_off();                            /* the fills below are the heap's, not a use of the object */
     memset(obj, HD_POISON_ALLOC, cap);
     memset((uint8_t *)obj + req, HD_SLACK_BYTE, cap - req);
+    racecheck_on();
+    racecheck_forget(obj, cap);                 /* a new life for the race checker's inventory */
     t->req = (uint32_t)req;
     t->state = HD_ALLOC;
     save_bt(t->alloc_bt, bt, n);
@@ -64,7 +68,10 @@ bool hd_on_free(void *obj, size_t cap, struct hd_trailer *t, const uint8_t *fron
     if ((i = first_diff((uint8_t *)obj + t->req, HD_SLACK_BYTE, cap - t->req)) < cap - t->req) {
         report("heap buffer overflow", obj, t, "bytes past the requested size corrupted at offset", t->req + i);
     }
+    racecheck_off();
     memset(obj, HD_POISON_FREE, cap);
+    racecheck_on();
+    racecheck_freed(obj, cap, bt && n ? bt[0] : 0);     /* a task preempted while it used the object is told who freed it */
     t->state = HD_FREE;
     save_bt(t->free_bt, bt, n);
     return true;

@@ -1,0 +1,4 @@
+# Reports of the preemption race checker (tools/sanitizers/racecheck.py) that are understood and accepted.
+# One per line:   <kind> <function A> <function B> <data symbol or ->   # why it is not a bug
+# The key is what `racecheck.py run` prints after NEW. A report that is not listed fails the run; remove a line when the
+# code it excuses is gone. An unprotected access that is meant goes in the source instead (RACE_BENIGN, with the reason).

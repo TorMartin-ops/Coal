@@ -36,6 +36,7 @@
 #include <kernel/memory/paging.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/debug/schedlat.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/sync/bkl.h>
 #include <kernel/cpu/ipi.h>
 #include <kernel/drivers/timer/lapic.h>
@@ -44,8 +45,16 @@
 
 #define IDLE_STACK_SIZE 4096
 #define NICE_0_WEIGHT   1024
+#ifdef COAL_RACECHECK
+/* The race checker's kernel runs kernel code many times slower (a call before every memory access), and under -icount that is
+ * guest time: with the usual slices a task switch alone costs about a slice, and the tasks do nothing but switch. Eight times
+ * longer slices keep the work done per slice near that of the other kernels. */
+#define SLICE_NORMAL_NS 24000000u
+#define SLICE_SHORT_NS   6000000u
+#else
 #define SLICE_NORMAL_NS 3000000u    /* CPU-bound tasks */
 #define SLICE_SHORT_NS   750000u    /* tasks that sleep after less than this; Linux 6.6's base slice */
+#endif
 #define LAG_FLOOR_NS    1000000u
 #define REBASE_NS       (1u << 28)  /* keep the offsets small enough for 64-bit sums */
 
@@ -134,6 +143,11 @@ static void rq_unlock_irqrestore(struct runq *q, uintptr_t flags) {
 }
 
 #define g_current cpu_current()           /* the task on this CPU (percpu.h) */
+#ifdef COAL_RACECHECK
+#define RACE_SWITCHING(on) percpu_write(rc_switching, (uint8_t)(on))
+#else
+#define RACE_SWITCHING(on) ((void)0)
+#endif
 static bool g_started;
 static volatile uint32_t g_sched_mask;         /* CPUs that run the scheduler (bit per index) */
 
@@ -161,6 +175,7 @@ void scheduler_finish_switch(void) {
 
     q->prev = NULL;
     if (prev) __atomic_store_n(&prev->on_cpu, false, __ATOMIC_RELEASE);
+    RACE_SWITCHING(0);
     rq_unlock(q);
     /* prev is off the CPU (a waker or a stealer may take it now): let the CPUs that wait for the big kernel lock in before this
      * task goes on, so that tasks switching back and forth inside the kernel do not keep them out. */
@@ -463,6 +478,7 @@ void schedule(void) {
     lockdep_schedule();
     uintptr_t flags;
     struct runq *q = this_rq_lock_irqsave(&flags);  /* released by finish_switch, in whichever task runs next (on this CPU) */
+    RACE_SWITCHING(1);
     tcb_t *prev = g_current, *next;
     uint64_t now = clock_ns();
 
@@ -471,7 +487,14 @@ void schedule(void) {
     if (prev == IDLE) {
         next = pick(q, NULL);
     } else if (prev->state == TASK_RUNNING) {
+#ifdef COAL_RACECHECK
+        bool forced = prev->rc_force;                /* the race checker preempts here: any queued task goes first */
+
+        prev->rc_force = 0;
+        next = queued(q) ? pick(q, forced ? NULL : prev) : prev;
+#else
         next = queued(q) ? pick(q, prev) : prev;
+#endif
         if (next != prev) {
             prev->state = TASK_READY;
             queue_add(q, prev);
@@ -497,10 +520,22 @@ void schedule(void) {
         local_irq_restore(flags);
         return;
     }
+    RACE_SWITCHING(0);
     rq_unlock(q);
     bkl_relax();                                     /* a schedule() that kept the task lets the waiting CPUs in too */
     local_irq_restore(flags);
 }
+
+#ifdef COAL_RACECHECK
+void scheduler_racecheck_preempt(void) {
+    g_current->rc_force = 1;
+    schedule();
+}
+
+__attribute__((no_sanitize("thread"))) bool scheduler_racecheck_others(void) {     /* called by the checker itself */
+    return g_ncpus > 1 || g_rq[percpu_read(id)].nr != 0;        /* one load each: a stale answer costs a sample, nothing else */
+}
+#endif
 
 void yield(void) {
     tcb_t *t = g_current;
@@ -555,6 +590,7 @@ void scheduler_init(void) {
     g_idle[0].task.bkl_depth = 1;            /* first run through task_start, like any new task */
     g_sched_mask = 1;
     for (int i = 0; i < MAX_CPUS; i++) g_rq[i].origin = 1ull << 62;   /* far from 0, so v - lag never wraps */
+    racecheck_percpu_array(g_rq, sizeof(g_rq[0]), MAX_CPUS);
 }
 
 /* The first thing an application processor does once the boot CPU has said go: it becomes the CPU's idle task and runs the

@@ -152,20 +152,22 @@ def kernel_cmdline(spec, seed):
 RAM_ROOT_FOR_RECORD = True
 
 
-def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, gdb=False, persist=False):
+def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, gdb=False, persist=False,
+               ram_root=False):
     """QEMU argument vector (without the binary). `mode` is run, record or replay.
 
     The disk is always attached through blkreplay, in every mode, so the device topology of a recorded run is the
     topology of the run it reproduces. Recordings use a snapshot overlay, so a replay starts from the same disk; with
     `persist` the image is the run's private copy and keeps what the guest wrote. record/replay needs sleep=on; QEMU
-    hangs with sleep=off."""
+    hangs with sleep=off. `ram_root` puts the root disk in guest RAM in a plain run too (as for a recording): no host
+    block I/O, whose completion time would otherwise make two runs of one seed differ."""
     cmdline = kernel_cmdline(spec, seed)
     smp = SMP if mode == "run" else 1
     if smp > 1:
         cmdline.append("coal.smp=%d" % smp)
     machine = ["-machine", "pc"]
     memory = spec.memory_mb
-    ram_root = RAM_ROOT_FOR_RECORD and mode != "run" and spec.profile != "microvm" and spec.fs == "ext2" and not persist
+    ram_root = (ram_root or (RAM_ROOT_FOR_RECORD and mode != "run")) and spec.profile != "microvm" and spec.fs == "ext2" and not persist
     if ram_root:                                            # no host block device at all
         cmdline = ["root=ram" if w.startswith("root=") else w for w in cmdline]
         memory += ((os.path.getsize(disk) if os.path.exists(disk) else 0) + (1 << 20) - 1) >> 20
@@ -369,11 +371,12 @@ def _query_icount(sock_path):
 
 
 def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_SHIFT, workdir=None,
-              keep=False, slot=None, wall_s=None, final_icount=False):
+              keep=False, slot=None, wall_s=None, final_icount=False, ram_root=False):
     """Boots one guest, waits for its result line and returns a GuestResult.
 
     The guest enforces spec.budget_s in guest time. The host watchdog (wall_s, default generous and scaled by host
-    load) only catches a guest that stopped making progress at all, such as a hung kernel without timers."""
+    load) only catches a guest that stopped making progress at all, such as a hung kernel without timers. `ram_root`: the
+    root disk in guest RAM (see build_args); what the guest writes is then not kept and not checked."""
     if spec.image:
         disk = spec.image(disk)         # built before the slot is taken: it is host work, not a guest
     own_slot = slot is None
@@ -381,10 +384,10 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     created = workdir is None
     workdir = workdir or tempfile.mkdtemp(prefix="coal-tk-")
     os.makedirs(workdir, exist_ok=True)
-    persist = mode == "run"
+    persist = mode == "run" and not ram_root
     if spec.files or persist:
         disk = with_files(disk, spec.files, os.path.join(workdir, "root.img"), spec.fs)
-    args = build_args(spec, kernel, disk, workdir, seed, mode, rrfile, shift, persist=persist)
+    args = build_args(spec, kernel, disk, workdir, seed, mode, rrfile, shift, persist=persist, ram_root=ram_root)
     qmp_sock = os.path.join(workdir, "qmp.sock")
     if final_icount and mode != "run":              # stop at power-off instead of exiting, so the counter can be read
         args += ["-action", "shutdown=pause", "-qmp", "unix:%s,server=on,wait=off" % qmp_sock]
