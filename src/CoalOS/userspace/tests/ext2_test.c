@@ -1,10 +1,11 @@
 /* ext2 root: behaviour that differs between file systems. Block-map boundaries and holes, link and symlink
  * kinds, special files, rename rules, permissions, unlink while open, truncation, large directories, name
- * lengths, statfs accounting, fsync, cached pages of files whose inode left memory. Everything happens below DIR (default /var/ext2_test). */
+ * lengths, statfs accounting (also right after a delete that races with a sync), fsync, cached pages of files whose inode left memory. Everything happens below DIR (default /var/ext2_test). */
 
 #include <libc/dirent.h>
 #include <libc/errno.h>
 #include <libc/fcntl.h>
+#include <libc/signal.h>
 #include <libc/stdint.h>
 #include <libc/stdio.h>
 #include <libc/stdlib.h>
@@ -343,6 +344,55 @@ static void test_statfs_and_sync(void) {
     statfs_note("after its unlink", &a, &b, before);
 }
 
+/* The space of a deleted file is free when the call that took its last name, or closed its last descriptor, returns: also
+ * while a sync is writing the file. A sync holds the files of the write command it is building until the disk has it; a
+ * file deleted in that time used to be freed later, by the sync, and a statfs right after the unlink did not see the space.
+ * A child syncs all the time; the parent makes a few small files, deletes them and compares the free counts, many times.
+ * The last name goes in each of the ways that can free a file: unlink of a closed file, unlink while it is open (the
+ * close frees it), unlink of the second of two hard links, and a rename that replaces the file. */
+static void test_delete_frees_at_once(void) {
+    enum { FILES = 4, ROUNDS = 300 };
+    static uint8_t data[BLK];
+    struct statfs a, b;
+    char path[160], other[160];
+    int fds[FILES], late = 0, st, pid;
+
+    CHECK(mkdir(P("gone"), 0755) == 0);
+    memset(data, 9, sizeof data);
+    sync();
+    pid = fork();
+    if (pid == 0) for (;;) sync();
+    CHECK(pid > 0);
+    for (int round = -1; round < ROUNDS; round++) {         /* round -1 gives the directory its block and is not measured */
+        int ok = statfs(g_dir, &a) == 0;
+
+        for (int k = 0; k < FILES; k++) {
+            snprintf(path, sizeof path, "%s/gone/file_%d", g_dir, k);
+            fds[k] = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            ok = ok && fds[k] >= 0 && write(fds[k], data, sizeof data) == (ssize_t)sizeof data;
+            if (k % 2 && fds[k] >= 0) { close(fds[k]); fds[k] = -1; }       /* every other one stays open over its unlink */
+            snprintf(other, sizeof other, "%s/gone/link_%d", g_dir, k);
+            if (k == 1) ok = ok && link(path, other) == 0;                  /* file_1 has two names */
+        }
+        for (int k = 0; k < FILES; k++) {
+            snprintf(path, sizeof path, "%s/gone/file_%d", g_dir, k);
+            snprintf(other, sizeof other, "%s/gone/link_%d", g_dir, k);
+            if (k == 1) ok = ok && unlink(other) == 0;                      /* frees nothing: file_1 keeps a name */
+            if (k == 3) ok = ok && make(other, data, sizeof data) == 0 && rename(other, path) == 0;    /* replaces file_3 */
+            ok = ok && unlink(path) == 0;
+            if (fds[k] >= 0) close(fds[k]);
+        }
+        CHECK(ok && statfs(g_dir, &b) == 0);
+        if (round < 0 || (b.f_bfree == a.f_bfree && b.f_ffree == a.f_ffree)) continue;
+        if (!late++) printf("  round %d: %d files made and deleted, but free blocks %ld -> %ld (change %ld), free inodes %ld -> %ld (change %ld)\n",
+                            round, FILES, (long)a.f_bfree, (long)b.f_bfree, (long)b.f_bfree - (long)a.f_bfree, (long)a.f_ffree,
+                            (long)b.f_ffree, (long)b.f_ffree - (long)a.f_ffree);
+    }
+    CHECK(late == 0);
+    CHECK(kill(pid, SIGKILL) == 0 && waitpid(pid, &st, 0) == pid);
+    CHECK(rmdir(P("gone")) == 0);
+}
+
 static void test_times_and_modes(void) {
     struct stat a, b;
     int fd;
@@ -496,6 +546,7 @@ int main(int argc, char **argv) {
     test_permissions();
     test_names_and_dirs();
     test_statfs_and_sync();
+    test_delete_frees_at_once();
     test_times_and_modes();
     test_xattr();
     test_evicted_pages();

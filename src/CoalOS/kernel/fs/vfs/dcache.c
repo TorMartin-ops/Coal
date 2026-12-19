@@ -80,12 +80,24 @@ struct inode *inode_alloc(struct super_block *sb, const struct inode_ops *ops, u
     return i;
 }
 
-void iput(struct inode *i) {
-    if (!i || __atomic_sub_fetch(&i->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+bool inode_unref(struct inode *i) {
+    return __atomic_sub_fetch(&i->refs, 1, __ATOMIC_ACQ_REL) == 0;
+}
+
+void inode_destroy(struct inode *i) {
     if (i->ops && i->ops->evict) i->ops->evict(i);
     xattr_free(i);
     mc_free(i);
     kfree(i);
+}
+
+void iput(struct inode *i) {
+    if (i && inode_unref(i)) inode_destroy(i);
+}
+
+void iput_settled(struct inode *i) {
+    if (i && i->nlink == 0 && i->ops && i->ops->put_deleted) i->ops->put_deleted(i);
+    else iput(i);
 }
 
 void inode_getattr(const struct inode *i, struct kstat *st) {

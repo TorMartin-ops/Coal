@@ -385,11 +385,16 @@ int vfs_open_path(const struct path *p, int flags, file_t **out) {
 
 int vfs_close(file_t *f) {
     vnode_t *v = f->vnode;
+    struct inode *i = f->path.dentry ? f->path.dentry->inode : NULL, *held = NULL;
     int rc = 0;
 
     locks_release_file(f);
     if (v->fs_driver->close) rc = v->fs_driver->close(v);
+    /* Maybe the last user of a deleted file. Not only when nlink is 0 already: an unlink that runs between a look at nlink
+     * and path_put would leave this close holding the last reference with the plain iput, and write-back the last word. */
+    if (i && i->ops && i->ops->put_deleted) held = iget(i);
     path_put(&f->path);
+    if (held) iput_settled(held);
     kfree(v);
     kfree(f);
     return rc;
@@ -885,7 +890,7 @@ int vfs_unlink_at(const struct path *start, const char *name, bool rmdir) {
     } else {
         if (S_ISDIR(vi->mode)) { rc = -EISDIR; goto put; }
         if (nd.trailing_slash) { rc = -ENOTDIR; goto put; }
-        if (vi->pc) held = iget(vi);
+        if (vi->pc || (vi->ops && vi->ops->put_deleted)) held = iget(vi);    /* let go of below, with no lock held */
         rc = di->ops->unlink ? di->ops->unlink(di, d) : -EPERM;
     }
     if (rc == 0) d_delete(d);
@@ -896,7 +901,7 @@ unlock:
     path_put(&nd.path);
     if (held) {
         if (rc == 0) mc_close_inode(held);               /* the cache's open files would keep the unlinked inode alive */
-        iput(held);
+        iput_settled(held);                              /* the last name and the last user: its space is free on return */
     }
     return rc;
 }
@@ -967,7 +972,7 @@ int vfs_rename_at(const struct path *ostart, const char *oname, const struct pat
         neg = d_alloc(nn.path.dentry, nn.last, strlen(nn.last));
         if (!neg) { rc = -ENOMEM; goto put_new; }
     }
-    if (nd_ && !exchange && nd_->inode->pc) held = iget(nd_->inode);
+    if (nd_ && !exchange && (nd_->inode->pc || (nd_->inode->ops && nd_->inode->ops->put_deleted))) held = iget(nd_->inode);
     rc = odi->ops->rename(odi, od, ndi, nd_ ? nd_ : neg, flags);
     if (rc < 0) goto put_new;
     if (exchange) {
@@ -990,7 +995,7 @@ out:
     path_put(&nn.path);
     if (held) {
         if (rc == 0) mc_close_inode(held);           /* the replaced file is unlinked now: the cache must not keep it alive */
-        iput(held);
+        iput_settled(held);
     }
     return rc;
 }

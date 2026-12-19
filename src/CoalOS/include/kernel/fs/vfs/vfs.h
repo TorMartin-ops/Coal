@@ -231,6 +231,10 @@ struct inode_ops {
     /** Open the object: fill v (data, type, driver). */
     int (*open)(struct dentry *d, int flags, vnode_t *v);
     void (*evict)(struct inode *i);                                 /* last reference gone */
+    /** Takes over the caller's reference to a file without names (nlink == 0); the caller holds no locks. The driver drops
+     *  the reference when its own write-back no longer holds the file, so that a caller who was the last user finds the
+     *  file's blocks and inode free when this returns. NULL: iput(). */
+    void (*put_deleted)(struct inode *i);
     /** The attribute list of i changed (i->lock held): make it durable. NULL: it lives in memory only. */
     int (*xattr_commit)(struct inode *i);
 };
@@ -384,6 +388,13 @@ void vfs_shutdown(void);
 /* ---- Objects ---- */
 struct inode  *inode_alloc(struct super_block *sb, const struct inode_ops *ops, uint32_t mode);
 void           iput(struct inode *i);
+/** iput() in two steps, for a driver that must drop a reference under a lock of its own: inode_unref() only counts down and
+ *  says whether that was the last reference; inode_destroy() then ends the inode (the driver's evict and the memory). */
+bool           inode_unref(struct inode *i);
+void           inode_destroy(struct inode *i);
+/** iput() by a caller that holds no locks and may have been the last user of a deleted file (unlink, rename over a file,
+ *  the last close): the driver gets the chance to finish the deletion before the caller returns (inode_ops.put_deleted). */
+void           iput_settled(struct inode *i);
 static inline struct inode *iget(struct inode *i) { __atomic_add_fetch(&i->refs, 1, __ATOMIC_RELAXED); return i; }
 struct dentry *d_alloc(struct dentry *parent, const char *name, size_t len);     /* unhashed, no inode; one reference */
 void           d_instantiate(struct dentry *d, struct inode *i, bool pin);       /* attach the inode and make d findable */

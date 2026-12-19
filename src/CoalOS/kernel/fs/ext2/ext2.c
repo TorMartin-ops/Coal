@@ -192,6 +192,7 @@ static struct inode *ext2_mount(struct super_block *sb, const char *device, cons
     sbi->disk = disk;
     spinlock_init(&sbi->bc_lock);
     spinlock_init(&sbi->ihash_lock);
+    spinlock_init(&sbi->wb_lock);
     sb->ctx = sbi;
     if (parse_super(sbi, &es, dev) || load_groups(sbi, dev)) goto fail;
     sbi->was_unclean = !(es.state & EXT2_VALID_FS) || (es.state & EXT2_ERROR_FS);

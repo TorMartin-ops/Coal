@@ -69,6 +69,11 @@ def guest_tests():
               tags=("ext2",), cmdline=("coal.dcache=16",)),
         guest("fs_stress_evict", ["/usr/bin/fs_stress", "quick", "/var"], expect=r"fs_stress: \d+ checks, 0 failed", cost=3,
               tags=("ext2",), cmdline=("coal.dcache=16",)),
+        # the same tests with disk requests of a fixed, seeded guest time (coal.iodelay): one repeatable interleaving of the
+        # program with the flusher and with its own syncing child, at a setting where a deletion that write-back delays fails
+        # three checks (the two of test_statfs_and_sync and test_delete_frees_at_once); it repeats bit for bit on any host
+        guest("ext2_test_iodelay", ["/usr/bin/ext2_test"], expect=r"ext2_test: \d+ checks, 0 failed", cost=5, budget=600,
+              tags=("ext2",), cmdline=("coal.iodelay=1000:2",)),
         guest("ext2_full", ["/usr/bin/ext2_full"], expect=r"ext2_full: \d+ checks, 0 failed", cost=5, budget=300, tags=("ext2",),
               image=_small_image),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),

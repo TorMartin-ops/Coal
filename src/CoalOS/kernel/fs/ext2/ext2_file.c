@@ -222,7 +222,17 @@ static int flush_inode(struct inode *i) {
  * next to each other on the disk. Here one command is collected across files: the pages stay pinned and their files
  * stay locked until the command has been written, which is exactly what flush_inode guarantees for one file. More
  * than one inode mutex is held only by taking the further ones with trylock; when that fails the command so far is
- * written and everything released first, so this never waits for a lock while holding another. */
+ * written and everything released first, so this never waits for a lock while holding another.
+ *
+ * Write-back and deletion. Write-back holds a reference to every file of the command while the disk works. A file
+ * that loses its last name and its last user in that time would otherwise be deleted by write-back's own iput, after
+ * the command: unlink() or close() would have returned with the file's blocks and inode still in use, and a statfs,
+ * or a write on a full volume, right behind it would not see the space (with forty files in one command, forty
+ * deleted files at a time). So the references are told apart: write-back marks the files it holds (wb_held, and
+ * wb_pick while it is still taking the reference), and whoever gives up a reference to a file without names
+ * (ext2_put_deleted, called with no locks) first waits until write-back has let go of it. The mark and the count
+ * change together under wb_lock on both sides, so of the two the deleter is always the last and does the deletion
+ * itself, before it returns. */
 
 #define WB_PAGES  64u
 #define WB_INODES 40u
@@ -234,6 +244,48 @@ struct wb {
     unsigned np, ni;
     int result;
 };
+
+/* A reference for write-back of the volume, announced by number before the inode is looked up. */
+static int wb_iget(struct ext2_sb_info *sbi, uint32_t ino, struct inode **out) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->wb_lock);
+    int rc;
+
+    sbi->wb_pick = ino;
+    spinlock_release_irqrestore(&sbi->wb_lock, fl);
+    rc = ext2_iget(sbi, ino, out);
+    fl = spinlock_acquire_irqsave(&sbi->wb_lock);
+    if (!rc) EI(*out)->wb_held++;
+    sbi->wb_pick = 0;
+    spinlock_release_irqrestore(&sbi->wb_lock, fl);
+    drv_wake_queue(&sbi->wb_wq);                            /* who waited for the number now waits for the mark */
+    return rc;
+}
+
+static void wb_iput(struct inode *i) {
+    struct ext2_sb_info *sbi = EI(i)->sbi;
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->wb_lock);
+    bool last;
+
+    EI(i)->wb_held--;
+    last = inode_unref(i);
+    spinlock_release_irqrestore(&sbi->wb_lock, fl);
+    if (last) inode_destroy(i);                             /* nobody waited for it: a file that only left the dentry cache */
+}
+
+void ext2_put_deleted(struct inode *i) {
+    struct ext2_sb_info *sbi = EI(i)->sbi;
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->wb_lock);
+    bool last;
+
+    while (EI(i)->wb_held || sbi->wb_pick == (uint32_t)i->ino) {
+        spinlock_release(&sbi->wb_lock);
+        drv_wait_uninterruptible(&sbi->wb_wq);              /* interrupts stay off from the look to the sleep */
+        spinlock_acquire(&sbi->wb_lock);
+    }
+    last = inode_unref(i);
+    spinlock_release_irqrestore(&sbi->wb_lock, fl);
+    if (last) inode_destroy(i);
+}
 
 /* Writes what has been collected and lets go of the pages and the files (not of the last file with keep_last). */
 static void wb_submit(struct wb *wb, bool keep_last) {
@@ -248,7 +300,8 @@ static void wb_submit(struct wb *wb, bool keep_last) {
     for (unsigned k = 0; k < wb->np; k++) pc_put(wb->pg[k]);
     wb->np = 0;
     for (unsigned k = 0; k + stay < wb->ni; k++) mutex_unlock(&wb->ino[k]->lock);
-    for (unsigned k = 0; k + stay < wb->ni; k++) iput(wb->ino[k]);     /* may delete the file: with none of the others locked */
+    for (unsigned k = 0; k + stay < wb->ni; k++) wb_iput(wb->ino[k]);  /* may end the inode: with none of the others locked */
+    if (wb->ni > stay) drv_wake_queue(&wb->io.sbi->wb_wq);
     if (stay) wb->ino[0] = wb->ino[wb->ni - 1];
     wb->ni = stay;
 }
@@ -299,7 +352,7 @@ int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
         ino = p->key;
         idx = p->idx;
         pc_put(p);
-        rc = ext2_iget(sbi, ino, &i);
+        rc = wb_iget(sbi, ino, &i);
         if (rc) {                                           /* the owner is gone: its pages are dead */
             pc_drop(sbi, ino, idx, idx + 1);
             continue;

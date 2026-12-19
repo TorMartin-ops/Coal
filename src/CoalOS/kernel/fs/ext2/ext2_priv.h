@@ -166,6 +166,10 @@ struct ext2_sb_info {
     bool        wr_hold;                        /* a sync waits for them and keeps new ones out */
     drv_waitq_t bc_wq;
 
+    spinlock_t  wb_lock;                        /* which files write-back holds: wb_pick and every inode's wb_held */
+    uint32_t    wb_pick;                        /* the inode number write-back is taking a reference on right now, 0: none */
+    drv_waitq_t wb_wq;                          /* a deleter waits here for write-back to let go of its file */
+
     spinlock_t  ihash_lock;                     /* in-memory inodes by number */
     struct inode *ihash[1u << EXT2_HASH_BITS];
     uint32_t    ninodes;
@@ -181,6 +185,7 @@ struct ext2_inode_info {
     uint32_t dirty_lo, dirty_hi;                /* range of pages that may be dirty: [lo, hi) */
     uint32_t page_hi;                           /* one past the highest page index ever cached */
     bool orphan;                                /* on the on-disk orphan list (i_dtime links to the next entry) */
+    uint32_t wb_held;                           /* references write-back of the volume holds until its command is written (sbi->wb_lock) */
     struct ext2_sb_info *sbi;
     spinlock_t flock;                           /* mode, owner, link count and times */
     struct inode *hnext;                        /* inode hash chain */
@@ -230,6 +235,7 @@ int  ext2_write_inode(struct inode *i);
 int  ext2_xattr_load(struct inode *i);                              /* the attribute block into the in-memory list */
 int  ext2_xattr_commit(struct inode *i);                            /* the list into the attribute block */
 void ext2_evict(struct inode *i);
+void ext2_put_deleted(struct inode *i);                             /* inode_ops.put_deleted, ext2_file.c */
 int  ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out);
 int  ext2_truncate_blocks(struct inode *i, uint32_t first_free);    /* free every block from logical block first_free on */
 void ext2_touch(struct inode *i, bool mtime);
