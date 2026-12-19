@@ -41,6 +41,21 @@ class Image(unittest.TestCase):
     def test_clean_and_consistent(self):
         self.assertIsNone(ext2img.check(self.build("a.img")))
 
+    def test_free_counts_are_recounted(self):
+        """A wrong total in the superblock passes e2fsck -fn; the recount catches it, and a wrong descriptor too."""
+        for bs in (1024, 4096):
+            img = self.build("c%d.img" % bs, block_size=bs)
+            self.assertIsNone(ext2img.counts(img))
+            subprocess.run(["debugfs", "-w", "-R", "ssv free_inodes_count 7", img], capture_output=True, check=True)
+            self.assertTrue(ext2img.mkext2().fsck(img)[0])
+            self.assertRegex(ext2img.check(img), r"superblock says 7 free inodes, the groups have \d+")
+            img = self.build("d%d.img" % bs, block_size=bs)
+            subprocess.run(["debugfs", "-w", "-R", "ssv free_blocks_count 9", img], capture_output=True, check=True)
+            self.assertRegex(ext2img.check(img), r"superblock says 9 free blocks")
+            img = self.build("e%d.img" % bs, block_size=bs)
+            subprocess.run(["debugfs", "-w", "-R", "set_bg 0 free_blocks_count 5", img], capture_output=True, check=True)
+            self.assertRegex(ext2img.counts(img), r"group 0: \d+ free blocks in the bitmap, descriptor says 5")
+
     def test_geometry(self):
         img = self.build("a.img", block_size=1024, inode_size=128)
         out = subprocess.run(["dumpe2fs", "-h", img], capture_output=True, text=True).stdout
