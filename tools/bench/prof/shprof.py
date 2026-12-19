@@ -7,6 +7,8 @@
     shprof.py entries OUT_DIR NAME [UNITS]         instructions per kernel entry and phase; IN=phase:entry[,..] lists
                                                    the functions inside one (TOP=N, SUB=N rows)
     shprof.py funcs OUT_DIR NAME                   kernel functions by their own instructions and call counts
+    shprof.py user OUT_DIR NAME BUILD_DIR [UNITS]  user-mode functions of the shell (phases sh and forked) and of the
+                                                   commands it runs (phase cmd: coalbox) by their own instructions
 
 Each workload boots one guest the way the test kit does (TCG, one CPU, icount) with the prof plugin (build.sh) in its
 syms= mode and runs `/bin/sh /w.sh`. Every figure is the difference to the workload's base run (see workloads.py), so
@@ -96,6 +98,27 @@ def entries(out, name):
     return cells, ents
 
 
+def user_pcs(out, name):
+    """(instructions per (program, pc),): the shell's blocks (phases sh and forked) and the commands' (cmd)."""
+    c = collections.Counter()
+    for line in open(os.path.join(out, name + ".prof.user")):
+        p, pc, n = line.split()
+        c[("coalbox" if p == "cmd" else "shell", int(pc, 16))] += int(n)
+    return (c,)
+
+
+def user_syms(build, prog):
+    """Sorted (address, name) of a user program. The installed ELF is stripped: link it once more without -s (the
+    text does not move) next to it."""
+    sym = os.path.join(build, prog + ".sym.elf")
+    link = open(os.path.join(build, "CMakeFiles", prog + ".dir", "link.txt")).read().split()
+    link = [w for w in link if w != "-s"]
+    link[link.index("-o") + 1] = sym
+    subprocess.run(link, cwd=build, check=True)
+    nm = subprocess.run(["nm", "-n", "--defined-only", sym], capture_output=True, text=True, check=True)
+    return [(int(a, 16), n) for a, t, n in (line.split()[:3] for line in nm.stdout.splitlines() if len(line.split()) >= 3) if t in "tTwW"]
+
+
 def delta(load, out, name):
     b = load(out, name)
     base = workloads.BASE[name]
@@ -168,6 +191,23 @@ def main():
         print("total insn %d (user %d = %.1f%%, kernel %d)" % (tot, fn["[user]"], 100.0 * fn["[user]"] / tot, tot - fn["[user]"]))
         for f, c in fn.most_common(top):
             print("%6.2f%% %12d  calls %9d  %s" % (100.0 * c / tot, c, calls[f], f))
+    elif cmd == "user":
+        build = os.path.abspath(sys.argv[4])
+        units = float(sys.argv[5]) if len(sys.argv) > 5 else 1.0
+        (pcs,) = delta(user_pcs, out, sys.argv[3])
+        fn = collections.Counter()
+        tables = {}
+        for (prog, pc), n in pcs.items():
+            if prog not in tables:
+                tables[prog] = user_syms(build, prog)
+            t = tables[prog]
+            i = bisect.bisect_right(t, (pc, "\xff")) - 1
+            fn[(prog, t[i][1] if i >= 0 else hex(pc))] += n
+        tot = sum(fn.values())
+        print("user-mode insn %d; per unit (/%g) %.0f; shell %d, commands %d" % (
+            tot, units, tot / units, sum(n for (p, _), n in fn.items() if p == "shell"), sum(n for (p, _), n in fn.items() if p != "shell")))
+        for (prog, f), n in fn.most_common(top):
+            print("%6.2f%% %12d %9.0f/unit  %-8s %s" % (100.0 * n / tot, n, n / units, prog, f))
     else:
         sys.exit(__doc__)
 

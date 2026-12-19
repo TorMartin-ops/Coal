@@ -6,7 +6,8 @@
  * in, which follows the fork/exec/exit calls of a shell that runs one command at a time: "sh" (the shell), "forked"
  * (from fork to execve) and "cmd" (from execve to exit). OUT.incl gets "phase entry function instructions" and
  * "phase entry # entries" lines, and one "- blk_rw #before_sync N" line: the disk requests (calls of blk_rw) made before
- * the first sync, fsync or syncfs call, which are the ones a workload without a sync of its own waited for. One CPU
+ * the first sync, fsync or syncfs call, which are the ones a workload without a sync of its own waited for. OUT.user
+ * gets "phase pc instructions" for the user-mode blocks, so that the shell's own code can be profiled by function. One CPU
  * only: the state is global. A kernel thread that runs while the process is blocked is charged to the system call the
  * process blocked in. */
 #include <inttypes.h>
@@ -18,7 +19,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 #define KERNEL_HALF 0xffff800000000000ull
 enum { F_SYSCALL = 1, F_FORK = 2, F_EXEC = 4, F_EXIT = 8, F_SYNC = 16, F_DISK = 32 };
 enum { SH, FORKED, CMD, PHASES };
-struct blk { uint64_t pc; uint64_t n; uint32_t insns; int fn; unsigned flags; struct blk *next; };
+struct blk { uint64_t pc; uint64_t n; uint32_t insns; int fn; unsigned flags; struct blk *next; uint64_t un[3]; };
 struct sym { uint64_t addr; char *name; };
 struct cell { uint64_t insns; struct cell *next; int phase, entry, fn; };
 static struct blk *all;
@@ -49,6 +50,7 @@ static void tb_exec_incl(unsigned int vcpu, void *u) {
     if ((b->flags & F_DISK) && !synced) disk_before_sync++;
     if (b->pc < KERNEL_HALF) {
         entry = user_fn;
+        b->un[phase]++;
     } else if (entry == user_fn || entry < 0) {             /* user -> kernel: the stub names the entry */
         entry = b->fn;
         at_entry = 1;
@@ -106,6 +108,12 @@ static void at_exit(qemu_plugin_id_t id, void *p) {
         for (int e = 0; e < nsyms; e++)
             if (entries[p * nsyms + e]) fprintf(f, "%s %s # %" PRIu64 "\n", pn[p], syms[e].name, entries[p * nsyms + e]);
     fprintf(f, "- blk_rw #before_sync %" PRIu64 "\n", disk_before_sync);
+    fclose(f);
+    snprintf(path, sizeof path, "%s.user", out);            /* "phase pc instructions" of the user-mode blocks */
+    f = fopen(path, "w");
+    for (struct blk *b = all; b; b = b->next)
+        for (int p = 0; p < PHASES && b->pc < KERNEL_HALF; p++)
+            if (b->un[p]) fprintf(f, "%s %" PRIx64 " %" PRIu64 "\n", pn[p], b->pc, b->un[p] * b->insns);
     fclose(f);
 }
 
