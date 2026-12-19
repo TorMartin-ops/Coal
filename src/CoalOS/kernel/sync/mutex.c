@@ -19,6 +19,18 @@ void mutex_lock(mutex_t *m) {
     local_irq_restore(flags);
 }
 
+bool mutex_trylock(mutex_t *m) {
+    uintptr_t flags = local_irq_save();
+    bool got = !m->locked;
+
+    if (got) {
+        m->locked = true;
+        m->owner = scheduler_is_ready() ? get_current_task() : NULL;
+    }
+    local_irq_restore(flags);
+    return got;
+}
+
 void mutex_unlock(mutex_t *m) {
     uintptr_t flags = local_irq_save();
     m->locked = false;

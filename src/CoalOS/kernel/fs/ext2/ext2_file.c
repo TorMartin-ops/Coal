@@ -12,6 +12,7 @@
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
+#include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 #include "ext2_priv.h"
 
@@ -216,10 +217,78 @@ static int flush_inode(struct inode *i) {
     return result;
 }
 
+/* ---- write-back of the whole volume ---------------------------------------------------------------------------------
+ * A sync of many small files used to be one write command per file, although files made one after the other lie
+ * next to each other on the disk. Here one command is collected across files: the pages stay pinned and their files
+ * stay locked until the command has been written, which is exactly what flush_inode guarantees for one file. More
+ * than one inode mutex is held only by taking the further ones with trylock; when that fails the command so far is
+ * written and everything released first, so this never waits for a lock while holding another. */
+
+#define WB_PAGES  64u
+#define WB_INODES 40u
+
+struct wb {
+    struct io io;
+    pc_page_t *pg[WB_PAGES];
+    struct inode *ino[WB_INODES];                           /* locked and referenced; the last one is being collected */
+    unsigned np, ni;
+    int result;
+};
+
+/* Writes what has been collected and lets go of the pages and the files (not of the last file with keep_last). */
+static void wb_submit(struct wb *wb, bool keep_last) {
+    unsigned stay = keep_last && wb->ni ? 1 : 0;
+
+    io_flush(&wb->io);
+    if (wb->io.rc) {                                        /* give up on this data rather than spin on it forever */
+        if (!wb->result) LOG_ERROR("file data could not be written (%d)", wb->io.rc);
+        wb->result = wb->io.rc;
+        wb->io.rc = 0;
+    }
+    for (unsigned k = 0; k < wb->np; k++) pc_put(wb->pg[k]);
+    wb->np = 0;
+    for (unsigned k = 0; k + stay < wb->ni; k++) mutex_unlock(&wb->ino[k]->lock);
+    for (unsigned k = 0; k + stay < wb->ni; k++) iput(wb->ino[k]);     /* may delete the file: with none of the others locked */
+    if (stay) wb->ino[0] = wb->ino[wb->ni - 1];
+    wb->ni = stay;
+}
+
+/* Adds the dirty pages of i (locked, the last file of wb) to the command. */
+static void wb_inode(struct wb *wb, struct inode *i) {
+    struct ext2_inode_info *ei = EI(i);
+    struct ext2_sb_info *sbi = ei->sbi;
+    uint32_t bpp = blocks_per_page(sbi), lo = ei->dirty_lo, hi = MIN(ei->dirty_hi, ei->page_hi);
+
+    ei->dirty_lo = ~0u;
+    ei->dirty_hi = 0;
+    for (uint32_t idx = lo; idx < hi; idx++) {
+        pc_page_t *p = pc_find(sbi, (uint32_t)i->ino, idx);
+
+        if (!p) continue;
+        if (!p->dirty) { pc_put(p); continue; }
+        if (wb->np == WB_PAGES) wb_submit(wb, true);
+        pc_mark_clean(p);                                   /* a racing write dirties it again */
+        wb->pg[wb->np++] = p;
+        for (uint32_t j = 0; j < bpp; j++) {
+            uint32_t pb = 0;
+            int rc = ext2_bmap(i, idx * bpp + j, false, &pb);
+
+            if (rc) { if (!wb->result) LOG_ERROR("inode %u: block map could not be read (%d)", (uint32_t)i->ino, rc); wb->result = rc; break; }
+            if (!pb) continue;
+            io_add(&wb->io, pb, p->data + (size_t)j * sbi->bs);     /* a block that is no neighbour starts the next command */
+        }
+    }
+}
+
 int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
-    int result = 0;
+    struct wb *wb;
 
     if (only) return flush_inode(only);
+    wb = kmalloc(sizeof(*wb));
+    if (!wb) return -ENOMEM;
+    memset(wb, 0, sizeof(*wb));
+    wb->io.sbi = sbi;
+    wb->io.write = true;
     for (;;) {
         pc_page_t *p = pc_first_dirty(sbi);
         struct inode *i;
@@ -235,23 +304,18 @@ int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
             pc_drop(sbi, ino, idx, idx + 1);
             continue;
         }
-        mutex_lock(&i->lock);
-        rc = flush_inode(i);
-        if (rc) {                                           /* give up on this data rather than spin on it forever */
-            LOG_ERROR("inode %u: data could not be written (%d)", ino, rc);
-            for (uint32_t k = 0; k < EI(i)->page_hi; k++) {
-                pc_page_t *q = pc_find(sbi, ino, k);
-
-                if (q) { pc_mark_clean(q); pc_put(q); }
-            }
-            result = rc;
-        } else {
-            p = pc_find(sbi, ino, idx);                     /* progress guard: the page that started this must be clean */
-            if (p) { if (p->dirty) pc_mark_clean(p); pc_put(p); }
+        if (wb->ni == WB_INODES || !mutex_trylock(&i->lock)) {
+            wb_submit(wb, false);
+            mutex_lock(&i->lock);
         }
-        mutex_unlock(&i->lock);
-        iput(i);
+        wb->ino[wb->ni++] = i;
+        wb_inode(wb, i);
+        p = pc_find(sbi, ino, idx);                         /* progress guard: the page that started this must be clean */
+        if (p) { if (p->dirty) pc_mark_clean(p); pc_put(p); }
     }
+    wb_submit(wb, false);
+    int result = wb->result;
+    kfree(wb);
     return result;
 }
 

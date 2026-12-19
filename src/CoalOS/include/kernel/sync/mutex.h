@@ -19,6 +19,7 @@ typedef struct {
 } mutex_t;
 
 void mutex_lock(mutex_t *m);
+bool mutex_trylock(mutex_t *m);         /* takes it if it is free; never waits */
 void mutex_unlock(mutex_t *m);
 
 #endif
