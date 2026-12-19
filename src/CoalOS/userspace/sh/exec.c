@@ -508,7 +508,7 @@ const char *builtin_name(unsigned i) {
 
 static const struct builtin *find_builtin(const char *name) {
     for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++)
-        if (!strcmp(name, builtins[i].name)) return &builtins[i];
+        if (name[0] == builtins[i].name[0] && !strcmp(name, builtins[i].name)) return &builtins[i];
     return NULL;
 }
 

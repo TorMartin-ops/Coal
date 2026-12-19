@@ -38,8 +38,13 @@ void vec_free(struct vec *v) {
     v->n = v->cap = 0;
 }
 
-static void sb_put(struct sb *s, int c) {
-    if (s->n + 1 >= s->cap) s->p = xrealloc(s->p, (size_t)(s->cap = s->cap ? s->cap * 2 : 32));
+static void sb_grow(struct sb *s) {
+    s->p = xrealloc(s->p, (size_t)(s->cap = s->cap ? s->cap * 2 : 32));
+}
+
+/* Called for every character of every word: the common case is three instructions in the caller. */
+static inline __attribute__((always_inline)) void sb_put(struct sb *s, int c) {
+    if (s->n + 1 >= s->cap) sb_grow(s);
     s->p[s->n++] = (char)c;
 }
 
@@ -63,6 +68,7 @@ static int has_wildcard(const char *s) {
 }
 
 static void unescape(char *s) {
+    while (*s && *s != '\\') s++;                       /* most words hold no escape: nothing to move */
     char *o = s;
     for (; *s; s++) {
         if (*s == '\\' && s[1]) s++;
