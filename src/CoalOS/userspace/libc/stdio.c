@@ -71,7 +71,17 @@ int fputc(int c, FILE *f) {
 
 size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
     const char *s = p;
-    for (size_t i = 0, total = size * n; i < total; i++) bput(f, s[i]);
+    size_t i = 0, total = size * n;
+    if (f != &f_out || (f->flags & F_PROBED)) {             /* whole pieces at once, unless a newline must flush */
+        while (i < total && !(f->flags & F_LINE)) {
+            size_t room = (size_t)(f->cap - f->wlen), k = total - i < room ? total - i : room;
+            memcpy(f->buf + f->wlen, s + i, k);
+            f->wlen += (int)k;
+            i += k;
+            if (f->wlen == f->cap) fflush(f);
+        }
+    }
+    for (; i < total; i++) bput(f, s[i]);
     done(f);
     return n;
 }
