@@ -1,6 +1,7 @@
 /* Host harness for the crash-consistency suite: runs the seeded workload on an image while logging every write,
  * or mounts an image and checks it against a manifest.
- *   ext2crash run IMG LOG SEED ROUNDS     events on stdout, the write log in blklogwrites format in LOG
+ *   ext2crash run IMG LOG SEED ROUNDS [MIDSYNC]   events on stdout, the write log in blklogwrites format in LOG;
+ *                                         MIDSYNC = N: a sync after about one write in N (ext2_crash_workload.h)
  *   ext2crash verify IMG MANIFEST ROOT    exit status 0 when the image matches */
 #include <errno.h>
 #include <stdarg.h>
@@ -50,6 +51,7 @@ static int wl_mkdir(const char *p, unsigned m) { return k_mkdir(p, m); }
 static int wl_rmdir(const char *p) { return k_rmdir(p); }
 static int wl_ftruncate(int fd, long n) { return k_ftruncate(fd, n); }
 static int wl_link(const char *a, const char *b) { return k_link(a, b); }
+static void wl_sync(void) { k_sync(); }
 #include "../../src/CoalOS/userspace/tests/ext2_crash_workload.h"
 
 #define vf_fmt wl_fmt
@@ -72,7 +74,8 @@ static int vf_lstat(const char *p, struct vf_stat *o) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 6 && !strcmp(argv[1], "run")) {
+    if ((argc == 6 || argc == 7) && !strcmp(argv[1], "run")) {
+        if (argc == 7) wl_midsync = (unsigned)atoi(argv[6]);
         host_log_open(argv[3]);
         if (k_mount(argv[2], NULL)) { fprintf(stderr, "mount failed\n"); return 1; }
         k_mkdir("/crash", 0755);
@@ -94,6 +97,6 @@ int main(int argc, char **argv) {
         k_shutdown();
         return bad != 0;
     }
-    fprintf(stderr, "usage: ext2crash run IMG LOG SEED ROUNDS | verify IMG MANIFEST ROOT\n");
+    fprintf(stderr, "usage: ext2crash run IMG LOG SEED ROUNDS [MIDSYNC] | verify IMG MANIFEST ROOT\n");
     return 2;
 }

@@ -58,7 +58,7 @@ Coal implements over 200 system call entries ([table](../src/CoalOS/docs/syscall
 Other gaps:
 
 - Network: one e1000 NIC, IPv4 only. No IPv6, no TLS in the guest, no virtio-net, no firewall.
-- File systems: ext2 without a journal (after a power cut the root may need `e2fsck`), FAT16/32, tmpfs, devfs, procfs. File data reaches the disk on `sync`, `fsync`, unmount and by a flush thread every 5 s; a hard reset can lose the last seconds.
+- File systems: ext2 without a journal (after a power cut the root may need `e2fsck`), FAT16/32, tmpfs, devfs, procfs. File data reaches the disk on `sync`, `fsync`, unmount and by a flush thread every 5 s; a hard reset can lose the last seconds. A file that was being written at that moment can come back shorter, with holes, or after `e2fsck` padded with zeros to the end of its last block; it never shows data that was not written to it (file data goes to the disk before the block pointers and the size, and the power-cut tests check it on a disk whose free blocks carry a mark).
 - Long-tail kernel behaviour differs from Linux in places. The LTP subset is run against a known-failure list: 236 of its 764 test programs are on it ([baseline](../tools/testkit/baselines/ltp_known_failures.txt)), and the list has not been regenerated since the last fixes.
 - At most 16 CPUs (`MAX_CPUS`), and SMP is experimental.
 - Programs that need one of the missing calls without a fallback fail. glibc programs such as git, gcc and python3 run because they fall back where it matters; that is a property of those programs, not a promise for others. [syscall-gap.md](compat/syscall-gap.md) lists what a sample of workloads needed (it was generated before several calls were added, so it overstates the gap).

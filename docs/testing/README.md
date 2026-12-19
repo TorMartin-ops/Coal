@@ -46,7 +46,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | `unit` | host-only: gateway codec, HTTP, agentd on a pty, MCP server, fuzzing, conformance corpus on this host, syscall numbers, the kit's own tests | verdict (frames: output too) |
 | `ata` | `hello`, `syscall_test`, `fs_stress` on an ext2 root behind the ATA controller | verdict and output |
 | `fat` | the same on a FAT16 root (`rootfstype=fat`): the FAT driver's smoke suite | verdict and output |
-| `ext2` | `fuzz_host`: the ext2 driver in a user-space harness against the host file system on mke2fs images (1/2/4 KiB blocks, 128/256 byte inodes), then `e2fsck -fn`. `crash_host`, `crash_qemu`, `crash_qemu_flusher`: power-cut suite, see below. `xcheck`: files written by Coal read by `debugfs`, and `mke2fs` images (1/2/4 KiB, 128/256 byte inodes, default features) read by Coal. Guest `ext2_full`: block and inode exhaustion (ENOSPC) on an 8 MiB image | `fuzz_host`, `crash_host`: verdict and output; `crash_qemu`: verdict |
+| `ext2` | `fuzz_host`: the ext2 driver in a user-space harness against the host file system on mke2fs images (1/2/4 KiB blocks, 128/256 byte inodes), then `e2fsck -fn`. `crash_host`, `crash_host_midsync`, `crash_qemu`, `crash_qemu_midsync`, `crash_qemu_flusher`: power-cut suite, see below. `xcheck`: files written by Coal read by `debugfs`, and `mke2fs` images (1/2/4 KiB, 128/256 byte inodes, default features) read by Coal. Guest `ext2_full`: block and inode exhaustion (ENOSPC) on an 8 MiB image | `fuzz_host`, `crash_host`, `crash_host_midsync`: verdict and output; `crash_qemu`, `crash_qemu_midsync`: verdict |
 | `guest` | user-space programs run by init: `abi_test syscall_test libc_test fault_test fs_stress kernel_test` (and `oom`), `sec_test` (one case per security finding; `sec_test NAME` runs one), `memtest`, `sh_test.sh`, `applet_test.sh`, `hello`, `seed` | verdict and output |
 | `virtio` | `hello`, `syscall_test`, `fs_stress` on a virtio-blk root | verdict and output |
 | `microvm` | the same on `-M microvm` with virtio-mmio | verdict and output |
@@ -165,7 +165,28 @@ of the writes since the last flush, which is what a drive with a volatile cache 
 2. `e2fsck -fy` must repair it, and a second `-fn` must be clean;
 3. every file that an `fsync` had made durable (the workload writes a marker block after each round) must read back with
    the right contents, from the host harness and, for a sample of cuts, from Coal booted on the repaired image
-   (`ext2_verify`). Files not yet fsynced may be absent, end early or contain holes, never other data.
+   (`ext2_verify`). Files not yet fsynced may be absent, end early or contain holes, never other data;
+4. no file shows a block it did not write. Before the workload runs, free blocks of the image are filled with a mark
+   (`--poison N` per group; the run fails if the workload writes a free block without one), and the mark must not be
+   readable in any file of the repaired image, `/lost+found` included. On a fresh image a block that was handed to a
+   file before its data reached the disk would read as zeros and pass for a hole; on a used disk it is somebody's
+   deleted file.
+
+What a file that was being written looks like after a cut. `sync`, `fsync` and the flush thread are the same code
+(`ext2_sync_fs`): with writers held off, all dirty file data, a disk flush, then the metadata in dependency rounds with
+a flush between them: the block bitmap, the indirect block ("the bit before the pointer"), the inode ("the pointer
+before the size and block count"), the names. Without a journal the indirect block and the inode cannot change together,
+so a cut between the two leaves a block map that is ahead of the size. Every block it lists was written with the file's
+data by the same sync, before the flush that precedes the metadata. `e2fsck` reports `i_size is N, should be M` and sets
+the size to the end of the last mapped block, so the repaired file can be up to one block longer than what was written,
+with zeros behind the real end (the page was zeroed before it was written). The manifest's `g:` state allows exactly
+that: a size up to the written length, or the written length rounded up to the block size, every byte the generated
+one or zero. `tools/ext2crash/trace.py IMG LOG --around CUT` prints the writes around a cut with the structure each
+block is.
+
+`crash_host_midsync` and `crash_qemu_midsync` make that case repeatable: `--midsync N` lets the workload call `sync`
+after about one `write` in N (a random stream of its own, the same operations), which is what the flush thread does to
+a file somebody is writing, without depending on the guest clock.
 
 `python3 tools/ext2crash/crash.py --image build/testkit/disk.pristine.img --seeds 8 --cuts 30 [--qemu --build build/testkit --guest-verify 4] [--keep DIR]`
 runs it by hand; `--keep` saves the log, the events and the image of every failing cut.

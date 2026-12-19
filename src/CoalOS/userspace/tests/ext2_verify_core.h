@@ -2,11 +2,17 @@
  * Manifest lines:
  *   F path v...   the file must show one of the listed states: "-" absent, "len:crc" (hex crc of the content), or
  *                 "len:crc@k": that length, and the first k bytes have this crc (the rest is not looked at)
- *                 "g:seed:orig:max": a file that was being written and has not been fsynced: at most max bytes, each one
- *                 either a byte of the generated content (ext2_crash_gen.h) or zero
+ *                 "g:seed:orig:max:blk": a file that was being written and has not been fsynced: each byte is either
+ *                 a byte of the generated content (ext2_crash_gen.h) or zero, and the size is at most max, or exactly
+ *                 max rounded up to the block size blk with zeros behind max. The second form is what e2fsck leaves
+ *                 when the cut fell between a sync's indirect block and its inode: the block map already lists the
+ *                 file's last block (whose data that sync had written first), the inode still has an older size, and
+ *                 the repair sets the size to the end of the last mapped block
  *   R name...     at least one of the names must exist (a file that was being renamed)
- * Every directory below ROOT is also walked and every regular file read, which catches damage that no manifest line
- * names. Prints "ext2_verify: N paths, B bad" and returns the number of bad ones. */
+ * Every directory below ROOT and /lost+found is also walked and every regular file read, which catches damage that no
+ * manifest line names. No file may show a block of VF_STALE: the crash suite fills the free blocks of the image with it
+ * before the workload runs, so a file that shows it has been given a block that it never wrote (the content of a
+ * deleted file on a real disk). Prints "ext2_verify: N paths, B bad" and returns the number of bad ones. */
 #ifndef EXT2_VERIFY_CORE_H
 #define EXT2_VERIFY_CORE_H
 
@@ -18,6 +24,11 @@ static int vf_lstat(const char *path, struct vf_stat *out);       /* provided by
 #define VF_IFMT 0170000
 #define VF_IFDIR 0040000
 #define VF_IFREG 0100000
+#define VF_STALE "@@COALSTALE@@!!!"                    /* 16 bytes, repeated through every block that was free */
+#define VF_STALE_LEN 16
+#define VF_STALE_STEP 1024                              /* the smallest block: a stale block starts on a multiple of it */
+
+static long vf_stale_seen;                              /* blocks of VF_STALE found in files */
 
 /* Length of the file and the crc of its first `limit` bytes (all of them when limit < 0); len is -1 on a read error. */
 static unsigned vf_crc_limit(const char *path, long *len, long limit) {
@@ -32,6 +43,8 @@ static unsigned vf_crc_limit(const char *path, long *len, long limit) {
         long use = crc_to < 0 || off + n <= crc_to ? n : crc_to - off;
 
         for (long i = 0; i < use; i++) h = (h ^ buf[i]) * 16777619u;
+        for (long i = (VF_STALE_STEP - off % VF_STALE_STEP) % VF_STALE_STEP; i + VF_STALE_LEN <= n; i += VF_STALE_STEP)
+            if (!vf_strncmp((const char *)buf + i, VF_STALE, VF_STALE_LEN)) vf_stale_seen++;
         off += n;
     }
     vf_close(fd);
@@ -74,14 +87,14 @@ static int vf_walk(const char *dir, int depth, long *files) {
     return bad;
 }
 
-/* "seed:orig:max": see the manifest format above. */
+/* "seed:orig:max:blk": see the manifest format above. */
 static int vf_gen_ok(const char *path, const char *spec, const char *end, long size) {
     static unsigned char buf[32768];
-    long v[3] = { 0, 0, 0 }, off = 0, n;
+    long v[4] = { 0, 0, 0, 0 }, off = 0, n;
     int k = 0, fd;
 
-    for (const char *c = spec; c < end && k < 3; c++) { if (*c == ':') k++; else v[k] = v[k] * 10 + (*c - '0'); }
-    if (size > v[2]) return 0;
+    for (const char *c = spec; c < end && k < 4; c++) { if (*c == ':') k++; else v[k] = v[k] * 10 + (*c - '0'); }
+    if (size > v[2] && (!v[3] || size != (v[2] + v[3] - 1) / v[3] * v[3])) return 0;
     fd = vf_open(path, 0);
     if (fd < 0) return 0;
     while ((n = vf_pread(fd, buf, sizeof buf, off)) > 0) {
@@ -155,7 +168,10 @@ static int vf_check(char *text, const char *root) {
         *eol = save;
         line = save ? eol + 1 : eol;
     }
+    vf_stale_seen = 0;
     bad += vf_walk(root, 0, &files);
+    bad += vf_walk("/lost+found", 0, &files);
+    if (vf_stale_seen) { vf_say("BAD %ld blocks that no file wrote are readable in files (stale data)\n", vf_stale_seen); bad++; }
     vf_say("ext2_verify: %d paths, %ld files read, %d bad\n", paths, files, bad);
     return bad;
 }

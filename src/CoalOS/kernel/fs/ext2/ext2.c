@@ -9,8 +9,12 @@
  *
  * There is no journal. ext2_sync_fs() writes file data first, waits for the disk to commit it, then the metadata in
  * the order in which it was changed, and commits again: after a power cut the file system can hold the damage ext2
- * allows (leaked blocks and inodes, wrong link counts and free counts, an entry for an inode that is gone) and
- * fsck repairs it, but a block is never given to two owners by an ordering mistake of the driver.
+ * allows (leaked blocks and inodes, wrong link counts and free counts, an entry for an inode that is gone, a file
+ * whose indirect block lists more blocks than its size covers) and fsck repairs it, but a block is never given to two
+ * owners by an ordering mistake of the driver, and a block pointer never reaches the disk before the data of its
+ * block: a file that was being written can come back shorter, with holes, or (fsck moves the size to the end of the
+ * last block the map lists) with zeros up to the end of its last block, never with another file's old data.
+ * The flush thread, sync and fsync are this one path.
  */
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>

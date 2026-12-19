@@ -11,7 +11,11 @@
  *   D round                the fsyncs of the round have returned
  * Round `rounds` is empty: it only writes the marker block that proves the previous round finished.
  * A marker block (WL_MAGIC and the round number) is written to ROOT/.mark at the end of every round, before the
- * fsyncs. Once the marker of round n+1 is on the disk, every fsync of round n has returned. */
+ * fsyncs. Once the marker of round n+1 is on the disk, every fsync of round n has returned.
+ *
+ * With wl_midsync = N the workload also calls wl_sync() after about one write() in N and one operation in N, from a
+ * random stream of its own (the operations and the events are the same as without it). That is what the kernel's
+ * flush thread does to a file somebody is in the middle of writing, at points a test can repeat. */
 #ifndef EXT2_CRASH_WORKLOAD_H
 #define EXT2_CRASH_WORKLOAD_H
 
@@ -33,7 +37,16 @@ struct wl_file {
     int alive;
 };
 
-static unsigned long long wl_rng_state;
+static unsigned long long wl_rng_state, wl_sync_state;
+static unsigned wl_midsync;
+
+static void wl_maybe_sync(void) {
+    if (!wl_midsync) return;
+    wl_sync_state ^= wl_sync_state << 13;
+    wl_sync_state ^= wl_sync_state >> 7;
+    wl_sync_state ^= wl_sync_state << 17;
+    if ((unsigned)((wl_sync_state >> 11) % wl_midsync) == 0) wl_sync();
+}
 
 static unsigned wl_rnd(unsigned n) {
     wl_rng_state ^= wl_rng_state << 13;
@@ -73,6 +86,7 @@ static int wl_write_all(int fd, const struct wl_file *f) {
         for (long i = 0; i < n; i++) buf[i] = wl_byte(f, off + i);
         if (wl_pwrite(fd, buf, (unsigned long)n, off) != n) return -1;
         off += n;
+        wl_maybe_sync();
     }
     return 0;
 }
@@ -89,6 +103,7 @@ static int wl_run(const char *root, unsigned seed, unsigned rounds) {
     char p[96], q[96], mark[4096];
 
     wl_rng_state = 88172645463325252ull ^ ((unsigned long long)seed * 0x9e3779b97f4a7c15ull);
+    wl_sync_state = wl_rng_state ^ 0x5851f42d4c957f2dull;
     for (int i = 0; i < 4; i++) wl_rnd(2);
     for (unsigned d = 0; d < WL_DIRS; d++) {
         wl_fmt(p, sizeof p, "%s/d%u", root, d);
@@ -101,6 +116,7 @@ static int wl_run(const char *root, unsigned seed, unsigned rounds) {
         for (unsigned k = 0; k < nops; k++) {
             unsigned op = wl_rnd(12);
 
+            wl_maybe_sync();
             if (op <= 3 && nfiles < WL_MAXF && nfd < WL_MAXFD) {                 /* new durable file */
                 struct wl_file *f = &files[nfiles];
                 int fd;

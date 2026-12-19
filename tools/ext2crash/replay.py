@@ -123,9 +123,10 @@ def states_at(hist, path, g):
     return [st for r, st, _ in h if r <= g][-1]
 
 
-def manifest_for(events, g):
+def manifest_for(events, g, blk=0):
     """The manifest text for a disk on which rounds <= g are durable and later rounds may or may not have landed.
 
+    blk is the block size of the image.
     A file's inode and the directory entries that name it reach the disk independently, so a name that is waiting for
     its rename may already show what happened to the file under its new name: every state the file went through
     after round g is allowed under every name it had."""
@@ -137,6 +138,8 @@ def manifest_for(events, g):
         allowed = []
         for _, st, f in h[k:]:
             for cand in [st] + ([s for r, s in files[f] if r > g] + [[s for r, s in files[f] if r <= g][-1]] if f else []):
+                if cand.startswith("g:"):
+                    cand += ":%d" % blk                 # e2fsck may round the size up to this (ext2_verify_core.h)
                 if cand not in allowed:
                     allowed.append(cand)
         lines.append("F %s %s" % (path, " ".join(allowed)))
@@ -158,6 +161,52 @@ def manifest_for(events, g):
     for names in chains.values():
         lines.append("R " + " ".join(names))
     return "\n".join(lines) + "\n"
+
+
+# ---- the image ---------------------------------------------------------------------------------------------------
+
+STALE = b"@@COALSTALE@@!!!"             # VF_STALE of ext2_verify_core.h
+
+
+def block_size(image):
+    with open(image, "rb") as f:
+        f.seek(1024 + 24)
+        return 1024 << struct.unpack("<I", f.read(4))[0]
+
+
+def poison_free(image, per_group):
+    """Fills the first per_group free blocks of every group with STALE; returns (the marked blocks, all free blocks).
+
+    On a fresh image a block that was never written reads as zeros, which a file may legitimately contain, so a
+    file that was handed a block before its data reached the disk would go unnoticed. With the mark in the free
+    blocks it reads as the mark. (Not all free blocks: the suite copies the image for every cut, and a full one is
+    256 MiB of data instead of holes. crash.py fails when the workload writes a free block that has no mark.)"""
+    done, free = set(), set()
+    with open(image, "r+b") as f:
+        f.seek(1024)
+        sb = f.read(1024)
+        blocks, first = struct.unpack_from("<I", sb, 4)[0], struct.unpack_from("<I", sb, 20)[0]
+        bs = 1024 << struct.unpack_from("<I", sb, 24)[0]
+        bpg = struct.unpack_from("<I", sb, 32)[0]
+        ngroups = (blocks - first + bpg - 1) // bpg
+        f.seek((first + 1) * bs)
+        gdt = f.read(32 * ngroups)
+        fill = STALE * (bs // len(STALE))
+        for g in range(ngroups):
+            f.seek(struct.unpack_from("<I", gdt, 32 * g)[0] * bs)
+            bitmap = f.read(bs)
+            n = 0
+            for k in range(min(bpg, blocks - first - g * bpg)):
+                if bitmap[k >> 3] >> (k & 7) & 1:
+                    continue
+                b = first + g * bpg + k
+                free.add(b)
+                if n < per_group:
+                    f.seek(b * bs)
+                    f.write(fill)
+                    done.add(b)
+                    n += 1
+    return done, free
 
 
 # ---- e2fsck classes ---------------------------------------------------------------------------------------------
