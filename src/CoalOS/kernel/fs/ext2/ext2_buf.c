@@ -434,7 +434,7 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
         }
     }
     if (strong) sbi->bc_strong = 0;
-    for (uint32_t k = 0; k < n; k++) set[k]->dep_claimed = set[k]->ndep;
+    for (uint32_t k = 0; k < n; k++) { set[k]->dep_claimed = set[k]->ndep; set[k]->slot = k; }
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
     left = n;
     while (left) {
@@ -461,22 +461,45 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
         }
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
         for (uint32_t k = 0; k < n; k++) {
-            struct ebuf *b = set[k];
+            struct ebuf *run[EB_RUN], *b = set[k], *nb;
+            blk_seg_t seg[EB_RUN];
+            uint32_t nr = 1, first;
             int rc;
 
             if (!b || !(b->flags & BF_READY)) continue;
-            rc = block_io(sbi, b, true);
+            /* The buffers of a round do not depend on each other, so the ready neighbours of this block go out with it
+             * in one command: the blocks of an inode table that a burst of creates dirtied lie in a row. */
             fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-            b->flags &= ~(BF_WRITING | BF_PENDING | BF_READY);
-            if (b->ndep > b->dep_claimed) memmove(b->dep, b->dep + b->dep_claimed, (b->ndep - b->dep_claimed) * sizeof(b->dep[0]));
-            b->ndep = (uint16_t)(b->ndep - b->dep_claimed);   /* orderings recorded during the write still stand */
-            b->dep_claimed = 0;
-            b->refs--;
-            if (rc) { dirty_add(sbi, b); result = rc; }
-            set[k] = NULL;                                  /* not ours any more: a forget may free it */
+            run[0] = b;
+            b->flags &= ~BF_READY;
+            while (nr < EB_RUN && (nb = find_locked(sbi, run[nr - 1]->blk + 1)) != NULL && (nb->flags & BF_READY)) {
+                nb->flags &= ~BF_READY;
+                run[nr++] = nb;
+            }
+            while (nr < EB_RUN && (nb = find_locked(sbi, run[0]->blk - 1)) != NULL && (nb->flags & BF_READY)) {
+                nb->flags &= ~BF_READY;
+                memmove(run + 1, run, nr * sizeof(run[0]));
+                run[0] = nb;
+                nr++;
+            }
+            spinlock_release_irqrestore(&sbi->bc_lock, fl);
+            first = run[0]->blk;
+            for (uint32_t r = 0; r < nr; r++) seg[r] = (blk_seg_t){ run[r]->data, sbi->bs / sbi->disk->blk_dev.sector_size };
+            rc = ext2_dev_rw(sbi, first, seg, nr, true);
+            fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+            for (uint32_t r = 0; r < nr; r++) {
+                b = run[r];
+                b->flags &= ~(BF_WRITING | BF_PENDING);
+                if (b->ndep > b->dep_claimed) memmove(b->dep, b->dep + b->dep_claimed, (b->ndep - b->dep_claimed) * sizeof(b->dep[0]));
+                b->ndep = (uint16_t)(b->ndep - b->dep_claimed);   /* orderings recorded during the write still stand */
+                b->dep_claimed = 0;
+                b->refs--;
+                if (rc) { dirty_add(sbi, b); result = rc; }
+                set[b->slot] = NULL;                        /* not ours any more: a forget may free it */
+                left--;
+            }
             drv_wake_queue(&sbi->bc_wq);
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
-            left--;
         }
         if (left && disk_flush(sbi->disk) && !result) result = -EIO;
     }

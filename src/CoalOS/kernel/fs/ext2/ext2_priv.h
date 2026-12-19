@@ -122,6 +122,7 @@ struct ebuf {
     struct ebuf *dprev, *dnext;         /* dirty list, oldest first */
     uint32_t *dep;                      /* blocks that must reach the disk before this one (see eb_order) */
     uint16_t ndep, dep_cap, dep_claimed;   /* dependencies that the running flush has seen */
+    uint32_t slot;                      /* its place in the set of the running flush */
 };
 
 struct ext2_group {
