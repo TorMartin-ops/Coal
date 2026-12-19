@@ -67,8 +67,8 @@ static bool clock_read(uint32_t clk, uint64_t *ns) {
     case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_MONOTONIC_COARSE: case CLOCK_BOOTTIME:
         *ns = clock_monotonic_ns();
         return true;
-    case CLOCK_PROCESS_CPUTIME_ID: *ns = (uint64_t)p->tg->cpu_ms * 1000000ull + p->tg->cpu_ns_rem; return true;
-    case CLOCK_THREAD_CPUTIME_ID: *ns = p->cpu_ns; return true;
+    case CLOCK_PROCESS_CPUTIME_ID: *ns = rlimit_cpu_ns(p->tg); return true;
+    case CLOCK_THREAD_CPUTIME_ID: *ns = RACE_BENIGN(p->cpu_ns); return true;     /* one load of the thread's own count: whole, as of some instant of the call */
     default: return false;
     }
 }

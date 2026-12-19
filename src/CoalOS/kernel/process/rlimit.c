@@ -3,6 +3,7 @@
  * @brief Resource limits: CPU time, address space size, process count (see rlimit.h).
  */
 #include <kernel/process/rlimit.h>
+#include <kernel/sync/spinlock.h>
 #include <kernel/process/process.h>
 #include <kernel/process/signal.h>
 #include <kernel/memory/mm.h>
@@ -86,6 +87,18 @@ void rlimit_charge(tgroup_t *p, uint64_t delta_ns) {
         signal_send_group(p, SIGXCPU);                     /* repeats every second until the hard limit */
         p->cpu_next = p->cpu_ms + 1000 < hard ? p->cpu_ms + 1000 : hard;
     }
+}
+
+/* The CPU time charged to the group so far. Its two parts change together in rlimit_charge(), which runs with interrupts off at
+ * every clock event and task switch; read with interrupts on, an event between the two loads gave the milliseconds of before
+ * and the remainder of after, and when the remainder had wrapped meanwhile the process CPU clock went backwards by up to a
+ * millisecond (clock_gettime(CLOCK_PROCESS_CPUTIME_ID), getrusage). */
+uint64_t rlimit_cpu_ns(const tgroup_t *p) {
+    uintptr_t flags = local_irq_save();
+    uint64_t ns = (uint64_t)p->cpu_ms * 1000000ull + p->cpu_ns_rem;
+
+    local_irq_restore(flags);
+    return ns;
 }
 
 /* Time the process can still run before rlimit_charge() has to act. */

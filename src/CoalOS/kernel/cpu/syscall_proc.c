@@ -4,6 +4,7 @@
  */
 
 #include <kernel/sync/bkl.h>
+#include <kernel/debug/racecheck.h>
 #include "syscall_internal.h"
 #include <kernel/sync/spinlock.h>
 #include <kernel/process/scheduler.h>
@@ -426,8 +427,8 @@ long sc_getrusage(int who, uintptr_t uru) {
     if (who != 0 && who != RUSAGE_CHILDREN && who != RUSAGE_THREAD) return -EINVAL;
     if (who != RUSAGE_CHILDREN) scheduler_charge_current();
     if (who == RUSAGE_CHILDREN) ns = 0;
-    else if (who == RUSAGE_THREAD) ns = p->cpu_ns;
-    else ns = (uint64_t)p->tg->cpu_ms * 1000000ull + p->tg->cpu_ns_rem;
+    else if (who == RUSAGE_THREAD) ns = RACE_BENIGN(p->cpu_ns);     /* one load of the thread's own count */
+    else ns = rlimit_cpu_ns(p->tg);
     ru[0] = (int64_t)(ns / 1000000000ull);
     ru[1] = (int64_t)(ns % 1000000000ull / 1000);
     return copy_to_user((void *)uru, ru, sizeof(ru)) ? -EFAULT : 0;

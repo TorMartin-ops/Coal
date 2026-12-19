@@ -49,6 +49,9 @@ int rlimit_get(const struct tgroup *p, uint32_t resource, uint64_t *cur, uint64_
 /** Charges CPU time of the running process (from the scheduler) and signals at the limits. */
 void rlimit_charge(struct tgroup *p, uint64_t delta_ns);
 
+/** CPU time charged to the group, in nanoseconds: both parts of the count read in one step. */
+uint64_t rlimit_cpu_ns(const struct tgroup *p);
+
 /** Nanoseconds of CPU time left before the next limit acts (call only if cpu_next != RLIMIT_CPU_NEVER). */
 uint64_t rlimit_cpu_left_ns(const struct tgroup *p);
 
