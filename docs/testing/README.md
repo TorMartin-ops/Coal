@@ -148,7 +148,9 @@ names a runner with `/dev/kvm`, runs `--ci --accel kvm`. The workflow file has t
 ## ext2 consistency testing
 
 The default machine is ext2 on virtio-blk. Every guest run gets a private copy of the disk image; after the guest powers
-off, `e2fsck -fn` must find the image clean and marked clean. `fs_stress_ext2` and `ext2_test` exercise the driver in a
+off, `e2fsck -fn` must find the image clean and marked clean, and the free block and inode counts must agree three ways:
+the superblock's totals (what `statfs` and `df` show; e2fsck lets a wrong total pass), the group descriptors and a recount
+of the bitmaps (`ext2img.counts`). `fs_stress_ext2` and `ext2_test` exercise the driver in a
 guest; `ext2_test_evict` and `fs_stress_evict` run the same programs with a dentry cache of 16 names (`coal.dcache=16`),
 so that inodes leave memory right after the last close while their pages stay cached, and `ext2/xcheck` writes its tree
 once more that way with the flusher off: the one sync at power-off must write pages whose inodes are gone.
