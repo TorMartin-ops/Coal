@@ -244,6 +244,8 @@ def ext2_tests():
                  count=re.compile(r"ext2host fuzz: (\d+) checks, 0 failed")),
             host("ext2", "xattr_bounds", ["tools/ext2host/xattr_bounds.py"], 60, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
                  count=re.compile(r"ext2 xattr_bounds: (\d+) checks, 0 failed")),
+            host("ext2", "readahead_host", ["tools/ext2host/readahead.py"], 30, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
+                 count=re.compile(r"ext2 readahead: (\d+) checks, 0 failed")),
             host("ext2", "enospc_host", ["tools/ext2host/enospc.py"], 30, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
                  count=re.compile(r"ext2 enospc: (\d+) checks, 0 failed")),
             host("ext2", "crash_host", ["tools/ext2crash/crash.py", "--image", img, "--seeds", "3", "--cuts", "24"], 60, tags=t,

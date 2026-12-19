@@ -80,7 +80,8 @@ uint32_t ext2_itable_blk(const struct ext2_sb_info *sbi, uint32_t ino) {
 static struct ebuf *inode_slot(struct ext2_sb_info *sbi, uint32_t ino, uint32_t *off) {
     if (ino == 0 || ino > sbi->inodes_count) return NULL;
     *off = ((ino - 1) % sbi->inodes_per_group) * sbi->inode_size % sbi->bs;
-    return eb_get(sbi, ext2_itable_blk(sbi, ino));
+    return eb_get_ahead(sbi, ext2_itable_blk(sbi, ino), sbi->grp[(ino - 1) / sbi->inodes_per_group].inode_table +
+                        (sbi->inodes_per_group * sbi->inode_size + sbi->bs - 1) / sbi->bs);
 }
 
 static void rdev_decode(struct inode *i, const uint32_t *blk) {

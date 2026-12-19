@@ -58,8 +58,17 @@ int host_disk_open(const char *path, unsigned long *sectors) {
     return 0;
 }
 
+unsigned long g_reads;                  /* read commands, for tests that count them */
+
 int host_disk_rw(unsigned long lba, void *buf, unsigned long nsec, int write) {
+    const char *bad = getenv("EXT2HOST_BAD_LBA");       /* a sector that cannot be read (tests of the error paths) */
+
     if (lba + nsec > g_sectors) return -1;
+    if (!write) g_reads++;
+    if (!write && bad && *bad) {
+        unsigned long b = strtoul(bad, NULL, 10);
+        if (b >= lba && b < lba + nsec) return -1;
+    }
     ssize_t r = write ? pwrite(g_img, buf, nsec * 512, (off_t)lba * 512) : pread(g_img, buf, nsec * 512, (off_t)lba * 512);
     if (write) { g_writes++; if (g_log) log_put(lba, nsec, 0, buf); }
     return r == (ssize_t)(nsec * 512) ? 0 : -1;

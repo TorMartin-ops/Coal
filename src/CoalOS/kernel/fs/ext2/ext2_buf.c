@@ -26,6 +26,8 @@
 #define EB_BLK     0x3fffffffu  /* a dependency holds a block number and, in its top bits, how much it is worth: */
 #define EB_PRIO(d) ((d) >> 30)  /* 0 keeps the bitmaps tidy, 1 an ordinary ordering, 2 protects data from being lost */
 #define BC_MAX     2048u        /* soft limit; dirty or referenced buffers are never dropped */
+#define EB_AHEAD   16u          /* blocks that one miss in an inode table reads (64 KiB with 4 KiB blocks) */
+#define EB_RUN     32u          /* neighbouring blocks that a flush writes with one command */
 
 int ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write) {
     uint64_t lba = (uint64_t)blk * sbi->bs / sbi->disk->blk_dev.sector_size;
@@ -194,6 +196,66 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
 }
 
 struct ebuf *eb_get(struct ext2_sb_info *sbi, uint32_t blk) { return get(sbi, blk, false); }
+
+/* eb_get for a block of a table that is used front to back (an inode table): when blk is not cached, the blocks
+ * behind it, up to `end` and to the first one that is cached, are read with it in one command. Without this the
+ * first touch of every 16 inodes is a disk request of its own, which the caller waits for. A read error in the row
+ * is not the caller's: the block that was asked for is then read alone. */
+struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end) {
+    struct ebuf *run[EB_AHEAD], *b;
+    blk_seg_t seg[EB_AHEAD];
+    uint32_t want = MIN(end > blk ? end - blk : 1u, EB_AHEAD), have = 0, n = 0;
+    uintptr_t fl;
+    int rc;
+
+    if (blk < sbi->first_data_block || end > sbi->blocks_count || want < 2) return eb_get(sbi, blk);
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    b = find_locked(sbi, blk);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    if (b) return eb_get(sbi, blk);
+    while (have < want && (run[have] = alloc_buf(sbi, blk + have)) != NULL) have++;
+    if (!have) return NULL;
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    while (n < have && !find_locked(sbi, blk + n)) {
+        if (sbi->bc_count >= BC_MAX) evict_one_locked(sbi);
+        run[n]->refs = 1;
+        run[n]->flags = BF_LOADING;
+        insert_locked(sbi, run[n]);
+        seg[n] = (blk_seg_t){ run[n]->data, sbi->bs / sbi->disk->blk_dev.sector_size };
+        n++;
+    }
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    for (uint32_t k = n; k < have; k++) { kfree(run[k]->data); kfree(run[k]); }
+    if (!n) return eb_get(sbi, blk);                        /* somebody else is reading it */
+    rc = ext2_dev_rw(sbi, blk, seg, n, false);
+    if (rc && n > 1) {                                      /* a bad block further on must not fail the one that was asked for */
+        fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+        for (uint32_t k = 1; k < n; k++) {
+            run[k]->flags = (run[k]->flags & ~BF_LOADING) | BF_ERROR;
+            unhash_locked(sbi, run[k]);
+            if (--run[k]->refs == 0) { kfree(run[k]->data); kfree(run[k]); }
+        }
+        drv_wake_queue(&sbi->bc_wq);
+        spinlock_release_irqrestore(&sbi->bc_lock, fl);
+        n = 1;
+        rc = block_io(sbi, run[0], false);
+    }
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    for (uint32_t k = 0; k < n; k++) {
+        run[k]->flags &= ~BF_LOADING;
+        if (k) run[k]->refs--;                              /* cached, not held */
+    }
+    b = run[0];
+    if (rc) {
+        b->flags |= BF_ERROR;
+        unhash_locked(sbi, b);
+        if (--b->refs == 0) { kfree(b->data); kfree(b); }
+        b = NULL;
+    }
+    drv_wake_queue(&sbi->bc_wq);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    return b;
+}
 struct ebuf *eb_new(struct ext2_sb_info *sbi, uint32_t blk) { return get(sbi, blk, true); }
 
 void eb_put(struct ext2_sb_info *sbi, struct ebuf *b) {

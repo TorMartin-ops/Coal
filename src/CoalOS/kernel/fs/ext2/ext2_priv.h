@@ -190,6 +190,7 @@ static inline struct ext2_inode_info *EI(const struct inode *i) { return i->priv
 /* ---- ext2_buf.c: block cache ---------------------------------------------------------------------------- */
 struct ebuf *eb_get(struct ext2_sb_info *sbi, uint32_t blk);        /* read it; NULL on I/O error */
 struct ebuf *eb_new(struct ext2_sb_info *sbi, uint32_t blk);        /* a zeroed block, dirty; no read */
+struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end);   /* eb_get that also reads what follows, below end */
 void eb_put(struct ext2_sb_info *sbi, struct ebuf *b);
 void eb_dirty(struct ext2_sb_info *sbi, struct ebuf *b);
 void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n); /* the blocks are free: drop them, dirty or not */

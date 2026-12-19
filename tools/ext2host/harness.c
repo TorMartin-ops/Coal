@@ -44,8 +44,11 @@ struct disk *fs_disk(const char *name) { (void)name; return &g_disk; }
 
 int disk_flush(disk_t *d) { (void)d; return host_disk_flush(); }
 int disk_read_raw_sectors(disk_t *d, uint64_t lba, void *buf, size_t n) { (void)d; return host_disk_rw(lba, buf, n, 0); }
+unsigned long g_commands;               /* disk_rw_sg calls: what the kernel sends to the disk as one command each */
+
 int disk_rw_sg(disk_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     (void)d;
+    g_commands++;
     for (unsigned i = 0; i < nseg; i++) {
         if (host_disk_rw(lba, segs[i].buf, segs[i].sectors, write)) return BLOCK_ERR_IO;
         lba += segs[i].sectors;
