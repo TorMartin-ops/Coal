@@ -4,7 +4,8 @@
  * the kernel entry that was running: the system call (the first sc_* function after syscall_entry), the exception
  * or the interrupt stub that was entered from user mode, or "user". Each entry is split by the process phase it ran
  * in, which follows the fork/exec/exit calls of a shell that runs one command at a time: "sh" (the shell), "forked"
- * (from fork to execve) and "cmd" (from execve to exit). OUT.incl gets "phase entry function instructions" and
+ * (from fork to execve) and "cmd" (from execve to exit; the first execve of the run is init starting that shell and
+ * leaves the phase at "sh", so a script that never starts a process is all "sh"). OUT.incl gets "phase entry function instructions" and
  * "phase entry # entries" lines, and one "- blk_rw #before_sync N" line: the disk requests (calls of blk_rw) made before
  * the first sync, fsync or syncfs call, which are the ones a workload without a sync of its own waited for. OUT.user
  * gets "phase pc instructions" for the user-mode blocks, so that the shell's own code can be profiled by function. One CPU
@@ -26,7 +27,7 @@ static struct blk *all;
 static const char *out = "prof.out";
 static struct sym *syms;
 static int nsyms, user_fn;
-static int phase = SH, entry = -1, at_entry;
+static int phase = SH, entry = -1, at_entry, execs;
 #define CELLS (1u << 16)
 static struct cell *cells[CELLS];
 static uint64_t *entries;                                   /* [phase][entry] */
@@ -58,7 +59,7 @@ static void tb_exec_incl(unsigned int vcpu, void *u) {
     } else if ((b->flags & F_SYSCALL) && at_entry) {        /* the handler the dispatcher chose */
         entries[phase * nsyms + entry]--;
         if (b->flags & F_FORK) phase = FORKED;
-        if (b->flags & F_EXEC) phase = CMD;
+        if (b->flags & F_EXEC) phase = execs++ ? CMD : SH;  /* the first execve is init starting the workload's shell */
         entry = b->fn;
         at_entry = 0;
         entries[phase * nsyms + entry]++;
