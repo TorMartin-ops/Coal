@@ -143,8 +143,15 @@ void fpu_exec_reset(pcb_t *p) {
     local_irq_restore(flags);
 }
 
+/* The check of the owner and the store are one step, with interrupts off, like every other use of fpu_owner: a dead thread is
+ * freed with interrupts on (the idle loop, a fork), and a clock event between the two switched to a task that took the registers
+ * in #NM and became the owner; the store then cleared that owner, and the task's next FPU instruction loaded its saved area over
+ * the registers it had just used (threads/fpu_reap). The pointer to this CPU's data is not good with interrupts on either. */
 void fpu_release(pcb_t *p) {
+    uintptr_t flags = local_irq_save();
+
     if (fpu_owner == p) fpu_owner = NULL;
+    local_irq_restore(flags);
     kfree(p->fpu_raw);
     p->fpu_raw = p->fpu = NULL;
 }
