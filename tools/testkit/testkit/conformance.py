@@ -18,7 +18,7 @@ from .qemu import GuestSpec
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "tools", "harness", "conformance")
 BASELINE = os.path.join(os.path.dirname(HERE), "baselines", "conformance_known_failures.txt")
-CATEGORIES = ("files", "pipes", "processes", "signals", "text")
+CATEGORIES = ("files", "pipes", "processes", "signals", "text", "agent")
 KLOG = re.compile(r"^\[\s*\d+\.\d{3}\] \[\w+\s*\] .*\n", re.M)
 DRIVER = """cd /
 n=0

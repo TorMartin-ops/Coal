@@ -1,0 +1,340 @@
+== grep_rn_include
+mkdir -p d/sub; printf 'def get_queryset(self):\n    pass\n' > d/a.py; printf 'get_queryset\n' > d/sub/b.txt; printf 'x\nget_queryset()\n' > d/sub/c.py; grep -rn --include='*.py' get_queryset d | sort
+--
+d/a.py:1:def get_queryset(self):
+d/sub/c.py:2:get_queryset()
+== grep_rn_include_after_operands
+mkdir -p d; printf 'a\nneedle\n' > d/a.py; printf 'needle\n' > d/b.txt; grep -rn needle d --include='*.py'
+--
+d/a.py:2:needle
+== grep_exclude_dir
+mkdir -p d/.git d/src; echo hit > d/.git/x; echo hit > d/src/y; grep -r --exclude-dir=.git hit d
+--
+d/src/y:hit
+== grep_exclude_glob
+mkdir d; echo hit > d/a.py; echo hit > d/a.pyc; grep -r --exclude='*.pyc' hit d
+--
+d/a.py:hit
+== grep_include_command_line_file
+echo hit > a.py; echo hit > b.txt; grep --include='*.txt' hit a.py b.txt
+--
+b.txt:hit
+== grep_r_default_dot
+mkdir sub; echo hit > sub/f; echo hit > g; grep -r hit | sort
+--
+g:hit
+sub/f:hit
+== grep_r_trailing_slash
+mkdir d; echo hit > d/f; grep -r hit d/
+--
+d/f:hit
+== grep_extended_alternation
+printf 'cat\ndog\nbird\n' | grep -E 'cat|bird'
+--
+cat
+bird
+== grep_extended_groups_counts
+printf 'ab\nabab\nababab\nx\n' | grep -xE '(ab){2,3}'
+--
+abab
+ababab
+== grep_extended_plus_question
+printf 'colour\ncolor\ncolouur\n' | grep -E '^colou?r$'
+--
+colour
+color
+== grep_basic_gnu_extensions
+printf 'aa\nab\nb\n' | grep 'a\+b\|^b'
+--
+ab
+b
+== grep_basic_interval
+printf 'a\naa\naaa\n' | grep -x 'a\{2\}'
+--
+aa
+== grep_basic_literal_braces_plus
+printf 'a+b\nab\n{x}\n' | grep 'a+b\|{x}'
+--
+a+b
+{x}
+== grep_classes
+printf 'abc123\n   \nX_y\n' | grep -n '[[:digit:]]\|^[[:upper:]]'
+--
+1:abc123
+3:X_y
+== grep_word
+printf 'foo\nfoobar\nbar foo baz\nfoo_x\n' | grep -nw foo
+--
+1:foo
+3:bar foo baz
+== grep_word_retry
+printf 'foobar foo\n' | grep -ow 'foo'
+--
+foo
+== grep_line
+printf 'foo\nfoo \n' | grep -cx foo
+--
+1
+== grep_only_matching
+printf 'a1b22c333\n' | grep -oE '[0-9]+'
+--
+1
+22
+333
+== grep_only_matching_numbered
+printf 'x\nfoo bar foo\n' | grep -no foo
+--
+2:foo
+2:foo
+== grep_only_matching_byte_offset
+printf 'foo bar\n' | grep -ob 'o\|bar'
+--
+1:o
+2:o
+4:bar
+== grep_byte_offset
+printf 'a\nb\nc\n' | grep -b c
+--
+4:c
+== grep_after_context
+printf 'a\nb\nc\nd\ne\nf\ng\n' | grep -n -A1 -e b -e f
+--
+2:b
+3-c
+--
+6:f
+7-g
+== grep_before_context
+printf 'a\nb\nc\nd\ne\nf\ng\n' | grep -B2 e
+--
+c
+d
+e
+== grep_context_merge
+printf '1\n2\nx\n3\nx\n4\n5\n6\nx\n' | grep -n -C1 x
+--
+2-2
+3:x
+4-3
+5:x
+6-4
+--
+8-6
+9:x
+== grep_context_num
+printf 'a\nb\nc\nd\ne\n' | grep -1 c
+--
+b
+c
+d
+== grep_context_files
+printf 'a\nb\nc\n' > f1; printf 'b\nz\n' > f2; grep -A1 b f1 f2
+--
+f1:b
+f1-c
+--
+f2:b
+f2-z
+== grep_max_count_context
+printf 'a\nb\nc\nd\nb\n' | grep -m1 -A2 b
+--
+b
+c
+d
+== grep_max_count
+printf 'x\nx\nx\n' | grep -c -m2 x
+--
+2
+== grep_count_files
+printf 'a\na\n' > f1; printf 'b\n' > f2; grep -c a f1 f2
+--
+f1:2
+f2:0
+== grep_files_without_match
+echo a > f1; echo b > f2; grep -L a f1 f2
+--
+f2
+== grep_files_with_matches_null
+echo a > f1; echo a > f2; grep -lZ a f1 f2 | od -An -c | tr -s ' '
+--
+ f 1 \0 f 2 \0
+== grep_null_after_name
+echo hit > f; grep -HZ hit f | od -An -c | tr -s ' '
+--
+ f \0 h i t \n
+== grep_null_data
+printf 'one\0two\0three' | grep -z t | tr '\0' '\n'
+--
+two
+three
+== grep_ignore_case_literal
+printf 'Hello\nHELLO\nhelp\n' | grep -i hello
+--
+Hello
+HELLO
+== grep_ignore_case_class
+printf 'ABC\nabc\nxyz\n' | grep -ci '[a-c]b'
+--
+2
+== grep_invert_count
+printf 'a\nb\nc\n' | grep -vc b
+--
+2
+== grep_fixed_special
+printf 'a.b\naxb\n[x]\n' | grep -F -e '.b' -e '[x]'
+--
+a.b
+[x]
+== grep_multiple_e
+printf 'one\ntwo\nthree\n' | grep -e one -e three
+--
+one
+three
+== grep_pattern_file
+printf 'one\nthree\n' > pats; printf 'one\ntwo\nthree\n' | grep -f pats
+--
+one
+three
+== grep_empty_pattern_file
+: > pats; printf 'one\n' | grep -f pats; echo $?
+--
+1
+== grep_newline_in_pattern
+printf 'one\ntwo\nthree\n' | grep 'one
+three'
+--
+one
+three
+== grep_quiet_status
+printf 'a\n' | grep -q a; echo $?; printf 'a\n' | grep -q b; echo $?
+--
+0
+1
+== grep_missing_file_status
+echo a > f; grep a f nosuch; echo $?
+--
+f:a
+2
+== grep_missing_file_quiet_match
+echo a > f; grep -qs a nosuch f; echo $?
+--
+0
+== grep_directory_without_r
+mkdir d; grep x d; echo $?
+--
+2
+== grep_binary_file
+printf 'abc\0def\nabc\n' > bin; grep abc bin; echo $?; grep -c abc bin; grep -a -c abc bin
+--
+0
+2
+2
+== grep_binary_in_tree
+mkdir d; printf 'needle\0\n' > d/bin; echo needle > d/txt; grep -r needle d 2>/dev/null; grep -rI needle d; grep -rl needle d | sort
+--
+d/txt:needle
+d/txt:needle
+d/bin
+d/txt
+== grep_spaces_in_names
+mkdir 'my dir'; echo hit > 'my dir/a file.txt'; grep -r hit 'my dir'; grep -rl hit .
+--
+my dir/a file.txt:hit
+./my dir/a file.txt
+== grep_newline_in_name
+mkdir d; echo hit > "$(printf 'd/new\nline')"; grep -rlZ hit d | tr '\0' '|'; echo
+--
+d/new
+line|
+== grep_long_line
+{ yes abcdefghij | head -n 20000 | tr -d '\n'; echo NEEDLE; } > big; echo short >> big; grep -c NEEDLE big; grep -o NEEDLE big
+--
+1
+NEEDLE
+== grep_no_trailing_newline
+printf 'a\nlast' | grep last
+--
+last
+== grep_empty_input
+printf '' | grep x; echo $?; printf '' | grep -c x; printf '' | grep -vc x
+-- 1
+1
+0
+0
+== grep_empty_pattern
+printf 'a\n\nb\n' | grep -c ''
+--
+3
+== grep_anchors_dollar_caret
+printf 'a$b\nab\n^x\n' | grep 'a$b'; printf 'a$b\nab\n^x\n' | grep '^^x'
+--
+a$b
+^x
+== grep_star_literal_at_start
+printf '*a\nb\n' | grep '*a'
+--
+*a
+== grep_backslash_w_s
+printf 'foo_bar baz\n12 34\n' | grep -o '\w\+\s'
+--
+foo_bar 
+12 
+== grep_word_boundary_escapes
+printf 'cat concat cats\n' | grep -o '\<cat\>\|\bcats\b'
+--
+cat
+cats
+== grep_unmatched_paren
+echo a | grep -E '(' ; echo $?
+--
+2
+== grep_unmatched_brace_bre
+echo a | grep 'a\{1'; echo $?
+--
+2
+== grep_ere_literal_brace
+echo 'a{1' | grep -E 'a{1'
+--
+a{1
+== grep_unknown_option
+echo a | grep --frobnicate a; echo $?
+--
+2
+== grep_perl_refused_or_works
+echo abc | grep -P 'a\w+' >/dev/null 2>&1; test $? -le 2; echo ok
+--
+ok
+== grep_color_never
+echo abc | grep --color=never b
+--
+abc
+== grep_h_and_H
+echo hit > f1; echo hit > f2; grep -h hit f1 f2; grep -H hit f1
+--
+hit
+hit
+f1:hit
+== grep_label_stdin
+echo hit | grep -H --label=in hit
+--
+in:hit
+== grep_long_option_abbrev
+printf 'a\nb\n' | grep --invert b
+--
+a
+== grep_dash_dash_pattern
+printf -- '-x\ny\n' | grep -- -x
+--
+-x
+== grep_leftmost_longest
+echo 'abcd' | grep -oE 'ab|abcd'
+--
+abcd
+== grep_django_sized_tree
+mkdir t; i=0; while [ $i -lt 200 ]; do mkdir -p t/p$((i % 7)); printf 'import os\nclass C%d:\n    def get_queryset(self):\n        return %d\n' $i $i > t/p$((i % 7))/m$i.py; i=$((i + 1)); done; grep -rl get_queryset t | wc -l; grep -rn --include='*.py' 'return 1[0-9]$' t | sort | head -3; grep -rc 'def ' t | grep -c ':1$'
+--
+200
+t/p0/m14.py:4:        return 14
+t/p1/m15.py:4:        return 15
+t/p2/m16.py:4:        return 16
+200
