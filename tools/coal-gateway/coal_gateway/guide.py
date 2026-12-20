@@ -20,15 +20,20 @@ QEMU user networking (DHCP), no SMP, no users (everything is root). Boot to agen
 
 FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
   /bin/coalbox   one multi-call binary; applets: [ basename cat chmod clear cmp cp cut date dd df diff dirname
-                 dmesg du echo edit env expr false find fold free grep halt head hexdump ifconfig kill ln ls mkdir mount mv
-                 nc nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir seq sleep sort stat sync tail tee
-                 test top touch tr true umount uname uptime wc wget which xxd yes
+                 dmesg du echo edit env expr false find fold free grep gunzip gzip halt head hexdump ifconfig kill ln
+                 ls md5sum mkdir mount mv nc nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir sed seq
+                 sha256sum sleep sort stat sync tac tail tar tee test top touch tr true umount uname uniq uptime wc
+                 wget which xargs xxd yes zcat
+                 grep sed find xargs ls sort uniq wc tar diff sha256sum cat head take GNU's options and print GNU's
+                 output (grep -rn --include, -E/-F, -w -o -A/-B/-C; sed -n/-i/-E with s///g, addresses and the
+                 usual commands; find -o -not -path -prune -exec ... {} ; and +, -print0; xargs -0 -n -I;
+                 tar -czf/-xzf; diff -u); grep -P, sed's e command, tar -j/-J and git/python are not there.
                  edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys;
                  top refreshes ps every second (q quits); nc -w SECS gives up when idle; chmod and ln -s report
                  when the file system cannot do them; df needs statfs or /proc/mounts
   /bin/sh        a POSIX-style shell: if/elif/else, while/until, for, case, functions, $(...) and backticks, ( )
                  subshells, { }, pipes, redirections (including 2>&1 and here-documents), && || ; &, $! $? $# $@ $1..$9,
-                 ${var:-x} ${#v} ${v%x} ${v#x}, $((...)), shift, set -e/-x, trap, read, ., test/[; scripts starting
+                 ${var:-x} ${#v} ${v%x} ${v#x}, $((...)), shift, set -e/-x, trap, read, ., test/[, local, command [-v]; scripts starting
                  with #! run through their interpreter. No job control, no aliases, no arrays
   /sbin/init     PID 1: starts agentd and a login shell
   /sbin/agentd     the agent that serves this MCP server (virtio serial port; COM2 without one)
