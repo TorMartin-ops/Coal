@@ -4,7 +4,6 @@
 files/gzip_roundtrip
 files/tar_roundtrip
 processes/uname_sysname
-processes/xargs_batches
 signals/ignored_term
 signals/trap_int_self
 signals/trap_term_handler_runs
@@ -13,9 +12,6 @@ text/awk_field
 text/awk_separator
 text/awk_sum
 text/base64_roundtrip
-text/sort_key
-text/tac_reverse_lines
-text/uniq_count
 net/http_binary_body
 net/http_large_body
 net/http_then_use

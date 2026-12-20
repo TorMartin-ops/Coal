@@ -155,13 +155,13 @@ echo a > f1; echo b > f2; grep -L a f1 f2
 --
 f2
 == grep_files_with_matches_null
-echo a > f1; echo a > f2; grep -lZ a f1 f2 | od -An -c | tr -s ' '
+echo a > f1; echo a > f2; grep -lZ a f1 f2 | tr '\0' '|'; echo
 --
- f 1 \0 f 2 \0
+f1|f2|
 == grep_null_after_name
-echo hit > f; grep -HZ hit f | od -An -c | tr -s ' '
+echo hit > f; grep -HZ hit f | tr '\0' '|'
 --
- f \0 h i t \n
+f|hit
 == grep_null_data
 printf 'one\0two\0three' | grep -z t | tr '\0' '\n'
 --
@@ -691,9 +691,10 @@ yes 0123456789 | head -n 5000 | tr -d '\n' > big; echo >> big; sed 's/0/X/g' big
 --
 5000
 == sed_classes_and_anchors
-printf '  lead\ntrail  \n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | od -An -c | tr -s ' '
+printf '  lead\ntrail  \n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr ' ' '_'
 --
- l e a d \n t r a i l \n
+lead
+trail
 == sed_grep_xargs_bulk_edit
 mkdir d; i=0; while [ $i -lt 30 ]; do printf 'old_name = %d\n' $i > d/f$i.py; i=$((i+1)); done; echo other > d/g.py; grep -rlx 'old_name = 1[0-9]' d | sort | xargs sed -i 's/old_name/new_name/'; grep -rc new_name d | grep -c ':1$'
 --

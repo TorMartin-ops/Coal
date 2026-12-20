@@ -300,6 +300,17 @@ static int run_impl(char **argv, int stdin_null, const char *dir) {
         }
         execvp(argv[0], argv);
         int e = errno;
+        if (e == ENOENT && !strchr(argv[0], '/') && cb_is_applet(argv[0])) {
+            /* no program of that name on PATH: the applet, as sh runs it */
+            int n = 0;
+            while (argv[n]) n++;
+            char **cv = malloc((size_t)(n + 2) * sizeof *cv);
+            if (cv) {
+                cv[0] = "coalbox";
+                memcpy(cv + 1, argv, (size_t)(n + 1) * sizeof *cv);
+                execv("/bin/coalbox", cv);
+            }
+        }
         fprintf(stderr, "%s: '%s': %s\n", prog, argv[0], strerror(e));
         _exit(e == ENOENT ? 127 : 126);
     }

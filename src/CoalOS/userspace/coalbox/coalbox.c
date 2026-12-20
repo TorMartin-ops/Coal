@@ -12,6 +12,12 @@ struct applet {
 #define ROW(n) { #n, n##_main },
 static const struct applet applets[] = { APPLET_LIST(ROW) { "[", test_main } };
 
+int cb_is_applet(const char *name) {
+    for (unsigned i = 0; i < sizeof applets / sizeof applets[0]; i++)
+        if (!strcmp(name, applets[i].name)) return 1;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *name = cb_base(argv[0]);
     if (!strcmp(name, "coalbox") && argc > 1) {

@@ -98,6 +98,7 @@ static int pf_number(const char *arg, long *out) {
 }
 
 int printf_main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--")) argc--, argv++;      /* printf -- FORMAT, as in dash and bash */
     if (argc < 2) return fprintf(stderr, "printf: usage: printf FORMAT [ARGUMENT...]\n"), 1;
     int ai = 2, rc = 0, used;
     do {
