@@ -153,22 +153,22 @@ void signal_mask_restore(void) {
     }
 }
 
-void signal_deliver(isr_frame_t *regs, int restart_nr) {
+bool signal_deliver(isr_frame_t *regs, int restart_nr) {
     pcb_t *p = get_current_process();
     uint64_t ready;
     int sig;
 
-    if (!(ready = signal_ready(p))) return;
+    if (!(ready = signal_ready(p))) return false;
     for (sig = 1; sig <= NSIG; sig++)
         if ((ready & SIGBIT(sig)) && RACE_BENIGN(p->sighand->act[sig].handler) > SIG_IGN && signal_claim(p, sig)) break;   /* a first look; the action is read whole below */
-    if (sig > NSIG) return;
+    if (sig > NSIG) return false;
 
     struct sigact act = signal_action_get(p, sig);
     struct rt_sigframe f;
 
     if (act.handler <= SIG_IGN) {               /* another thread changed the action between the look above and here */
         if (act.handler == SIG_DFL) __atomic_fetch_or(&p->pending_signals, SIGBIT(sig), __ATOMIC_ACQ_REL);    /* the default action, at the next return to user mode */
-        return;
+        return true;
     }
 
     if (!(act.flags & SA_RESTORER)) process_exit(SIGSEGV);     /* there is no default trampoline: Linux forces SIGSEGV here */
@@ -217,6 +217,7 @@ void signal_deliver(isr_frame_t *regs, int restart_nr) {
     regs->rdx = sp + offsetof(struct rt_sigframe, uc);
     regs->rax = 0;
     regs->rflags &= ~(uint64_t)EFLAGS_ENTRY;
+    return true;
 }
 
 /* The frame is the user's to forge. Whatever it says, the return goes to ring 3 with the user selectors, the flags a

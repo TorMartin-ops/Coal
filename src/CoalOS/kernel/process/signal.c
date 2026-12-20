@@ -68,11 +68,13 @@ bool signal_claim(pcb_t *p, int sig) {
     return true;
 }
 
-void signal_return_to_user(isr_frame_t *regs, int restart_nr) {
+bool signal_return_to_user(isr_frame_t *regs, int restart_nr) {
     pcb_t *p = get_current_process();
     uint64_t pending = RACE_BENIGN(p->pending_signals | p->tg->shared_pending);    /* atomically changed words; each signal is claimed atomically below */
 
-    if (!pending) return;
+    bool took = false;
+
+    if (!pending) return false;
     if (p->exec_kill) {                     /* execve() in another thread: leave without a word */
         asm volatile("sti");
         thread_exit(0);
@@ -80,12 +82,13 @@ void signal_return_to_user(isr_frame_t *regs, int restart_nr) {
     for (int sig = 1; pending && sig <= NSIG; sig++) {
         if ((pending & SIGBIT(sig)) && signal_disposition(p, sig) == SIGDISP_DEFAULT) {
             if (!signal_claim(p, sig)) continue;
+            took = true;
             if (SIGBIT(sig) & IGNORED_BY_DEFAULT) continue;     /* held while blocked, harmless now */
             asm volatile("sti");            /* exiting may block; interrupt and exception gates enter with IRQs off */
             process_exit(sig);              /* wait status of a signalled process is the signal number */
         }
     }
-    signal_deliver(regs, restart_nr);
+    return signal_deliver(regs, restart_nr) || took;
 }
 
 void signal_force(int sig) {

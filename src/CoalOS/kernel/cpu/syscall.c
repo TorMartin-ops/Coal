@@ -6,6 +6,7 @@
 #include "syscall_internal.h"
 #include <kernel/cpu/gdt.h>
 #include <kernel/debug/lockdep.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/cpu/msr.h>
 #include <kernel/process/futex.h>
 
@@ -272,8 +273,43 @@ void syscall_dispatch(isr_frame_t *r) {
     lockdep_no_locks("system call exit");
 
     pcb_t *p = get_current_process();       /* the common case, no signal and no temporary mask, takes three loads */
-    if (p->pending_signals | p->tg->shared_pending) signal_return_to_user(r, rc == -EINTR && restartable(nr) ? (int)nr : SIGNAL_NO_RESTART);
+    /* A first look, with interrupts on, that knows the system call's result (a restart after -EINTR); a signal that arrives after
+     * it is delivered by syscall_exit_work(), which looks again with interrupts off. */
+    if (RACE_BENIGN(p->pending_signals | p->tg->shared_pending)) signal_return_to_user(r, rc == -EINTR && restartable(nr) ? (int)nr : SIGNAL_NO_RESTART);
     if (p->sig_restore) signal_mask_restore();
+}
+
+/* The last step before sysret, entered with interrupts off and left with them off, so nothing else runs between its last look and
+ * the return to user mode. syscall_dispatch() looks for signals with interrupts on, and the entry code then made the due task
+ * switch: a clock event after that look, or the switch itself, let another task send this one a signal, and the task went back to
+ * user mode with the signal pending. One that made no further system call, with nothing else runnable (no slice timer), never
+ * received it (threads/sig_exit). Here the switch is made and the signals are looked for again until a look with interrupts off
+ * finds none; they are delivered with interrupts on, as syscall_dispatch() delivers them. A pass that took no signal while the
+ * deliverable set stayed the same (an action changed under a pending signal: nothing can take it) ends the loop, as before. */
+static __attribute__((noinline)) void exit_work_slow(isr_frame_t *r, pcb_t *p) {
+    for (;;) {
+        uint64_t ready;
+        bool took;
+
+        if (need_resched()) schedule();             /* returns with interrupts off */
+        ready = signal_ready(p);
+        if (!ready) {
+            if (need_resched()) continue;
+            return;
+        }
+        asm volatile("sti" ::: "memory");
+        took = signal_return_to_user(r, SIGNAL_NO_RESTART);
+        asm volatile("cli" ::: "memory");
+        if (!took && signal_ready(p) == ready && !need_resched()) return;
+    }
+}
+
+void syscall_exit_work(isr_frame_t *r) {
+    pcb_t *p = cpu_current()->process;              /* a system call's task; interrupts are off, so it stays on this CPU */
+
+    /* The common case, nothing due: a handful of loads, no call (null_syscall paid 52 instructions for the general loop). */
+    if (__builtin_expect(!need_resched() && !((p->pending_signals | p->tg->shared_pending) & ~p->sig_blocked), 1)) return;
+    exit_work_slow(r, p);
 }
 
 void syscall_init(void) {

@@ -15,6 +15,8 @@
 
 /** Entry point called by syscall.asm with the saved register frame. */
 void syscall_dispatch(isr_frame_t *regs);
+/** The way out to user mode, with interrupts off: the due task switch and the signals that arrived meanwhile. */
+void syscall_exit_work(isr_frame_t *regs);
 
 /** Programs STAR, LSTAR and FMASK for this CPU. */
 void syscall_init(void);

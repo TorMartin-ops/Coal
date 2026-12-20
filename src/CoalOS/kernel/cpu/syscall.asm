@@ -9,7 +9,7 @@ default rel
 %include "kernel/cpu/cpu_defs.inc"
 
 extern syscall_dispatch         ; void syscall_dispatch(isr_frame_t *)
-extern schedule
+extern syscall_exit_work        ; void syscall_exit_work(isr_frame_t *), interrupts off
 extern interrupt_return
 extern bkl_lock
 
@@ -36,12 +36,9 @@ syscall_entry:
     mov     rdi, rsp
     call    syscall_dispatch    ; stores the result in the frame's rax
 
-    cmp     byte [gs:PC_NEED_RESCHED], 0
-    je      .check_return
-    mov     byte [gs:PC_NEED_RESCHED], 0
-    call    schedule
-.check_return:
-    cli
+    cli                         ; from here to sysret nothing else runs: a due task switch, and the signals that
+    mov     rdi, rsp            ; arrived after syscall_dispatch looked, are dealt with in this state
+    call    syscall_exit_work
     BKL_RELEASE                 ; nothing below runs C code
     ; sysret only for a plain return to ring 3: user segments, a canonical rip below the user limit
     ; (sysret with a bad rip faults in ring 0) and no single-stepping.

@@ -54,7 +54,8 @@ int signal_disposition(struct pcb *p, int sig);
 struct isr_frame;
 #define SIGNAL_NO_RESTART (-1)
 
-void signal_deliver(struct isr_frame *regs, int restart_nr);
+/** Delivers one pending signal that has a handler; false if there was none to take. */
+bool signal_deliver(struct isr_frame *regs, int restart_nr);
 
 /** Signal numbers are 1..NSIG; NSIG itself is defined in process.h. */
 
@@ -65,8 +66,9 @@ void signal_deliver(struct isr_frame *regs, int restart_nr);
  * never interrupted by a signal; blocking calls return -EINTR instead.
  * restart_nr is the number of a restartable system call that just returned -EINTR (SIGNAL_NO_RESTART otherwise):
  * if the handler that gets delivered has SA_RESTART, the call is re-issued after the handler returns.
+ * Returns whether it took a pending signal (delivered or discarded it); false if none could be taken.
  */
-void signal_return_to_user(struct isr_frame *regs, int restart_nr);
+bool signal_return_to_user(struct isr_frame *regs, int restart_nr);
 
 /** pselect6: installs the user's sigset at uset as the blocked mask until signal_mask_restore() or a handler returns. */
 long signal_mask_swap(uintptr_t uset, size_t size);
