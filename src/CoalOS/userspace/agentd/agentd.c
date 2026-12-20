@@ -434,17 +434,27 @@ static int put_jstr(const char *s, size_t n) {
     return 1;
 }
 
+/* Straight into the output buffer, one capacity test for the whole run (put() per character, with its test, was most
+ * of fs.read's cost inside the guest). What does not fit marks the response too large, as put() would. */
 static void put_b64(const u8 *s, size_t n) {
     static const char t[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (size_t i = 0; i < n; i += 3) {
-        u32 v = (u32)s[i] << 16;
-        if (i + 1 < n) v |= (u32)s[i + 1] << 8;
-        if (i + 2 < n) v |= s[i + 2];
-        put(t[v >> 18]); put(t[(v >> 12) & 63]);
-        put(i + 1 < n ? t[(v >> 6) & 63] : '=');
-        put(i + 2 < n ? t[v & 63] : '=');
+    size_t need = (n + 2) / 3 * 4, i = 0;
+    char *o;
+
+    if (need > OUT_CAP - olen) { olen = OUT_CAP; ofull = 1; return; }
+    o = out + olen;
+    for (; i + 3 <= n; i += 3, o += 4) {
+        u32 v = (u32)s[i] << 16 | (u32)s[i + 1] << 8 | s[i + 2];
+        o[0] = t[v >> 18]; o[1] = t[(v >> 12) & 63]; o[2] = t[(v >> 6) & 63]; o[3] = t[v & 63];
     }
+    if (i < n) {
+        u32 v = (u32)s[i] << 16 | (i + 1 < n ? (u32)s[i + 1] << 8 : 0);
+        o[0] = t[v >> 18]; o[1] = t[(v >> 12) & 63];
+        o[2] = i + 1 < n ? t[(v >> 6) & 63] : '=';
+        o[3] = '=';
+    }
+    olen += need;
 }
 
 /* Decodes in place; returns the byte count or -1 on malformed input. '=', spaces and line ends are skipped wherever they
@@ -609,8 +619,27 @@ static int hex4(const char *p) {
  * The result is never longer than the source, so it cannot overrun.
  * Returns the NUL-terminated start (length in *len) or NULL on a syntax error.
  */
+/* The first '"', '\\' or NUL at or after s. Eight bytes at a time from an aligned address (an aligned load never crosses
+ * into the next page, so reading past the NUL inside the word is harmless): a file chunk is 128 KiB of base64 without a
+ * single escape, and the byte loop that copied it onto itself was the largest cost of fs.write inside the guest. */
+static char *plain_end(char *s) {
+    typedef u64 __attribute__((may_alias)) word;
+    const u64 ones = 0x0101010101010101ull, highs = 0x8080808080808080ull, quotes = ones * '"', slashes = ones * '\\';
+
+    while (((unsigned long)s & 7) && *s && *s != '"' && *s != '\\') s++;
+    if (((unsigned long)s & 7) == 0) {
+        for (;;) {
+            u64 v = *(const word *)s, q = v ^ quotes, b = v ^ slashes;
+            if ((((v - ones) & ~v) | ((q - ones) & ~q) | ((b - ones) & ~b)) & highs) break;
+            s += 8;
+        }
+        while (*s && *s != '"' && *s != '\\') s++;
+    }
+    return s;
+}
+
 static char *parse_str(char **p, size_t *len) {
-    char *s = *p + 1, *w = s, *start = s;
+    char *s = plain_end(*p + 1), *w = s, *start = *p + 1;  /* up to the first escape nothing moves */
     while (*s && *s != '"') {
         if (*s != '\\') { *w++ = *s++; continue; }
         s++;
@@ -2581,7 +2610,7 @@ static void dispatch(char *payload) {
 
 /* --- Main loop -------------------------------------------------------------------- */
 
-static u8 rx[MAX_FRAME + 8];
+static u8 rx[MAX_FRAME + 8] __attribute__((aligned(8)));     /* plain_end reads whole aligned words: all inside */
 static size_t rx_len;
 static long rx_deadline;                 /* a partial frame is dropped if it stalls this long; 0 = none */
 static int resync;                       /* discarding input until the line has been quiet for RESYNC_QUIET_MS */
