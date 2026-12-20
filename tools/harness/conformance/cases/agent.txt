@@ -1243,3 +1243,53 @@ echo x > f; gzip -t f 2>/dev/null; echo $?; gunzip nosuch.gz 2>/dev/null; echo $
 1
 1
 1
+== head_tail_counts
+seq 10 > f; head -n 3 f; head -2 f; tail -n 2 f; tail -3 f; tail -n +9 f; head -c 5 f | wc -c
+--
+1
+2
+3
+1
+2
+9
+10
+8
+9
+10
+9
+10
+5
+== head_all_but_last
+seq 5 | head -n -2; printf 'a\nb\nc' | head -n -1; echo; seq 3 | head -n -5; echo end; printf 'abcdef' | head -c -2; echo
+--
+1
+2
+3
+a
+b
+
+end
+abcd
+== head_tail_multiple_files
+printf '1\n2\n' > a; printf '3\n' > b; head -n 1 a b; tail -n 1 a b; head -q -n 1 a b; tail -v -n 1 a
+--
+==> a <==
+1
+
+==> b <==
+3
+==> a <==
+2
+
+==> b <==
+3
+1
+3
+==> a <==
+2
+== head_tail_long_options
+seq 5 > f; head --lines=2 f; tail --lines=1 f
+--
+1
+2
+5

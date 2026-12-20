@@ -6,6 +6,8 @@
 
 static long line_count = 10;
 static int by_bytes, from_start;        /* -c: count bytes; tail +N: start at line or byte N instead of N from the end */
+static int all_but;                     /* head -n -N: everything but the last N */
+static int quiet_names = -1;            /* -q 1, -v 0, default: headers when several files */
 
 /* Parses -n N, -nN, -N, -c N and -cN (for tail also +N); returns the index of the first operand. */
 static int parse_count(int argc, char **argv, int tail) {
@@ -13,11 +15,20 @@ static int parse_count(int argc, char **argv, int tail) {
     for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         const char *a = argv[i] + 1;
         if (!strcmp(argv[i], "--")) { i++; break; }
-        if (*a == 'n' || *a == 'c') {
+        if (!strcmp(a, "q") || !strcmp(a, "-quiet") || !strcmp(a, "-silent")) { quiet_names = 1; continue; }
+        if (!strcmp(a, "v") || !strcmp(a, "-verbose")) { quiet_names = 0; continue; }
+        if (!strncmp(a, "-lines=", 7) || !strncmp(a, "-bytes=", 7)) {
+            by_bytes = a[1] == 'b';
+            a += 7;
+            from_start = tail && *a == '+';
+            all_but = !tail && *a == '-';
+            a += from_start || all_but;
+        } else if (*a == 'n' || *a == 'c') {
             by_bytes = *a == 'c';
             a = a[1] ? a + 1 : (i + 1 < argc ? argv[++i] : "");
             from_start = tail && *a == '+';
-            a += from_start;
+            all_but = !tail && *a == '-';
+            a += from_start || all_but;
         }
         char *end;
         line_count = strtol(a, &end, 10);
@@ -44,7 +55,7 @@ static int each_file(int argc, char **argv, int first, int (*fn)(FILE *, const c
             rc = 1;
             continue;
         }
-        if (multi) printf("%s==> %s <==\n", i > first ? "\n" : "", argv[i]);
+        if (quiet_names == 0 || (multi && quiet_names < 0)) printf("%s==> %s <==\n", i > first ? "\n" : "", argv[i]);
         if (fn(f, argv[i])) rc = 1;
         if (f != stdin) fclose(f);
     }
@@ -53,6 +64,27 @@ static int each_file(int argc, char **argv, int first, int (*fn)(FILE *, const c
 
 static int head_file(FILE *f, const char *name) {
     int c;
+    if (all_but) {                              /* all but the last N lines or bytes: read it all, cut the end */
+        size_t len = 0, cap = 4096;
+        char *buf = malloc(cap);
+        while (buf && (c = fgetc(f)) != EOF) {
+            if (len == cap) { char *nb = realloc(buf, cap *= 2); if (!nb) { free(buf); return 1; } buf = nb; }
+            buf[len++] = (char)c;
+        }
+        if (!buf) return 1;
+        size_t end = len;
+        if (by_bytes) end = (size_t)line_count < len ? len - (size_t)line_count : 0;
+        else if (line_count > 0) {                  /* the start of the N-th line from the end */
+            size_t i = len && buf[len - 1] == '\n' ? len - 1 : len;
+            long k = 0;
+            end = 0;
+            for (; i > 0; i--)
+                if (buf[i - 1] == '\n' && ++k == line_count) { end = i; break; }
+        }
+        fwrite(buf, 1, end, stdout);
+        free(buf);
+        return 0;
+    }
     for (long n = line_count; n > 0 && (c = fgetc(f)) != EOF;) {
         putchar(c);
         if (by_bytes || c == '\n') n--;
