@@ -1011,3 +1011,81 @@ printf 'abc\nlonger line\n' > f; wc -L f; wc -l nosuch f; echo $?
  2 f
  2 total
 1
+== xargs_default_echo
+printf 'a b\nc\n' | xargs; printf '' | xargs; echo "[$?]"
+--
+a b c
+
+[0]
+== xargs_n_and_L
+printf '1 2 3 4 5\n' | xargs -n 2; printf 'a b\nc\nd e f\n' | xargs -L 1 echo X
+--
+1 2
+3 4
+5
+X a b
+X c
+X d e f
+== xargs_I_replace
+printf 'one\n  two\n' | xargs -I {} echo 'item={} again {}'; printf 'x\n' | xargs -I@ sh -c 'echo @@'
+--
+item=one again one
+item=two again two
+xx
+== xargs_null
+printf 'a b\0c\0' | xargs -0 -n1 echo; printf 'a\0b\0' | xargs -0 printf '[%s]'; echo
+--
+a b
+c
+[a][b]
+== xargs_delimiter
+printf 'a b,c' | xargs -d, -n1 echo
+--
+a b
+c
+== xargs_quotes_and_backslash
+printf '"a b" c\\ d '"'"'e f'"'"'\n' | xargs -n1 echo
+--
+a b
+c d
+e f
+== xargs_no_run_if_empty
+printf '' | xargs -r echo ran; echo "[$?]"; printf '\n\n' | xargs -r echo ran
+--
+[0]
+== xargs_status_codes
+printf 'a\n' | xargs false; echo $?; printf 'a\n' | xargs nosuchcmd 2>/dev/null; echo $?; printf 'a\n' | xargs sh -c 'exit 255' 2>/dev/null; echo $?
+--
+123
+127
+124
+== xargs_unmatched_quote
+printf "a 'b\n" | xargs echo 2>/dev/null; echo $?
+--
+a
+1
+== xargs_grep_l_sed_i
+mkdir d; printf 'foo\n' > d/a; printf 'bar\n' > d/b; printf 'foo\n' > 'd/c d'; grep -rlZ foo d | xargs -0 sed -i 's/foo/FOO/'; cat d/a d/b 'd/c d'
+--
+FOO
+bar
+FOO
+== xargs_find_print0_wc
+mkdir d; printf '1\n2\n' > 'd/x y'; printf '3\n' > d/z; find d -type f -print0 | sort -z | xargs -0 cat | wc -l
+--
+3
+== xargs_many_args_batches
+seq 1 30000 | xargs echo | wc -l | tr -d ' ' | sed 's/^[1-9][0-9]*$/some/'; seq 1 30000 | xargs echo | tr ' ' '\n' | wc -l
+--
+some
+30000
+== xargs_P_accepted
+printf '3\n1\n2\n' | xargs -P 2 -n 1 echo | sort
+--
+1
+2
+3
+== xargs_eof_string
+printf 'a\nb\nSTOP\nc\n' | xargs -E STOP echo
+--
+a b

@@ -26,9 +26,9 @@ static const struct cb_longopt *find_long(const char *name, size_t len, const st
     return *ambiguous ? NULL : hit;
 }
 
-static int short_takes_arg(const char *shorts, int c) {
+static int short_takes_arg(const char *shorts, int c) {     /* "x:" required; "x::" optional, glued only */
     const char *o = c != ':' && c != '+' ? strchr(shorts, c) : NULL;
-    return o && o[1] == ':';
+    return o && o[1] == ':' && o[2] != ':';
 }
 
 /* Does the option word a consume the next word as its argument? */
@@ -39,8 +39,11 @@ static int consumes_next(const char *a, const char *shorts, const struct cb_long
         const struct cb_longopt *l = find_long(a + 2, eq ? (size_t)(eq - a - 2) : strlen(a + 2), longs, &amb);
         return l && l->has_arg == 1 && !eq;
     }
-    for (const char *p = a + 1; *p; p++)
+    for (const char *p = a + 1; *p; p++) {
         if (short_takes_arg(shorts, *p)) return !p[1];
+        const char *o = *p != ':' && *p != '+' ? strchr(shorts, *p) : NULL;
+        if (o && o[1] == ':') return 0;                 /* optional argument: the rest of the word is it */
+    }
     return 0;
 }
 
@@ -129,7 +132,11 @@ int cb_getopt(int argc, char **argv, const char *shorts, const struct cb_longopt
         char s[2] = { (char)c, 0 };
         return bad("%s: invalid option -- '%s'\n", s);
     }
-    if (o[1] == ':') {
+    if (o[1] == ':' && o[2] == ':') {                         /* optional argument: only glued (-l5) */
+        cb_optarg = last ? NULL : a + pos;
+        pos = 0;
+        cb_optind++;
+    } else if (o[1] == ':') {
         if (!last) cb_optarg = a + pos;
         else if (cb_optind + 1 < end) cb_optarg = argv[++cb_optind];
         else {
