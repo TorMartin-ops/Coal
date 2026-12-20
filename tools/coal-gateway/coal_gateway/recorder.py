@@ -714,8 +714,9 @@ def _replay_once(args, rep, snap):
     is a property of the replay run, not of the recording: the same bundle replays to the end on another attempt. The
     instruction count is watched, and a replay that has not moved for REPLAY_STALL_S seconds is killed so that it can be
     tried again."""
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(rep, "qemu.out"), "w"),
-                         stderr=subprocess.STDOUT, start_new_session=True)
+    with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
     sock = os.path.join(rep, "qmp.sock")
     try:
         if snap and not _cont(sock, p):

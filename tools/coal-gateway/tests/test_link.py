@@ -37,22 +37,39 @@ class FakeGuest(threading.Thread):
     def __init__(self, path, answers, delay=0.0):
         super().__init__(daemon=True)
         self.answers, self.delay, self.seen = answers, delay, 0
+        self.conn = None
         self.srv = socket.socket(socket.AF_UNIX)
         self.srv.bind(path)
         self.srv.listen(1)
 
     def run(self):
-        conn, _ = self.srv.accept()
-        dec = Decoder()
-        start = time.monotonic()
-        while True:
-            d = conn.recv(4096)
-            if not d:
-                return
-            for msg in dec.feed(d):
-                self.seen += 1
-                if self.answers and time.monotonic() - start >= self.delay:
-                    conn.sendall(frame({"id": msg["id"], "ok": True, "pong": True, "proto": 1, "max_frame": 262144}))
+        try:
+            self.conn, _ = self.srv.accept()
+            dec = Decoder()
+            start = time.monotonic()
+            while True:
+                d = self.conn.recv(4096)
+                if not d:
+                    return
+                for msg in dec.feed(d):
+                    self.seen += 1
+                    if self.answers and time.monotonic() - start >= self.delay:
+                        self.conn.sendall(frame({"id": msg["id"], "ok": True, "pong": True, "proto": 1,
+                                                 "max_frame": 262144}))
+        except OSError:                                     # close() below ended the accept or the read
+            return
+
+    def close(self):
+        """Closes both sockets and waits for the thread, so no test leaves a socket for the garbage collector: its
+        ResourceWarning names a random temporary path and made the output differ between two runs."""
+        for s in (self.conn, self.srv):
+            if s is not None:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                s.close()
+        self.join(5)
 
 
 class LinkChoice(unittest.TestCase):
@@ -67,6 +84,7 @@ class LinkChoice(unittest.TestCase):
             guests.append(FakeGuest(path, answers, delay))
             guests[-1].start()
             clients.append(AgentClient(parse_address("unix:" + path)))
+        self.addCleanup(lambda: [g.close() for g in guests])            # runs after the clients are closed
         self.addCleanup(lambda: [c.close() for c in clients])
         return guests, clients
 
