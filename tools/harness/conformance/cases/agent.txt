@@ -1144,3 +1144,102 @@ printf 'hello\n' > f; md5sum f; md5sum f | md5sum -c
 --
 b1946ac92492d2347c6235b4d2611184  f
 f: OK
+== tar_create_list_extract
+mkdir -p d/s; echo hi > d/a; echo yo > d/s/b; tar -cf x.tar d; tar -tf x.tar | sort; mkdir out; tar -xf x.tar -C out; cat out/d/a out/d/s/b
+--
+d/
+d/a
+d/s/
+d/s/b
+hi
+yo
+== tar_gzip_roundtrip
+mkdir -p d/s; seq 1 2000 > d/a; echo yo > d/s/b; tar -czf x.tgz d; rm -rf d; tar -xzf x.tgz; wc -l < d/a; cat d/s/b; tar -tzf x.tgz | sort
+--
+2000
+yo
+d/
+d/a
+d/s/
+d/s/b
+== tar_old_style_and_verbose
+mkdir d; echo x > d/f; tar cf x.tar d; tar tf x.tar | sort; rm -rf d; tar xvf x.tar | sort; cat d/f
+--
+d/
+d/f
+d/
+d/f
+x
+== tar_stdin_stdout
+mkdir d; echo x > d/f; tar -cf - d | tar -tf - | sort; tar -czf - d | tar -xzOf - d/f
+--
+d/
+d/f
+x
+== tar_members_and_missing
+mkdir -p d/s; echo a > d/a; echo b > d/s/b; tar -cf x.tar d; tar -tf x.tar d/s | sort; tar -tf x.tar d/zz; echo $?
+--
+d/s/
+d/s/b
+2
+== tar_strip_components
+mkdir -p top/sub; echo deep > top/sub/f; tar -czf x.tgz top; mkdir o; tar -xzf x.tgz -C o --strip-components=1; cat o/sub/f
+--
+deep
+== tar_symlink_and_modes
+mkdir d; echo t > d/target; ln -s target d/link; chmod 750 d/target; tar -cf x.tar d; rm -rf d; tar -xf x.tar; cat d/link; ls -l d/target | cut -c1-10; ls -l d/link | cut -c1
+--
+t
+-rwxr-x---
+l
+== tar_mtime_preserved
+mkdir d; echo x > d/f; touch -d '2020-03-04 05:06:07' d/f; tar -cf x.tar d; rm -rf d; tar -xf x.tar; ls -l d/f | sed 's/.* 2020/2020/'; tar -tvf x.tar d/f | sed 's/.* 2020-/2020-/'
+--
+2020 d/f
+2020-03-04 05:06 d/f
+== tar_long_names
+mkdir -p d; n=d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt; echo long > $n; tar -czf x.tgz d; rm -rf d; tar -xzf x.tgz; cat $n; tar -tzf x.tgz | grep -c aaaa
+--
+long
+1
+== tar_spaces_and_exclude
+mkdir 'my d'; echo x > 'my d/a b.txt'; echo y > 'my d/skip.pyc'; tar -cf x.tar --exclude='*.pyc' 'my d'; tar -tf x.tar | sort
+--
+my d/
+my d/a b.txt
+== tar_empty_file_and_dir
+mkdir -p d/empty; : > d/zero; tar -czf x.tgz d; rm -rf d; tar -xzf x.tgz; ls -A d | sort; wc -c < d/zero
+--
+empty
+zero
+0
+== tar_not_an_archive
+echo garbage > x.tar; tar -tf x.tar 2>/dev/null; echo $?; tar -tf nosuch.tar 2>/dev/null; echo $?
+--
+2
+2
+== tar_no_mode
+tar -f x.tar 2>/dev/null; echo $?
+--
+2
+== tar_unpack_verify_tree
+mkdir -p src/p/q; i=0; while [ $i -lt 50 ]; do echo "file $i" > src/p/f$i.py; i=$((i+1)); done; echo q > src/p/q/z; tar -czf src.tgz src; mkdir u; tar -xzf src.tgz -C u; find u -type f | wc -l; (cd src && find . -type f | sort | xargs cat | sha256sum); (cd u/src && find . -type f | sort | xargs cat | sha256sum)
+--
+51
+76f03544f76cd8da478358d552108bf33cc4aec0203b85a4af3ba0a8897f9523  -
+76f03544f76cd8da478358d552108bf33cc4aec0203b85a4af3ba0a8897f9523  -
+== gzip_gunzip_zcat
+seq 1 500 > f; gzip f; ls f*; zcat f.gz | tail -n 1; gunzip f.gz; wc -l < f; gzip -c f | gzip -dc | wc -l; gzip -k f; ls f f.gz
+--
+f.gz
+500
+500
+500
+f
+f.gz
+== gzip_errors
+echo x > f; gzip -t f 2>/dev/null; echo $?; gunzip nosuch.gz 2>/dev/null; echo $?; printf 'not gzip' | gzip -dc 2>/dev/null; echo $?
+--
+1
+1
+1

@@ -1,8 +1,6 @@
 # Corpus cases that fail on Coal today (tools/harness/conformance/cases), by category/name.
 # conformance/<category> fails if a case outside this list fails, and also when a listed case starts to pass,
 # so the list only ever shrinks. Missing applets (awk, sed, md5sum, gzip, tar, base64) account for most of it.
-files/gzip_roundtrip
-files/tar_roundtrip
 processes/uname_sysname
 signals/ignored_term
 signals/trap_int_self
