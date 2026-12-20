@@ -1293,3 +1293,31 @@ seq 5 > f; head --lines=2 f; tail --lines=1 f
 1
 2
 5
+== cat_number_and_show
+printf 'a\n\n\nb\tc\n' > f; cat -n f; cat -b f; cat -s f; cat -A f; printf 'x\001\n' | cat -v
+--
+     1	a
+     2	
+     3	
+     4	b	c
+     1	a
+
+
+     2	b	c
+a
+
+b	c
+a$
+$
+$
+b^Ic$
+x^A
+== cat_files_and_errors
+printf '1\n' > a; printf '2\n' > b; cat a - b < a; cat nosuch a; echo $?; mkdir d; cat d; echo $?
+--
+1
+1
+2
+1
+1
+1

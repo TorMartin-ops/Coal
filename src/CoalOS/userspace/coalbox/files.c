@@ -24,15 +24,90 @@ static int cat_fd(int fd, const char *name) {
     return 0;
 }
 
+static int cat_n, cat_b, cat_s, cat_E, cat_T, cat_v;
+static unsigned long cat_line;
+static int cat_at_bol = 1, cat_blank_run;
+
+/* cat with options: numbering and showing non-printing characters, GNU's formats. */
+static int cat_fancy(int fd, const char *name) {
+    static char buf[65536];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return cb_err(NULL, name);
+        if (!n) return 0;
+        for (ssize_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            if (cat_at_bol) {
+                if (c == '\n') {
+                    if (cat_s && cat_blank_run) continue;       /* squeeze runs of empty lines */
+                    cat_blank_run = 1;
+                } else cat_blank_run = 0;
+                if (cat_n && !(cat_b && c == '\n')) cb_printf("%6lu\t", ++cat_line);
+                cat_at_bol = 0;
+            }
+            if (c == '\n') {
+                if (cat_E) cb_outc('$');
+                cb_outc('\n');
+                cat_at_bol = 1;
+                continue;
+            }
+            if (c == '\t' && cat_T) { cb_outs("^I"); continue; }
+            if (cat_v && c != '\t') {
+                if (c >= 128) { cb_outs("M-"); c -= 128; }
+                if (c < 32) { cb_outc('^'); cb_outc(c + 64); continue; }
+                if (c == 127) { cb_outs("^?"); continue; }
+            }
+            cb_outc(c);
+        }
+    }
+}
+
 int cat_main(int argc, char **argv) {
-    int rc = 0;
-    if (argc < 2) return cat_fd(0, "-");
-    for (int i = 1; i < argc; i++) {
-        int fd = strcmp(argv[i], "-") ? open(argv[i], O_RDONLY) : 0;
-        if (fd < 0) { rc = cb_err(NULL, argv[i]); continue; }
-        if (cat_fd(fd, argv[i])) rc = 1;
+    static const struct cb_longopt longs[] = {
+        { "number", 0, 'n' }, { "number-nonblank", 0, 'b' }, { "squeeze-blank", 0, 's' }, { "show-ends", 0, 'E' },
+        { "show-tabs", 0, 'T' }, { "show-nonprinting", 0, 'v' }, { "show-all", 0, 'A' }, { NULL, 0, 0 },
+    };
+    int rc = 0, c;
+    cb_optind = 0;
+    while ((c = cb_getopt(argc, argv, "nbsETvAetu", longs)) != -1) {
+        switch (c) {
+        case 'n': cat_n = 1; break;
+        case 'b': cat_n = cat_b = 1; break;
+        case 's': cat_s = 1; break;
+        case 'E': cat_E = 1; break;
+        case 'T': cat_T = 1; break;
+        case 'v': cat_v = 1; break;
+        case 'A': cat_v = cat_E = cat_T = 1; break;
+        case 'e': cat_v = cat_E = 1; break;
+        case 't': cat_v = cat_T = 1; break;
+        case 'u': break;
+        default:
+            fputs("Try 'cat --help' for more information.\n", stderr);
+            return 1;
+        }
+    }
+    int fancy = cat_n || cat_s || cat_E || cat_T || cat_v;
+    static char *dash[] = { "-" };
+    char **files = cb_optind < argc ? argv + cb_optind : dash;
+    int nf = cb_optind < argc ? argc - cb_optind : 1;
+    for (int i = 0; i < nf; i++) {
+        int fd = strcmp(files[i], "-") ? open(files[i], O_RDONLY) : 0;
+        if (fd < 0) { cb_flush(); rc = cb_err(NULL, files[i]); continue; }
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            cb_flush();
+            fprintf(stderr, "cat: %s: Is a directory\n", files[i]);
+            rc = 1;
+        } else if (fancy) {
+            if (cat_fancy(fd, files[i])) rc = 1;
+        } else {
+            cb_flush();
+            if (cat_fd(fd, files[i])) rc = 1;
+        }
         if (fd) close(fd);
     }
+    if (cb_out_failed()) return 1;
     return rc;
 }
 
