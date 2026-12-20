@@ -6,14 +6,9 @@ URLs on public addresses unless the operator opened the network (COAL_NET=open).
     open_host_output(path)            -> a binary file object for writing (coal_read_file save_to)
     fetch(url, timeout, limit)        -> bytes of a URL (coal_download)
 """
-import http.client
-import ipaddress
 import os
 import socket
 import stat
-import urllib.error
-import urllib.parse
-import urllib.request
 
 from .context import denied
 from .errors import ToolError
@@ -78,6 +73,7 @@ def network_open():
 
 
 def _public(addr):
+    import ipaddress
     ip = ipaddress.ip_address(addr.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
@@ -104,39 +100,50 @@ def _guarded_connect(address, *args, **kw):
     return sock
 
 
-class _Http(http.client.HTTPConnection):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._create_connection = _guarded_connect
+_HANDLERS = []
 
 
-class _Https(http.client.HTTPSConnection):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._create_connection = _guarded_connect
+def _handlers():
+    """(HTTP handler, HTTPS handler, redirect handler) classes whose connections are checked. urllib.request and
+    http.client (with ssl and email) cost a gateway process about 5 MiB, so they are imported by the first download."""
+    if _HANDLERS:
+        return _HANDLERS[0]
+    import http.client
+    import urllib.request
 
+    class _Http(http.client.HTTPConnection):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._create_connection = _guarded_connect
 
-class _HttpHandler(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(_Http, req)
+    class _Https(http.client.HTTPSConnection):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._create_connection = _guarded_connect
 
+    class _HttpHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_Http, req)
 
-class _HttpsHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(_Https, req, context=self._context)
+    class _HttpsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_Https, req, context=self._context)
 
+    class _Redirects(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+                raise ToolError("download refused: redirect to %s" % newurl)
+            _precheck(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-class _Redirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
-            raise ToolError("download refused: redirect to %s" % newurl)
-        _precheck(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    _HANDLERS.append((_HttpHandler, _HttpsHandler, _Redirects))
+    return _HANDLERS[0]
 
 
 def _precheck(url):
     """With a proxy in the way the connection goes to the proxy, so the target is checked by name here; without one the
     connection itself is checked as well (a name that resolves differently the second time does not get through)."""
+    import urllib.parse
     if network_open():
         return
     parts = urllib.parse.urlsplit(url)
@@ -146,13 +153,17 @@ def _precheck(url):
 
 
 def fetch(url, timeout, limit):
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    http_handler, https_handler, redirects = _handlers()
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise ToolError("url must start with http:// or https://")
     _precheck(url)
-    handlers = [_Redirects()] if not network_open() else []
+    handlers = [redirects()] if not network_open() else []
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if not network_open() and scheme not in urllib.request.getproxies():     # direct connections: each one is checked too
-        handlers += [_HttpHandler(), _HttpsHandler()]
+        handlers += [http_handler(), https_handler()]
     opener = urllib.request.build_opener(*handlers)
     chunks, size = [], 0
     try:

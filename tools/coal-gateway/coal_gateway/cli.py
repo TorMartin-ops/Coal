@@ -4,13 +4,11 @@ import os
 import signal
 import sys
 
-from . import auth
 from .errors import ToolError
 from .machine import SRC_DIR, Machine
 from .mcp import Gateway
 from .runlog import RunLog
 from .stdio import StdioServer
-from .streamable_http import HttpServer
 from .transport import parse_address
 
 
@@ -90,6 +88,8 @@ def run_stdio(args, name):
 
 
 def run_http(args, name):
+    from . import auth                                   # not imported by the stdio server: http.server costs it ~4 MiB
+    from .streamable_http import HttpServer
     machine, gateway = build_gateway(args, name)
     try:
         token = auth.load_or_create_token(args.token_file)

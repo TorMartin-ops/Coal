@@ -1,10 +1,54 @@
 """MCP over stdio: one JSON-RPC message per line on stdin, one per line on stdout."""
 import json
+import queue
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 from .mcp import INVALID_REQUEST, PARSE_ERROR, error_response
+
+
+class Pool:
+    """Up to `workers` threads that run submitted calls, started when no idle one is there: what ThreadPoolExecutor did
+    here, without concurrent.futures and the logging package it imports (about 2.4 MiB of every gateway process)."""
+
+    def __init__(self, workers):
+        self.workers, self.q, self.threads = workers, queue.SimpleQueue(), []
+        self.idle = threading.Semaphore(0)
+        self.lock = threading.Lock()
+
+    def submit(self, fn, *args):
+        self.q.put((fn, args))
+        if self.idle.acquire(blocking=False):           # an idle worker takes it
+            return
+        with self.lock:
+            if len(self.threads) < self.workers:
+                t = threading.Thread(target=self._work, name="stdio-%d" % len(self.threads))
+                self.threads.append(t)
+                t.start()
+
+    def _work(self):
+        while True:
+            item = self.q.get()
+            if item is None:
+                return
+            fn, args = item
+            try:
+                fn(*args)
+            except Exception:                               # noqa: BLE001 - as an executor's future would: the call's own business
+                pass
+            item = fn = args = None
+            self.idle.release()
+
+    def shutdown(self):
+        """Calls that have not started are dropped; running ones finish; the threads end."""
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        with self.lock:
+            for _ in self.threads:
+                self.q.put(None)
 
 
 class StdioServer:
@@ -13,7 +57,7 @@ class StdioServer:
         self.stdin = stdin or sys.stdin.buffer
         self.stdout = stdout or sys.stdout
         self.out_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=8)
+        self.pool = Pool(8)
 
     def send(self, msg):
         data = json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n"
@@ -42,4 +86,4 @@ class StdioServer:
                 self.send(error_response(None, INVALID_REQUEST, "Invalid Request"))
             else:
                 self.pool.submit(self.handle, msg)
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.pool.shutdown()

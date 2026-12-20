@@ -17,7 +17,6 @@ leaves the host tree untouched. Each file is written atomically (temp file in th
   - added: nothing exists at that path on the host.
 """
 import base64
-import difflib
 import errno
 import hashlib
 import json
@@ -106,6 +105,7 @@ def _unified(rel, old, new):
     if (old is None or _is_text(old)) and (new is None or _is_text(new)):
         a = [] if old is None else old.decode().splitlines(keepends=True)
         b = [] if new is None else new.decode().splitlines(keepends=True)
+        import difflib                                   # only for a diff: ~1 MiB of a gateway process
         lines = list(difflib.unified_diff(a, b, "/dev/null" if old is None else "a/" + rel, "/dev/null" if new is None else "b/" + rel))
         out = []
         for ln in lines:
