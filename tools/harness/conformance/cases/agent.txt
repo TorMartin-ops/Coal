@@ -338,3 +338,98 @@ t/p0/m14.py:4:        return 14
 t/p1/m15.py:4:        return 15
 t/p2/m16.py:4:        return 16
 200
+== ls_almost_all
+mkdir d; touch d/.hidden d/b d/a; ls -A d; ls -a d | head -2
+--
+.hidden
+a
+b
+.
+..
+== ls_lAR_line_count
+mkdir -p d/s/t; touch d/a d/.h d/s/b d/s/t/c; ls -lAR d | grep -c .; ls -lAR d | grep -v '^total' | cut -c1 | sort | uniq -c
+--
+12
+      2 
+      4 -
+      5 d
+== ls_long_columns
+mkdir d; printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' > d/a; echo hi > d/b; touch -d '2020-01-02 03:04' d/a d/b; ls -ln d | grep -v total
+--
+-rw-r--r-- 1 0 0 41 Jan  2  2020 a
+-rw-r--r-- 1 0 0  3 Jan  2  2020 b
+== ls_time_order
+touch -d '2020-01-01 00:00' old; touch -d '2021-01-01 00:00' mid; touch -d '2022-01-01 00:00' new; ls -t; ls -tr; ls -1rt
+--
+new
+mid
+old
+old
+mid
+new
+old
+mid
+new
+== ls_time_ties_by_name
+touch -d '2020-01-01 00:00' b a c; ls -t
+--
+a
+b
+c
+== ls_size_order
+printf 1 > s1; printf 333 > s3; printf 22 > s2; ls -S; ls -Sr; ls -lS | grep -v total | sed 's/.* //'
+--
+s3
+s2
+s1
+s1
+s2
+s3
+s3
+s2
+s1
+== ls_classify
+mkdir d; touch f; printf '#!/bin/sh\n' > x; chmod +x x; ln -s f l; ls -F; ls -p
+--
+d/
+f
+l@
+x*
+d/
+f
+l
+x
+== ls_symlink_long
+touch f; ln -s f link; ls -l link | sed 's/.* link/link/'
+--
+link -> f
+== ls_missing
+ls nosuch; echo $?
+--
+2
+== ls_files_then_dirs
+mkdir d; touch d/in f; ls f d
+--
+f
+
+d:
+in
+== ls_spaces_in_names
+touch 'a b' 'c  d'; ls
+--
+a b
+c  d
+== ls_options_after_operands
+mkdir d; touch d/.x d/y; ls d -A
+--
+.x
+y
+== ls_human_size
+head -c 2048 /dev/zero > k2; ls -lh k2 | cut -d' ' -f5
+--
+2.0K
+== ls_dir_d
+mkdir d; ls -d d; ls -ld d | cut -c1
+--
+d
+d

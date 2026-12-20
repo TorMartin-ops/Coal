@@ -1,146 +1,9 @@
-/* File and directory applets: ls cat dd cp mv rm mkdir rmdir touch pwd sync */
+/* File and directory applets: cat dd cp mv rm mkdir rmdir touch pwd sync */
 
 #include "cb.h"
 #include <libc/time.h>
 #include <libc/syscall.h>
 #include <libc/limits.h>
-
-/* --- ls --- */
-
-static int ls_long, ls_all, ls_one, ls_recursive, ls_self, ls_human;
-
-static int cmp_names(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-static void print_long(const char *name, const struct stat *st) {
-    char mode[11] = "----------";
-    unsigned m = st->st_mode;
-    mode[0] = S_ISDIR(m) ? 'd' : S_ISCHR(m) ? 'c' : S_ISBLK(m) ? 'b' : S_ISLNK(m) ? 'l' : '-';
-    for (int i = 0; i < 9; i++)
-        if (m & (0400u >> i)) mode[1 + i] = "rwx"[i % 3];
-    time_t t = st->st_mtime, now = time(NULL);
-    struct tm tm;
-    char when[24];
-    gmtime_r(&t, &tm);
-    strftime(when, sizeof when, (t > now || now - t > 182 * 86400L) ? "%b %e  %Y" : "%b %e %H:%M", &tm);
-    char who[2][12];
-    snprintf(who[0], sizeof who[0], st->st_uid ? "%u" : "root", st->st_uid);
-    snprintf(who[1], sizeof who[1], st->st_gid ? "%u" : "root", st->st_gid);
-    char size[24];
-    unsigned long long b = (unsigned long long)st->st_size;
-    int unit = 0;
-    while (ls_human && (b >> (10 * unit)) >= 1024 && unit < 6) unit++;
-    if (!unit) {
-        snprintf(size, sizeof size, "%llu", b);
-    } else {                                    /* like GNU -h: rounded up, one decimal below ten units */
-        unsigned long long one = 1ull << (10 * unit), tenths = (b * 10 + one - 1) / one;
-        if (tenths < 100) snprintf(size, sizeof size, "%llu.%llu%c", tenths / 10, tenths % 10, "KMGTPE"[unit - 1]);
-        else snprintf(size, sizeof size, "%llu%c", (b + one - 1) / one, "KMGTPE"[unit - 1]);
-    }
-    printf("%s %3lu %-5s %-5s %8s %s %s\n", mode, (unsigned long)st->st_nlink, who[0], who[1], size, when, name);
-}
-
-/* Prints names in columns on a terminal, one per line otherwise. */
-static void print_names(char **v, int n) {
-    int w = 0, cols = 1;
-    if (!ls_one && isatty(1)) {
-        for (int i = 0; i < n; i++) if ((int)strlen(v[i]) > w) w = (int)strlen(v[i]);
-        cols = 80 / (w + 2);
-        if (cols < 1) cols = 1;
-    }
-    int rows = (n + cols - 1) / cols;
-    for (int r = 0; r < rows; r++) {
-        for (int c = 0; c < cols && r + c * rows < n; c++) {
-            const char *s = v[r + c * rows];
-            if (r + (c + 1) * rows < n) printf("%-*s", w + 2, s);
-            else printf("%s", s);
-        }
-        putchar('\n');
-    }
-}
-
-/* Lists one directory; with -R also the directories in it, each under a "path:" heading as GNU ls prints them
- * (symbolic links to directories are not followed). */
-static int ls_dir(const char *path) {
-    int n, rc = 0;
-    char **v = cb_list_dir(path, &n);
-    if (!v) return 2 * cb_err("cannot open directory", path);
-    if (ls_all) {
-        v = realloc(v, (size_t)(n + 2) * sizeof *v);
-        v[n++] = strdup(".");
-        v[n++] = strdup("..");
-    }
-    int k = 0;
-    for (int i = 0; i < n; i++) {
-        if (!ls_all && v[i][0] == '.') free(v[i]);
-        else v[k++] = v[i];
-    }
-    qsort(v, (size_t)k, sizeof *v, cmp_names);
-    if (!ls_long) {
-        print_names(v, k);
-    } else {
-        for (int i = 0; i < k; i++) {
-            char *full = cb_join(path, v[i]);
-            struct stat st;
-            if (lstat(full, &st) == 0) print_long(v[i], &st);
-            else cb_err("cannot access", full);
-            free(full);
-        }
-    }
-    for (int i = 0; ls_recursive && i < k; i++) {
-        char *full = cb_join(path, v[i]);
-        struct stat st;
-        if (strcmp(v[i], ".") && strcmp(v[i], "..") && lstat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
-            printf("\n%s:\n", full);
-            if (ls_dir(full)) rc = 2;
-        }
-        free(full);
-    }
-    cb_free_names(v, k);
-    return rc;
-}
-
-int ls_main(int argc, char **argv) {
-    int c, rc = 0;
-    while ((c = getopt(argc, argv, "la1Rdh")) != -1) {
-        if (c == 'l') ls_long = 1;
-        else if (c == 'a') ls_all = 1;
-        else if (c == '1') ls_one = 1;
-        else if (c == 'R') ls_recursive = 1;
-        else if (c == 'd') ls_self = 1;
-        else if (c == 'h') ls_human = 1;
-        else return cb_usage("[-la1Rdh] [FILE...]"), 2;
-    }
-    const char *here[] = { "." };
-    int nargs = argc - optind;
-    if (!nargs) {                               /* no operand means ".", also for -d and for the heading of -R */
-        argv = (char **)here - optind;
-        argc = optind + 1;
-    }
-
-    /* files first, then directories, like GNU ls */
-    int first = 1;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = optind; i < argc; i++) {
-            struct stat st;
-            if (lstat(argv[i], &st) < 0) {
-                if (!pass) rc = 2 * cb_err("cannot access", argv[i]);
-                continue;
-            }
-            if ((S_ISDIR(st.st_mode) && !ls_self) != pass) continue;
-            if (!pass) {
-                if (ls_long) print_long(argv[i], &st);
-                else puts(argv[i]);
-            } else {
-                if (nargs > 1 || ls_recursive) printf("%s%s:\n", first ? "" : "\n", argv[i]);
-                if (ls_dir(argv[i])) rc = 2;
-            }
-            first = 0;
-        }
-    }
-    return rc;
-}
 
 /* --- cat --- */
 
@@ -467,15 +330,106 @@ int rmdir_main(int argc, char **argv) {
 
 /* --- touch / pwd / sync --- */
 
+/* Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's days_from_civil). */
+static long days_from_civil(long y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long)doe - 719468;
+}
+
+/* touch -d: "@SECONDS", "YYYY-MM-DD", "YYYY-MM-DD HH:MM[:SS]" (also with T), UTC. -t: [[CC]YY]MMDDhhmm[.ss]. */
+static int parse_when(const char *s, int stamp, long *out) {
+    long y, mo, d, h = 0, mi = 0, sec = 0;
+    if (!stamp && s[0] == '@') {
+        char *e;
+        *out = strtol(s + 1, &e, 10);
+        return *e ? -1 : 0;
+    }
+    if (stamp) {
+        char digits[16];
+        const char *dot = strchr(s, '.');
+        size_t n = dot ? (size_t)(dot - s) : strlen(s);
+        if ((n != 8 && n != 10 && n != 12) || n >= sizeof digits) return -1;
+        memcpy(digits, s, n);
+        digits[n] = 0;
+        for (size_t i = 0; i < n; i++) if (!isdigit((unsigned char)digits[i])) return -1;
+        long v[6];
+        int k = 0;
+        for (size_t i = 0; i < n; i += 2) v[k++] = (digits[i] - '0') * 10 + digits[i + 1] - '0';
+        int base = 0;
+        if (n == 12) y = v[0] * 100 + v[1], base = 2;
+        else if (n == 10) y = v[0] < 69 ? 2000 + v[0] : 1900 + v[0], base = 1;
+        else { time_t now = time(NULL); struct tm tm; gmtime_r(&now, &tm); y = tm.tm_year + 1900; }
+        mo = v[base], d = v[base + 1], h = v[base + 2], mi = v[base + 3];
+        if (dot) sec = strtol(dot + 1, NULL, 10);
+    } else {
+        char sep = 0;
+        int got = 0;
+        const char *p = s;
+        char *e;
+        y = strtol(p, &e, 10); if (*e != '-') return -1; p = e + 1;
+        mo = strtol(p, &e, 10); if (*e != '-') return -1; p = e + 1;
+        d = strtol(p, &e, 10); p = e;
+        got = 3;
+        if (*p == ' ' || *p == 'T') {
+            sep = *p++;
+            h = strtol(p, &e, 10); if (*e != ':') return -1; p = e + 1;
+            mi = strtol(p, &e, 10); p = e;
+            if (*p == ':') { sec = strtol(p + 1, &e, 10); p = e; }
+            got = 5;
+        }
+        (void)sep;
+        (void)got;
+        if (*p) return -1;
+    }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60) return -1;
+    *out = days_from_civil(y, (unsigned)mo, (unsigned)d) * 86400 + h * 3600 + mi * 60 + sec;
+    return 0;
+}
+
 int touch_main(int argc, char **argv) {
-    int rc = 0;
-    if (argc < 2) return cb_usage("FILE...");
-    for (int i = 1; i < argc; i++) {
-        /* utime(path, NULL) sets the times to now; a missing file is created. */
-        if (__syscall_ret(__SC3(SYS_UTIME, argv[i], 0, 0)) == 0 || errno != ENOENT) continue;
-        int fd = open(argv[i], O_WRONLY | O_CREAT, 0644);
-        if (fd < 0) rc = cb_err("cannot touch", argv[i]);
-        else close(fd);
+    int rc = 0, c, no_create = 0, set = 0, only_a = 0, only_m = 0;
+    long when = 0;
+    struct stat ref;
+    cb_optind = 0;
+    while ((c = cb_getopt(argc, argv, "acmd:t:r:", NULL)) != -1) {
+        if (c == 'c') no_create = 1;
+        else if (c == 'a') only_a = 1;
+        else if (c == 'm') only_m = 1;
+        else if (c == 'd' || c == 't') {
+            if (parse_when(cb_optarg, c == 't', &when)) {
+                fprintf(stderr, "touch: invalid date format '%s'\n", cb_optarg);
+                return 1;
+            }
+            set = 1;
+        } else if (c == 'r') {
+            if (stat(cb_optarg, &ref) < 0) return cb_err("failed to get attributes of", cb_optarg);
+            when = ref.st_mtime;
+            set = 1;
+        } else return 1;
+    }
+    if (cb_optind >= argc) return cb_usage("[-acm] [-d DATE | -t STAMP | -r FILE] FILE...");
+    for (int i = cb_optind; i < argc; i++) {
+        struct stat st;
+        if (stat(argv[i], &st) < 0) {
+            if (errno != ENOENT || no_create) { if (errno != ENOENT) rc = cb_err("cannot touch", argv[i]); continue; }
+            int fd = open(argv[i], O_WRONLY | O_CREAT, 0644);
+            if (fd < 0) { rc = cb_err("cannot touch", argv[i]); continue; }
+            close(fd);
+            if (!set) continue;
+            stat(argv[i], &st);
+        }
+        if (!set && !only_a && !only_m) {           /* utime(path, NULL): both times to now */
+            if (__syscall_ret(__SC3(SYS_UTIME, argv[i], 0, 0)) < 0) rc = cb_err("cannot touch", argv[i]);
+            continue;
+        }
+        long t = set ? when : time(NULL), times[2];
+        times[0] = only_m ? st.st_atime : t;
+        times[1] = only_a ? st.st_mtime : t;
+        if (__syscall_ret(__SC3(SYS_UTIME, argv[i], times, 0)) < 0) rc = cb_err("cannot touch", argv[i]);
     }
     return rc;
 }
