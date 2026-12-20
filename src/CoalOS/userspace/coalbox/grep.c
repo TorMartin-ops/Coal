@@ -11,6 +11,7 @@
 
 #include "cb.h"
 #include "regex.h"
+#include <libc/dirent.h>
 
 enum { O_INCLUDE = 256, O_EXCLUDE, O_EXCLUDE_DIR, O_BINARY_FILES, O_COLOR, O_LABEL, O_LINE_BUF, O_NO_ICASE };
 
@@ -247,7 +248,11 @@ static int fast_block(struct file *f, const char *s, size_t n) {
     return 0;
 }
 
-static void grep_fd(int fd, const char *name) {
+/* regular: a short read is the end of the file (as for regular files on Linux), which spares a read per file */
+static void grep_fd_r(int fd, const char *name, int regular);
+static void grep_fd(int fd, const char *name) { grep_fd_r(fd, name, 0); }
+
+static void grep_fd_r(int fd, const char *name, int regular) {
     struct file f;
     memset(&f, 0, sizeof f);
     f.name = name;
@@ -281,11 +286,15 @@ static void grep_fd(int fd, const char *name) {
             error_msg(name);
             break;
         }
-        if (r == 0) eof = 1;
+        if (r == 0 || (regular && (size_t)r < cap - len)) eof = 1;
         len += (size_t)r;
         if (first && len) {
             first = 0;
             if (!o_text && cb_memchr(buf, 0, len) && eol != 0) f.binary = 1;
+        }
+        if (f.binary && r > 0) {                    /* GNU: in a binary file a NUL byte also ends a line */
+            char *z = buf + len - r, *zend = buf + len;
+            while ((z = cb_memchr(z, 0, (size_t)(zend - z)))) *z++ = '\n';
         }
         /* the complete lines in the buffer */
         char *lastnl = cb_memrchr(buf, eol, len);
@@ -335,24 +344,56 @@ static void grep_fd(int fd, const char *name) {
     free(f.ringlen);
 }
 
-static int cmp_names(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 static void grep_path(const char *path, const char *shown, int top);
 
+struct dent { char *name; unsigned char type; };
+
+static int cmp_dents(const void *a, const void *b) {
+    return strcmp(((const struct dent *)a)->name, ((const struct dent *)b)->name);
+}
+
+/* One directory, in name order. The entry types from readdir spare a stat per entry: a regular file is opened
+ * directly, a directory entered, a link skipped (-r) or followed (-R); only an unknown type is looked up. */
 static void grep_dir(const char *path, const char *shown) {
-    int n;
-    char **v = cb_list_dir(path, &n);
-    if (!v) { error_msg(path); return; }
-    qsort(v, (size_t)n, sizeof *v, cmp_names);
+    DIR *d = opendir(path);
+    if (!d) { error_msg(path); return; }
+    int n = 0, cap = 64;
+    struct dent *v = malloc((size_t)cap * sizeof *v);
+    struct dirent *e;
+    while (v && (e = readdir(d))) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+        if (n == cap) {
+            struct dent *nv = realloc(v, (size_t)(cap *= 2) * sizeof *v);
+            if (!nv) break;
+            v = nv;
+        }
+        v[n].name = strdup(e->d_name);
+        v[n].type = e->d_type;
+        if (v[n].name) n++;
+    }
+    closedir(d);
+    if (!v) { fputs("grep: out of memory\n", stderr); exit(2); }
+    qsort(v, (size_t)n, sizeof *v, cmp_dents);
     for (int i = 0; i < n; i++) {
-        char *child = cb_join(path, v[i]), *name = shown ? cb_join(shown, v[i]) : NULL;
-        grep_path(child, name ? name : v[i], 0);
+        char *child = cb_join(path, v[i].name), *name = shown ? cb_join(shown, v[i].name) : NULL;
+        const char *show = name ? name : v[i].name;
+        if (v[i].type == DT_REG) {
+            if (!skip_file(show, 0)) {
+                int fd = open(child, O_RDONLY);
+                if (fd < 0) error_msg(child);
+                else { grep_fd_r(fd, show, 1); close(fd); }
+            }
+        } else if (v[i].type == DT_DIR) {
+            if (!(nexclude_dirs && any_glob(exclude_dirs, nexclude_dirs, v[i].name))) grep_dir(child, show);
+        } else if (v[i].type == DT_UNKNOWN || (v[i].type == DT_LNK && o_deref)) {
+            grep_path(child, show, 0);
+        }
+        /* links under -r, FIFOs, sockets and devices met on the way are left alone */
         free(child);
         free(name);
+        free(v[i].name);
     }
-    cb_free_names(v, n);
+    free(v);
 }
 
 /* `shown` is the path printed: without the "./" of an implied "." */
