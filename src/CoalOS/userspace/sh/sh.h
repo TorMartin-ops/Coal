@@ -72,6 +72,7 @@ char *xstrdup(const char *s);
 const char *var_get(const char *name);
 void var_set(const char *name, const char *val);
 void var_export(const char *name);
+int var_exported(const char *name);
 void var_unset(const char *name);
 int var_valid(const char *name);
 char **var_environ(void);

@@ -490,13 +490,15 @@ static int b_exec(int argc, char **argv) {
     return 0;
 }
 
+static int b_local(int argc, char **argv);
+
 static const struct builtin {
     const char *name;
     int (*fn)(int, char **);
 } builtins[] = {
     { ":", b_colon }, { ".", b_dot }, { "[", b_test }, { "break", b_break }, { "cd", b_cd },
     { "continue", b_break }, { "echo", echo_main }, { "eval", b_eval }, { "exec", b_exec }, { "exit", b_exit },
-    { "export", b_export }, { "false", b_false }, { "history", b_history }, { "printf", printf_main },
+    { "export", b_export }, { "false", b_false }, { "history", b_history }, { "local", b_local }, { "printf", printf_main },
     { "pwd", b_pwd }, { "read", b_read }, { "return", b_return }, { "set", b_set }, { "shift", b_shift },
     { "source", b_dot },
     { "test", b_test }, { "trap", b_trap }, { "true", b_colon }, { "unset", b_unset }, { "wait", b_wait },
@@ -522,8 +524,11 @@ int rmdir_main(int argc, char **argv);
 
 static const struct builtin inproc[] = { { "mkdir", mkdir_main }, { "rmdir", rmdir_main } };
 
-/* An executable regular file called name in a directory of PATH. */
-static int on_path(const char *name) {
+/* An executable regular file called name in a directory of PATH; its path goes to out (if not NULL). */
+static int on_path_at(const char *name, char *out, size_t cap);
+static int on_path(const char *name) { return on_path_at(name, NULL, 0); }
+
+static int on_path_at(const char *name, char *out, size_t cap) {
     const char *path = var_get("PATH");
     size_t nl = strlen(name);
     if (!path) path = "/bin:/usr/bin";
@@ -536,7 +541,10 @@ static int on_path(const char *name) {
             memcpy(buf, path, dl);
             buf[dl] = '/';
             memcpy(buf + dl + 1, name, nl + 1);
-            if (stat(buf, &st) == 0 && S_ISREG(st.st_mode) && access(buf, X_OK) == 0) return 1;
+            if (stat(buf, &st) == 0 && S_ISREG(st.st_mode) && access(buf, X_OK) == 0) {
+                if (out) snprintf(out, cap, "%s", buf);
+                return 1;
+            }
         }
         path += dl + (e != NULL);
     }
@@ -555,6 +563,36 @@ static int run_inproc(const struct builtin *a, int argc, char **argv) {
     int st = a->fn(argc, argv);
     fflush(stdout);
     return st;
+}
+
+static int is_applet(const char *name);
+
+/* command -v / -V: how a name would be run. Functions and builtins print their name, programs their path. */
+static int b_command_v(int argc, char **argv, int verbose) {
+    int rc = 0;
+    for (int i = 0; i < argc; i++) {
+        const char *name = argv[i];
+        struct func *f;
+        char path[512];
+        for (f = funcs; f && strcmp(f->name, name); f = f->next) {}
+        if (f) { if (verbose) printf("%s is a function\n", name); else puts(name); continue; }
+        if (find_builtin(name) || !strcmp(name, "command") || !strcmp(name, "local")) {
+            if (verbose) printf("%s is a shell builtin\n", name); else puts(name);
+            continue;
+        }
+        if (strchr(name, '/')) {
+            if (access(name, X_OK) == 0) { if (verbose) printf("%s is %s\n", name, name); else puts(name); continue; }
+        } else if (on_path_at(name, path, sizeof path)) {
+            if (verbose) printf("%s is %s\n", name, path); else puts(path);
+            continue;
+        } else if (is_applet(name)) {                   /* run by /bin/coalbox, as exec_cmd does */
+            if (verbose) printf("%s is a coalbox applet\n", name); else puts(name);
+            continue;
+        }
+        if (verbose) fprintf(stderr, "%s: not found\n", name);
+        rc = 127;                                       /* as dash */
+    }
+    return rc;
 }
 
 /* ------------------------------------------------------------ simple commands */
@@ -608,6 +646,60 @@ static void trace(char **v, int n) {
     fputc('\n', stderr);
 }
 
+/* `local`: each function call keeps the variables it made local, with their old values, and puts them back when
+ * it returns (dash's rules: a local variable without a value keeps the value it had). */
+struct localvar { char *name, *old; int had, exported; };
+struct localframe { struct localvar *v; int n, cap; };
+static struct localframe frames[MAX_DEPTH + 1];
+
+static int b_local(int argc, char **argv) {
+    if (!func_depth) {
+        fprintf(stderr, "sh: local: not in a function\n");
+        return 2;
+    }
+    struct localframe *fr = &frames[func_depth];
+    for (int i = 1; i < argc; i++) {
+        char *eq = strchr(argv[i], '=');
+        if (eq) *eq = 0;
+        if (!var_valid(argv[i])) {
+            fprintf(stderr, "sh: local: %s: bad variable name\n", argv[i]);
+            if (eq) *eq = '=';
+            return 1;
+        }
+        int known = 0;
+        for (int k = 0; k < fr->n; k++) if (!strcmp(fr->v[k].name, argv[i])) known = 1;
+        if (!known) {
+            if (fr->n == fr->cap) {
+                fr->cap = fr->cap ? fr->cap * 2 : 8;
+                fr->v = xrealloc(fr->v, (size_t)fr->cap * sizeof *fr->v);
+            }
+            const char *old = var_get(argv[i]);
+            fr->v[fr->n].name = xstrdup(argv[i]);
+            fr->v[fr->n].old = old ? xstrdup(old) : NULL;
+            fr->v[fr->n].had = old != NULL;
+            fr->v[fr->n].exported = var_exported(argv[i]);
+            fr->n++;
+        }
+        if (eq) {
+            var_set(argv[i], eq + 1);
+            *eq = '=';
+        }
+    }
+    return 0;
+}
+
+static void pop_locals(int depth) {
+    struct localframe *fr = &frames[depth];
+    while (fr->n) {
+        struct localvar *v = &fr->v[--fr->n];
+        if (v->had) var_set(v->name, v->old);
+        else var_unset(v->name);
+        if (v->exported) var_export(v->name);
+        free(v->name);
+        free(v->old);
+    }
+}
+
 static int call_func(struct func *f, struct vec *argv) {
     if (func_depth >= MAX_DEPTH) {
         fprintf(stderr, "sh: %s: function nesting too deep\n", f->name);
@@ -618,6 +710,7 @@ static int call_func(struct func *f, struct vec *argv) {
     pos.n = argv->n - 1;
     func_depth++;
     int st = eval(f->body);
+    pop_locals(func_depth);
     func_depth--;
     if (ret_flag) {
         st = ret_val;
@@ -662,9 +755,36 @@ static int run_simple(struct node *n, int forked) {
     if (opt_xtrace) trace(argv.v, argv.n);
     vec_push(&argv, NULL);
     argv.n--;
+    int skip_funcs = 0;
+    while (!strcmp(argv.v[0], "command")) {             /* command [-p] [-v|-V] NAME [ARG...] */
+        int k = 1, v = 0;
+        for (; k < argv.n && argv.v[k][0] == '-' && argv.v[k][1]; k++) {
+            if (!strcmp(argv.v[k], "--")) { k++; break; }
+            for (const char *o = argv.v[k] + 1; *o; o++) {
+                if (*o == 'v') v = 1;
+                else if (*o == 'V') v = 2;
+                else if (*o != 'p') {
+                    fprintf(stderr, "sh: command: -%c: invalid option\n", *o);
+                    vec_free(&argv);
+                    return 2;
+                }
+            }
+        }
+        if (v) {
+            fflush(stdout);
+            st = b_command_v(argv.n - k, argv.v + k, v == 2);
+            fflush(stdout);
+            vec_free(&argv);
+            return st;
+        }
+        if (k >= argv.n) { vec_free(&argv); return 0; }
+        memmove(argv.v, argv.v + k, (size_t)(argv.n - k + 1) * sizeof *argv.v);
+        argv.n -= k;
+        skip_funcs = 1;
+    }
     const char *name = argv.v[0];
     struct func *f = NULL;
-    for (f = funcs; f && strcmp(f->name, name); f = f->next) {}
+    for (f = skip_funcs ? NULL : funcs; f && strcmp(f->name, name); f = f->next) {}
     const struct builtin *b = f ? NULL : find_builtin(name);
     const struct builtin *a = f || b ? NULL : find_inproc(name);
     if (f || b || a) {

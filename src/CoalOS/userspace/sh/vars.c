@@ -77,6 +77,11 @@ void var_set(const char *name, const char *val) {
     v->val = copy;
 }
 
+int var_exported(const char *name) {
+    struct var *v = find(name);
+    return v && v->exported;
+}
+
 void var_export(const char *name) {
     struct var *v = find(name);
     (v ? v : create(name))->exported = 1;

@@ -252,6 +252,14 @@ t err-open    'rc=2|'             '$SH -c "if true; then" 2>/dev/null; echo rc=$
 t err-stray   'rc=2|'             '$SH -c "echo a )" 2>/dev/null; echo rc=$?'
 t err-fi      'rc=2|'             '$SH -c "fi" 2>/dev/null; echo rc=$?'
 
+# --- local and command
+t local       '[1]|2 3 []|1 []|'  'x=1; f() { local x; echo "[$x]"; x=2; local y=3 z; echo "$x $y [$z]"; }; f; echo "$x [$y]"'
+t local-dyn   'h sees in|out []|' 'g() { local a=in; h; }; h() { echo "h sees $a"; }; g; echo "out [$a]"'
+t local-rec   'n=0|n=1|n=2|'      'r() { local n=$1; if [ $n -gt 0 ]; then r $((n - 1)); fi; echo "n=$n"; }; r 2'
+t local-exp   'v|outer|'          'export E=outer; f() { local E=v; echo $E; }; f; $SH -c '"'"'echo $E'"'"
+t command-fn  '/|'                'ls() { echo shadowed; }; command ls -d /'
+t command-v   'echo|cd is a shell builtin|f|127|' 'f() { :; }; command -v echo; command -V cd; command -v f; command -v nosuchcmd; echo $?'
+
 # --- a script file with arguments, and stdin
 printf 'echo "$0 $# $1"\nexit 5\n' > sc.sh
 t script      'sc.sh 2 x|rc=5|'   '$SH sc.sh x y; echo rc=$?'
