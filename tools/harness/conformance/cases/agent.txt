@@ -1089,3 +1089,57 @@ printf '3\n1\n2\n' | xargs -P 2 -n 1 echo | sort
 printf 'a\nb\nSTOP\nc\n' | xargs -E STOP echo
 --
 a b
+== sha256sum_files_and_stdin
+printf 'abc' > a; printf '' > e; sha256sum a e; printf 'abc' | sha256sum; sha256sum -b a; sha256sum --tag a
+--
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  e
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *a
+SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+== sha256sum_check_ok_and_failed
+printf 'one\n' > a; printf 'two\n' > b; sha256sum a b > sums; sha256sum -c sums; echo $?; echo changed > b; sha256sum -c sums 2>&1; echo $?
+--
+a: OK
+b: OK
+0
+a: OK
+b: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+1
+== sha256sum_check_quiet_status_missing
+printf 'x\n' > a; sha256sum a > sums; sha256sum -c --quiet sums; echo $?; rm a; sha256sum -c sums 2>/dev/null; echo $?; sha256sum --status -c sums; echo $?; printf 'x\n' > b; sha256sum b >> sums; sha256sum -c --ignore-missing sums; echo $?
+--
+0
+a: FAILED open or read
+1
+1
+b: OK
+0
+== sha256sum_check_bad_format
+echo garbage > sums; sha256sum -c sums 2>&1; echo $?
+--
+sha256sum: sums: no properly formatted checksum lines found
+1
+== sha256sum_odd_names
+printf 'x' > 'a b'; printf 'y' > "$(printf 'n\nl')"; printf 'z' > 'b\s'; sha256sum 'a b' "$(printf 'n\nl')" 'b\s'; sha256sum 'a b' "$(printf 'n\nl')" 'b\s' > sums; sha256sum -c sums
+--
+2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  a b
+\a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa  n\nl
+\594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06  b\\s
+a b: OK
+\n\nl: OK
+\b\\s: OK
+== sha256sum_missing_file
+sha256sum nosuch; echo $?
+--
+1
+== sha256sum_tree_pipeline
+mkdir -p d/s; printf 'a\n' > d/x.py; printf 'b\n' > d/s/y.py; find d -name '*.py' | sort | xargs cat | sha256sum
+--
+aea8a04c2f293417e499bf5de2def8ebb1ed40264d128a67180ea56fbe4600ff  -
+== md5sum_roundtrip
+printf 'hello\n' > f; md5sum f; md5sum f | md5sum -c
+--
+b1946ac92492d2347c6235b4d2611184  f
+f: OK

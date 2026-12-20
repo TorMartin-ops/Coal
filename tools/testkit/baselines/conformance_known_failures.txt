@@ -13,7 +13,6 @@ text/awk_field
 text/awk_separator
 text/awk_sum
 text/base64_roundtrip
-text/md5sum
 text/sort_key
 text/tac_reverse_lines
 text/uniq_count
