@@ -13,7 +13,9 @@
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
+#include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/paging.h>
 #include <kernel/lib/string.h>
 #include "ext2_priv.h"
 
@@ -25,7 +27,9 @@
 #define BF_READY   32u      /* ... and its dependencies are on the disk: this round writes it */
 #define EB_BLK     0x3fffffffu  /* a dependency holds a block number and, in its top bits, how much it is worth: */
 #define EB_PRIO(d) ((d) >> 30)  /* 0 keeps the bitmaps tidy, 1 an ordinary ordering, 2 protects data from being lost */
-#define BC_MAX     2048u        /* soft limit; dirty or referenced buffers are never dropped */
+#define BC_MIN     2048u        /* the soft limit's floor; dirty or referenced buffers are never dropped */
+#define BC_SHARE   16u          /* the cache may take 1/16 of low memory before it drops clean buffers */
+#define BC_CAP     32768u
 #define EB_AHEAD   16u          /* blocks that one miss in an inode table reads (64 KiB with 4 KiB blocks) */
 #define EB_RUN     32u          /* neighbouring blocks that a flush writes with one command */
 
@@ -45,6 +49,16 @@ static int block_io(struct ext2_sb_info *sbi, struct ebuf *b, bool write) {
     blk_seg_t seg = { b->data, sbi->bs / sbi->disk->blk_dev.sector_size };
 
     return ext2_dev_rw(sbi, b->blk, &seg, 1, write);
+}
+
+/* The soft limit of the buffer cache by the machine's memory. The metadata of a tree is read again on every pass over
+ * it when it does not fit: a walk visits the blocks in the same order each time, which is the order an LRU list drops
+ * them in, so 2048 buffers (8 MiB) made every git status over a 10,000-entry tree (3,192 directory blocks and 620 of
+ * inode tables) a cold one, about 3,300 disk reads, and cp -a of it read the source's metadata a second time. */
+void eb_size_cache(struct ext2_sb_info *sbi) {
+    uint64_t want = (uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_SHARE / sbi->bs;
+
+    sbi->bc_max = (uint32_t)MIN(MAX(want, (uint64_t)BC_MIN), (uint64_t)BC_CAP);
 }
 
 static uint32_t hash_of(uint32_t blk) { return blk * 2654435761u >> (32 - EXT2_BC_HASH_BITS); }
@@ -166,7 +180,7 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
             }
             return b;
         }
-        if (sbi->bc_count >= BC_MAX) evict_one_locked(sbi);
+        if (sbi->bc_count >= sbi->bc_max) evict_one_locked(sbi);
         if (!spare) {
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
             spare = alloc_buf(sbi, blk);
@@ -223,7 +237,7 @@ struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end) 
     if (!have) return NULL;
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     while (n < have && !find_locked(sbi, blk + n)) {
-        if (sbi->bc_count >= BC_MAX) evict_one_locked(sbi);
+        if (sbi->bc_count >= sbi->bc_max) evict_one_locked(sbi);
         run[n]->refs = 1;
         run[n]->flags = BF_LOADING;
         insert_locked(sbi, run[n]);

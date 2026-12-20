@@ -135,7 +135,7 @@ struct ext2_group {
 };
 
 #define EXT2_HASH_BITS 8
-#define EXT2_BC_HASH_BITS 9
+#define EXT2_BC_HASH_BITS 12
 
 struct ext2_sb_info {
     struct super_block *sb;
@@ -159,7 +159,7 @@ struct ext2_sb_info {
     spinlock_t  bc_lock;                        /* block cache */
     struct ebuf *bc_hash[1u << EXT2_BC_HASH_BITS];
     struct ebuf *bc_lru_head, *bc_lru_tail, *bc_dirty_head, *bc_dirty_tail;
-    uint32_t    bc_count;
+    uint32_t    bc_count, bc_max;      /* buffers in the cache, and the soft limit (eb_size_cache) */
     uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
     bool        bc_flushing;                    /* one flush at a time */
     uint32_t    wr_active;                      /* data writes between eb_writers_enter and eb_writers_leave */
@@ -213,6 +213,7 @@ void eb_writers_go(struct ext2_sb_info *sbi);
 int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, dependencies first, else oldest change first */
 void eb_free_all(struct ext2_sb_info *sbi);
 /** Reads or writes disk blocks [blk, blk+n) to or from segments of memory; the caller guarantees contiguity. */
+void eb_size_cache(struct ext2_sb_info *sbi);
 int  ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);
 /* ext2_dev_rw without the wait: the command joins batch b (disk_batch_wait waits for it). */
 int  ext2_dev_start(struct ext2_sb_info *sbi, blk_batch_t *b, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);

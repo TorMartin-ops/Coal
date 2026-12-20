@@ -83,6 +83,7 @@ static int parse_super(struct ext2_sb_info *sbi, const struct ext2_super *es, co
     sbi->bs = 1024u << es->log_block_size;
     sbi->bs_bits = 10 + es->log_block_size;
     sbi->apb = sbi->bs / 4;
+    eb_size_cache(sbi);
     if (sbi->bs < sbi->disk->blk_dev.sector_size) { LOG_ERROR("%s: block size below the sector size", dev); return -EINVAL; }
     if (unknown_incompat) { LOG_ERROR("%s: unsupported incompatible features %#x", dev, unknown_incompat); return -EINVAL; }
     sbi->compat = es->rev_level ? es->feature_compat : 0;
