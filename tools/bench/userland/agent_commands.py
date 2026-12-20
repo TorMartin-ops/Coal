@@ -254,6 +254,59 @@ def from_repo(root):
                     yield m.group(2).encode().decode("unicode_escape", "ignore")
 
 
+def load_support(path):
+    """{profile: {command: set(options) | "*"}}, builtins set."""
+    with open(path) as f:
+        d = json.load(f)
+    builtins = set(d.get("_builtins", []))
+    profiles = {}
+    for name, spec in d["profiles"].items():
+        p = {}
+        for cmd, opts in spec.items():
+            if cmd == "*":
+                for c in opts:
+                    p[c] = "*"
+            elif opts is not None:
+                p[cmd] = "*" if opts == "*" else set(opts)
+        for b in builtins:
+            p.setdefault(b, "*")
+        profiles[name] = p
+    return profiles
+
+
+def supported(profile, name, opts):
+    """1 if the profile runs this simple command with these options, else 0. python scripts run by an interpreter
+    (name ending in .py) need python3."""
+    if name.endswith(".py"):
+        name = "python3"
+    spec = profile.get(name)
+    if spec is None:
+        return 0
+    if spec == "*":
+        return 1
+    return int(all(o in spec for o in opts))
+
+
+def coverage(lines, profiles):
+    """Per profile: share of command lines whose every simple command is supported."""
+    total, ok = 0, collections.Counter()
+    per_cmd = {p: collections.Counter() for p in profiles}
+    for line in lines:
+        cmds = []
+        for words in simple_commands(line):
+            name, args = name_and_args(words)
+            if not name:
+                continue
+            cmds.append((name, options(name, args)))
+        if not cmds:
+            continue
+        total += 1
+        for p, prof in profiles.items():
+            if all(supported(prof, n, o) for n, o in cmds):
+                ok[p] += 1
+    return total, ok
+
+
 def count(lines):
     lines_n, cmds, opts, per_line = 0, collections.Counter(), collections.Counter(), collections.Counter()
     for line in lines:
@@ -287,6 +340,8 @@ def main():
     ap.add_argument("--repo")
     ap.add_argument("--json")
     ap.add_argument("--top", type=int, default=60)
+    ap.add_argument("--support", help="support.json: also print, per userland, which ranked rows and what share of "
+                                      "command lines it runs")
     a = ap.parse_args()
     sources = {}
     if a.mini:
@@ -308,6 +363,26 @@ def main():
         print("  -- options")
         for (c, o), k in s["options"].most_common(a.top):
             print("  %-12s %-14s %6d" % (c, o, k))
+    if a.support and a.mini:
+        profiles = load_support(a.support)
+        lines = list(from_mini(a.mini))
+        nlines, ok = coverage(lines, profiles)
+        print("== coverage of %d mini-swe-agent command lines (every simple command and option supported)" % nlines)
+        for p in profiles:
+            print("  %-16s %6d  %5.1f%%" % (p, ok[p], 100.0 * ok[p] / max(1, nlines)))
+        nopy = [l for l in lines if not any(name_and_args(w)[0] in ("python", "python3", "pytest", "git", "pip")
+                                            or (name_and_args(w)[0] or "").endswith(".py") for w in simple_commands(l))]
+        total2, ok2 = coverage(nopy, profiles)
+        print("== the same, lines without python, pytest, git, pip or a .py script (%d lines)" % total2)
+        for p in profiles:
+            print("  %-16s %6d  %5.1f%%" % (p, ok2[p], 100.0 * ok2[p] / max(1, total2)))
+        s = sources["mini-swe-agent"]
+        print("== ranked command+option rows (mini-swe-agent), supported by: %s" % ", ".join(profiles))
+        rows = [((c, None), k) for c, k in s["commands"].most_common(a.top)] + list(s["options"].most_common(a.top))
+        rows.sort(key=lambda r: -r[1])
+        for (c, o), k in rows[:a.top]:
+            marks = ["yes" if supported(profiles[p], c, [o] if o else []) else "no" for p in profiles]
+            print("  %-12s %-16s %6d  %s" % (c, o or "(any)", k, "  ".join("%-4s" % m for m in marks)))
     if a.json:
         def ser(s):
             return {"lines": s["lines"], "commands": dict(s["commands"].most_common()),

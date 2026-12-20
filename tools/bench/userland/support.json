@@ -1,0 +1,34 @@
+{
+ "schema": "agent-commands-support/1",
+ "note": "What each userland accepts, for agent_commands.py --support. A command maps to a list of the options it accepts (as agent_commands.py spells them: -x, --long, -NUM, sub:NAME for git, script:FORM for sed, find primaries as words) or to \"*\" (every option). A command that is absent is not available. Shell builtins of every shell are listed under _builtins. coalbox-before: train-fix-2 (a8b2f10) getopt strings; coalbox-after: userland-1; distro: the agentbench rootfs (Ubuntu bash, coreutils, findutils, grep, sed, tar, gzip, git, ripgrep, patch, CPython 3.12; no pytest, pip, curl).",
+ "_builtins": ["echo", "cd", "test", "[", "true", "false", "export", "set", "unset", "exit", "return", "read", "shift", "eval", "exec", ".", "source", "trap", "wait", "pwd", "printf", ":", "if", "for", "while", "until", "case", "do", "done", "then", "else", "fi", "esac"],
+ "profiles": {
+  "coalbox-before": {
+   "grep": ["-i", "-v", "-n", "-c", "-q", "-l", "-r", "-R", "-s", "-H", "-h", "-F", "-e"],
+   "ls": ["-l", "-a", "-1", "-R", "-d", "-h"],
+   "find": ["-name", "-type", "-maxdepth"],
+   "head": ["-n", "-c", "-NUM"], "tail": ["-n", "-c", "-NUM"],
+   "cat": [], "sort": ["-r", "-n", "-u"], "wc": ["-l", "-w", "-c", "-m"],
+   "rm": ["-f", "-r", "-rf"], "cp": ["-r", "-a", "-R"], "mv": [], "mkdir": ["-p"], "touch": [], "which": [],
+   "sleep": [], "ps": [], "kill": "*", "cut": ["-d", "-f", "-c", "-b", "-s"], "tr": ["-d", "-s", "-c"],
+   "diff": [], "uname": "*", "date": "*", "env": "*", "basename": [], "dirname": [], "seq": [], "tee": ["-a"],
+   "du": ["-s", "-h", "-k"], "df": [], "stat": [], "chmod": "*", "ln": ["-s", "-f"], "xxd": ["-p"], "hexdump": ["-C"],
+   "expr": "*", "nl": "*", "rev": [], "fold": "*", "cmp": ["-s"], "yes": [], "wget": "*", "ping": "*", "dmesg": [],
+   "local": null, "command": null
+  },
+  "coalbox-after": {
+   "grep": "*", "ls": "*", "find": "*", "head": "*", "tail": ["-n", "-c", "-NUM", "-q", "-v", "--lines", "--bytes"],
+   "cat": "*", "sort": "*", "wc": "*", "uniq": "*", "tac": [], "sed": "*", "xargs": "*", "tar": "*",
+   "gzip": "*", "gunzip": "*", "zcat": "*", "sha256sum": "*", "md5sum": "*", "diff": "*", "touch": "*",
+   "rm": ["-f", "-r", "-rf"], "cp": ["-r", "-a", "-R"], "mv": [], "mkdir": ["-p"], "which": [],
+   "sleep": [], "ps": [], "kill": "*", "cut": ["-d", "-f", "-c", "-b", "-s"], "tr": ["-d", "-s", "-c"],
+   "uname": "*", "date": "*", "env": "*", "basename": [], "dirname": [], "seq": [], "tee": ["-a"],
+   "du": ["-s", "-h", "-k"], "df": [], "stat": [], "chmod": "*", "ln": ["-s", "-f"], "xxd": ["-p"], "hexdump": ["-C"],
+   "expr": "*", "nl": "*", "rev": [], "fold": "*", "cmp": ["-s"], "yes": [], "wget": "*", "ping": "*", "dmesg": [],
+   "local": "*", "command": "*"
+  },
+  "distro": {
+   "*": ["awk", "basename", "bash", "bc", "cat", "chmod", "cksum", "cmp", "comm", "cp", "cut", "dash", "date", "dd", "df", "diff", "dirname", "du", "egrep", "env", "expr", "fgrep", "find", "fold", "git", "grep", "gunzip", "gzip", "head", "hostname", "id", "install", "join", "kill", "ln", "ls", "md5sum", "mkdir", "mkfifo", "mktemp", "mv", "nl", "nproc", "od", "paste", "patch", "ps", "readlink", "realpath", "rev", "rg", "rm", "rmdir", "sed", "seq", "sh", "sha256sum", "sleep", "sort", "split", "stat", "sync", "tac", "tail", "tar", "tee", "touch", "tr", "uname", "uniq", "wc", "which", "whoami", "xargs", "yes", "zcat", "python", "python3", "python3.12", "local", "command", "runtests.py"]
+  }
+ }
+}
