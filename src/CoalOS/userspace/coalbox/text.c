@@ -1,4 +1,4 @@
-/* Text applets: head tail wc sort hexdump yes basename dirname */
+/* Text applets: head tail hexdump yes basename dirname */
 
 #include "cb.h"
 
@@ -102,101 +102,6 @@ static int tail_file(FILE *f, const char *name) {
 
 int tail_main(int argc, char **argv) {
     return each_file(argc, argv, parse_count(argc, argv, 1), tail_file);
-}
-
-/* --- wc --- */
-
-static int wc_l, wc_w, wc_c, wc_width;
-
-static void wc_print(unsigned long l, unsigned long w, unsigned long c, const char *name) {
-    if (wc_l) printf("%*lu", wc_width, l);
-    if (wc_w) printf("%s%*lu", wc_l ? " " : "", wc_width, w);
-    if (wc_c) printf("%s%*lu", wc_l || wc_w ? " " : "", wc_width, c);
-    if (name) printf(" %s", name);
-    putchar('\n');
-}
-
-int wc_main(int argc, char **argv) {
-    int o, rc = 0;
-    while ((o = getopt(argc, argv, "lwcm")) != -1) {
-        if (o == 'l') wc_l = 1;
-        else if (o == 'w') wc_w = 1;
-        else if (o == 'c' || o == 'm') wc_c = 1;
-        else return 1;
-    }
-    if (!wc_l && !wc_w && !wc_c) wc_l = wc_w = wc_c = 1;
-    int nfiles = argc - optind;
-    wc_width = (wc_l + wc_w + wc_c > 1 || nfiles > 1) ? 7 : 0;      /* one number alone is not padded, as in GNU wc: $(... | wc -l) */
-    unsigned long tl = 0, tw = 0, tc = 0;
-    for (int i = optind; i < argc || i == optind; i++) {
-        const char *name = i < argc ? argv[i] : NULL;
-        FILE *f = !name ? stdin : strcmp(name, "-") ? fopen(name, "r") : stdin;
-        if (!f) { rc = cb_err(NULL, name); continue; }
-        unsigned long l = 0, w = 0, c = 0;
-        int ch, in_word = 0;
-        while ((ch = fgetc(f)) != EOF) {
-            c++;
-            if (ch == '\n') l++;
-            if (isspace(ch)) in_word = 0;
-            else if (!in_word) in_word = 1, w++;
-        }
-        if (f != stdin) fclose(f);
-        wc_print(l, w, c, name);
-        tl += l, tw += w, tc += c;
-    }
-    if (nfiles > 1) wc_print(tl, tw, tc, "total");
-    return rc;
-}
-
-/* --- sort --- */
-
-static int s_rev, s_num;
-
-static int cmp_lines(const void *a, const void *b) {
-    const char *x = *(char *const *)a, *y = *(char *const *)b;
-    int r = 0;
-    if (s_num) {
-        long nx = strtol(x, NULL, 10), ny = strtol(y, NULL, 10);
-        r = nx < ny ? -1 : nx > ny;
-    }
-    if (!r) r = strcmp(x, y);
-    return s_rev ? -r : r;
-}
-
-int sort_main(int argc, char **argv) {
-    int o, uniq = 0, rc = 0;
-    while ((o = getopt(argc, argv, "rnu")) != -1) {
-        if (o == 'r') s_rev = 1;
-        else if (o == 'n') s_num = 1;
-        else if (o == 'u') uniq = 1;
-        else return 2;
-    }
-    char **v = NULL;
-    size_t n = 0, cap = 0;
-    for (int i = optind; i < argc || i == optind; i++) {
-        FILE *f = i >= argc || !strcmp(argv[i], "-") ? stdin : fopen(argv[i], "r");
-        if (!f) { rc = 2 * cb_err("cannot read", argv[i]); continue; }
-        char *line = NULL;
-        size_t lcap = 0;
-        ssize_t len;
-        while ((len = getline(&line, &lcap, f)) >= 0) {
-            if (len && line[len - 1] == '\n') line[len - 1] = 0;
-            if (n == cap) {
-                cap = cap ? cap * 2 : 64;
-                v = realloc(v, cap * sizeof *v);
-                if (!v) return 2;
-            }
-            v[n++] = line;
-            line = NULL;
-            lcap = 0;
-        }
-        free(line);
-        if (f != stdin) fclose(f);
-    }
-    qsort(v, n, sizeof *v, cmp_lines);
-    for (size_t i = 0; i < n; i++)
-        if (!uniq || !i || cmp_lines(&v[i - 1], &v[i])) puts(v[i]);
-    return rc;
 }
 
 /* --- hexdump (canonical format) --- */

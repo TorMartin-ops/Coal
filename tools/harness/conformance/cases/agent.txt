@@ -698,3 +698,185 @@ printf '  lead\ntrail  \n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | od -An 
 mkdir d; i=0; while [ $i -lt 30 ]; do printf 'old_name = %d\n' $i > d/f$i.py; i=$((i+1)); done; echo other > d/g.py; grep -rlx 'old_name = 1[0-9]' d | sort | xargs sed -i 's/old_name/new_name/'; grep -rc new_name d | grep -c ':1$'
 --
 10
+== sort_default_bytes
+printf 'b\nB\na\n_\n1\n\n' | sort
+--
+
+1
+B
+_
+a
+b
+== sort_numeric_variants
+printf '10\n9\n-3\n2.5\nx\n007\n-0\n' | sort -n; printf '10\n9\n100\n' | sort -nr
+--
+-3
+-0
+x
+2.5
+007
+9
+10
+100
+10
+9
+== sort_unique_and_reverse
+printf 'b\na\nb\nc\n' | sort -u; printf 'b\na\nc\n' | sort -r
+--
+a
+b
+c
+c
+b
+a
+== sort_key_field
+printf 'x 3\ny 1\nz 2\n' | sort -k2; printf 'b,2\na,10\nc,1\n' | sort -t, -k2,2n
+--
+y 1
+z 2
+x 3
+c,1
+b,2
+a,10
+== sort_key_ties_last_resort
+printf 'b 1\na 1\nc 0\n' | sort -k2,2; printf 'b 1\na 1\nc 0\n' | sort -s -k2,2
+--
+c 0
+a 1
+b 1
+c 0
+b 1
+a 1
+== sort_multiple_keys
+printf 'a 2 x\nb 1 y\na 1 z\n' | sort -k1,1 -k2,2n
+--
+a 1 z
+a 2 x
+b 1 y
+== sort_key_with_reverse_modifier
+printf 'a 1\na 3\nb 2\n' | sort -k1,1 -k2,2nr
+--
+a 3
+a 1
+b 2
+== sort_unique_by_key
+printf 'a 1\na 2\nb 1\n' | sort -u -k1,1
+--
+a 1
+b 1
+== sort_fold_case
+printf 'b\nA\na\nB\n' | sort -f
+--
+A
+a
+B
+b
+== sort_human_and_version
+printf '2K\n1M\n512\n3G\n' | sort -h; printf 'v1.10\nv1.9\nv1.2\n' | sort -V
+--
+512
+2K
+1M
+3G
+v1.2
+v1.9
+v1.10
+== sort_char_positions
+printf 'ab3\nac1\naa2\n' | sort -k1.3; printf 'x  b\nx a\n' | sort -k2b
+--
+ac1
+aa2
+ab3
+x a
+x  b
+== sort_files_and_output
+printf 'c\na\n' > f1; printf 'b\n' > f2; sort f1 f2 -o out; cat out; sort -o f1 f1; cat f1
+--
+a
+b
+c
+a
+c
+== sort_check
+printf 'a\nb\n' | sort -c; echo $?; printf 'b\na\n' | sort -c 2>/dev/null; echo $?
+--
+0
+1
+== sort_zero_terminated
+printf 'b\0a\0c\0' | sort -z | tr '\0' '\n'
+--
+a
+b
+c
+== sort_general_numeric
+printf '1e3\n2\n-1.5\n' | sort -g
+--
+-1.5
+2
+1e3
+== sort_no_trailing_newline
+printf 'b\na' | sort
+--
+a
+b
+== sort_big_input
+seq 1 5000 | sort -r | sort -n | tail -n 2; seq 1 3000 | sort | head -n 3
+--
+4999
+5000
+1
+10
+100
+== uniq_count_and_modes
+printf 'a\na\nb\nc\nc\nc\n' | uniq -c; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u
+--
+      2 a
+      1 b
+      3 c
+a
+b
+== uniq_skip_and_icase
+printf 'x a\ny a\nz b\n' | uniq -f1; printf 'A\na\nb\n' | uniq -i; printf 'abX\nabY\n' | uniq -w2
+--
+x a
+z b
+A
+b
+abX
+== sort_uniq_c_pipeline
+printf 'x\ny\nx\nz\nx\ny\n' | sort | uniq -c | sort -rn
+--
+      3 x
+      2 y
+      1 z
+== tac_lines
+printf '1\n2\n3\n' | tac
+--
+3
+2
+1
+== wc_formats
+printf 'a b\nc\n' > f; wc f; wc -l f; wc -l < f; printf 'x\n' | wc; wc -w f; wc -c f
+--
+2 3 6 f
+2 f
+2
+      1       1       2
+3 f
+6 f
+== wc_multiple_files
+printf 'a\nb\n' > f1; printf 'c\n' > f2; wc -l f1 f2; wc f1 f2
+--
+2 f1
+1 f2
+3 total
+2 2 4 f1
+1 1 2 f2
+3 3 6 total
+== wc_missing_and_max_line
+printf 'abc\nlonger line\n' > f; wc -L f; wc -l nosuch f; echo $?
+--
+11 f
+ 2 f
+ 2 total
+1
