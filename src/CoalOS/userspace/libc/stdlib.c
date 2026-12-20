@@ -291,18 +291,41 @@ int rand(void) {
     return (int)((rand_state >> 1) & RAND_MAX);
 }
 
+static void swap_bytes(char *x, char *y, size_t size) {
+    while (size >= sizeof(long)) {
+        long t;
+        memcpy(&t, x, sizeof t);
+        memcpy(x, y, sizeof t);
+        memcpy(y, &t, sizeof t);
+        x += sizeof t, y += sizeof t, size -= sizeof t;
+    }
+    while (size--) {
+        char t = *x;
+        *x++ = *y;
+        *y++ = t;
+    }
+}
+
+static void sift_down(char *a, size_t root, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
+    for (;;) {
+        size_t child = 2 * root + 1;
+        if (child >= n) return;
+        if (child + 1 < n && cmp(a + child * size, a + (child + 1) * size) < 0) child++;
+        if (cmp(a + root * size, a + child * size) >= 0) return;
+        swap_bytes(a + root * size, a + child * size, size);
+        root = child;
+    }
+}
+
+/* Heapsort: O(n log n) for any input, no recursion, no allocation, any element size. Not stable. */
 void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
-    char *a = base, tmp[64];
-    if (size > sizeof tmp) return;
-    /* shell sort: small, no recursion, no allocation */
-    for (size_t gap = n / 2; gap; gap /= 2)
-        for (size_t i = gap; i < n; i++) {
-            memcpy(tmp, a + i * size, size);
-            size_t j = i;
-            for (; j >= gap && cmp(a + (j - gap) * size, tmp) > 0; j -= gap)
-                memcpy(a + j * size, a + (j - gap) * size, size);
-            memcpy(a + j * size, tmp, size);
-        }
+    char *a = base;
+    if (n < 2 || !size) return;
+    for (size_t i = n / 2; i-- > 0;) sift_down(a, i, n, size, cmp);
+    for (size_t end = n - 1; end > 0; end--) {
+        swap_bytes(a, a + end * size, size);
+        sift_down(a, 0, end, size, cmp);
+    }
 }
 
 void *bsearch(const void *key, const void *base, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
