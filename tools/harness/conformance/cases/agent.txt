@@ -1321,3 +1321,111 @@ printf '1\n' > a; printf '2\n' > b; cat a - b < a; cat nosuch a; echo $?; mkdir 
 1
 1
 1
+== diff_normal
+printf '1\n2\n3\n4\n' > a; printf '1\nX\n3\n4\n5\n' > b; diff a b; echo $?
+--
+2c2
+< 2
+---
+> X
+4a5
+> 5
+1
+== diff_unified_hunks
+seq 1 30 > a; sed -e 's/^3$/three/' -e '/^20$/d' -e 's/^28$/28\nnew/' a > b; diff -u a b | tail -n +3; echo $?
+--
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+@@ -17,7 +17,6 @@
+ 17
+ 18
+ 19
+-20
+ 21
+ 22
+ 23
+@@ -26,5 +25,6 @@
+ 26
+ 27
+ 28
++new
+ 29
+ 30
+0
+== diff_unified_context_and_labels
+seq 1 10 > a; sed 's/^5$/five/' a > b; diff -U1 a b | tail -n +3; diff -u --label old --label new a b | head -2
+--
+@@ -4,3 +4,3 @@
+ 4
+-5
++five
+ 6
+--- old
++++ new
+== diff_identical_and_brief
+echo x > a; echo x > b; echo y > c; diff a b; echo $?; diff -q a c; echo $?; diff -s a b
+--
+0
+Files a and c differ
+1
+Files a and b are identical
+== diff_no_newline_at_end
+printf 'x' > a; printf 'y\n' > b; diff -u a b | tail -n +3; printf 'same' > c; printf 'same\n' > d; diff c d
+-- 1
+@@ -1 +1 @@
+-x
+\ No newline at end of file
++y
+1c1
+< same
+\ No newline at end of file
+---
+> same
+== diff_empty_and_new_file
+: > e; printf 'a\nb\n' > f; diff -u e f | tail -n +3; diff -N -u nosuch f | tail -n +3; diff nosuch f; echo $?
+--
+@@ -0,0 +1,2 @@
++a
++b
+@@ -0,0 +1,2 @@
++a
++b
+2
+== diff_recursive
+mkdir -p p/s q/s; echo 1 > p/f; echo 2 > q/f; echo same > p/s/g; echo same > q/s/g; echo z > p/only; diff -r p q; echo $?; diff p q
+-- 1
+diff -r p/f q/f
+1c1
+< 1
+---
+> 2
+Only in p: only
+1
+diff p/f q/f
+1c1
+< 1
+---
+> 2
+Only in p: only
+Common subdirectories: p/s and q/s
+== diff_ignore_space_case
+printf 'a  b\nCase\n' > a; printf 'a b\ncase\n' > b; diff -b -i a b; echo $?; diff -w a b > /dev/null; echo $?
+--
+0
+1
+== diff_python_edit
+printf 'def f(x):\n    return x\n\n\ndef g():\n    pass\n' > m.py; cp m.py n.py; sed -i 's/return x/return x + 1/' n.py; diff -u m.py n.py | tail -n +3
+--
+@@ -1,5 +1,5 @@
+ def f(x):
+-    return x
++    return x + 1
+ 
+ 
+ def g():

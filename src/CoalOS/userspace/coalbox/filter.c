@@ -1,4 +1,4 @@
-/* Stream filters: tee cut tr rev fold nl seq expr cmp diff xxd */
+/* Stream filters: tee cut tr rev fold nl seq expr cmp xxd */
 
 #include "cb.h"
 #include <libc/limits.h>
@@ -449,66 +449,6 @@ int cmp_main(int argc, char **argv) {
         }
         line += a == '\n';
     }
-}
-
-/* --- diff: normal format, longest common subsequence --- */
-
-static char **read_lines(const char *path, int *n) {
-    FILE *f = !strcmp(path, "-") ? stdin : fopen(path, "r");
-    if (!f) { cb_err(NULL, path); return NULL; }
-    char **v = NULL, *line = NULL;
-    size_t cap = 0, vcap = 0;
-    ssize_t len;
-    *n = 0;
-    while ((len = getline(&line, &cap, f)) >= 0) {
-        if (len && line[len - 1] == '\n') line[len - 1] = 0;
-        if ((size_t)*n == vcap) v = realloc(v, (vcap = vcap ? vcap * 2 : 64) * sizeof *v);
-        v[(*n)++] = strdup(line);
-    }
-    free(line);
-    if (f != stdin) fclose(f);
-    return v ? v : malloc(sizeof *v);
-}
-
-static void diff_range(int from, int count) {      /* 1-based, inclusive */
-    if (count == 1) printf("%d", from);
-    else printf("%d,%d", from, from + count - 1);
-}
-
-int diff_main(int argc, char **argv) {
-    if (argc != 3) return cb_usage("FILE1 FILE2");
-    int n, m;
-    char **a = read_lines(argv[1], &n), **b = a ? read_lines(argv[2], &m) : NULL;
-    if (!a || !b) return 2;
-    if ((long)(n + 1) * (m + 1) > 4000000) return fprintf(stderr, "diff: files are too large\n"), 2;
-    /* lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..] */
-    unsigned short *lcs = calloc((size_t)(n + 1) * (size_t)(m + 1), sizeof *lcs);
-    if (!lcs) return fprintf(stderr, "diff: out of memory\n"), 2;
-#define L(i, j) lcs[(size_t)(i) * (size_t)(m + 1) + (size_t)(j)]
-    for (int i = n - 1; i >= 0; i--)
-        for (int j = m - 1; j >= 0; j--)
-            L(i, j) = !strcmp(a[i], b[j]) ? L(i + 1, j + 1) + 1 : L(i + 1, j) > L(i, j + 1) ? L(i + 1, j) : L(i, j + 1);
-    int i = 0, j = 0, differ = 0;
-    while (i < n || j < m) {
-        if (i < n && j < m && !strcmp(a[i], b[j])) { i++; j++; continue; }
-        int i0 = i, j0 = j;                         /* a hunk: the run of lines that do not match */
-        while ((i < n || j < m) && !(i < n && j < m && !strcmp(a[i], b[j]))) {
-            if (j >= m || (i < n && L(i + 1, j) >= L(i, j + 1))) i++;
-            else j++;
-        }
-        differ = 1;
-        int da = i - i0, db = j - j0;
-        if (da) diff_range(i0 + 1, da);
-        else printf("%d", i0);
-        putchar(da && db ? 'c' : da ? 'd' : 'a');
-        if (db) diff_range(j0 + 1, db);
-        else printf("%d", j0);
-        putchar('\n');
-        for (int k = i0; k < i; k++) printf("< %s\n", a[k]);
-        if (da && db) puts("---");
-        for (int k = j0; k < j; k++) printf("> %s\n", b[k]);
-    }
-    return differ;
 }
 
 /* --- xxd --- */
