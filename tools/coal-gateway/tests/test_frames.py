@@ -22,6 +22,15 @@ class Codec(unittest.TestCase):
     def test_non_ascii_is_escaped(self):
         self.assertTrue(frames.encode({"s": "héllo \U0001F600"})[4:].isascii())
 
+    def test_a_base64_field_goes_in_as_it_is(self):
+        b64 = b"QUJDREVGRw=="
+        spliced = frames.encode({"id": 7, "op": "fs.write", "path": "/a\u00e9", "data": frames.Base64(b64), "more": False})
+        self.assertEqual(json.loads(spliced[4:]), {"id": 7, "op": "fs.write", "path": "/a\u00e9", "data": b64.decode(), "more": False})
+        self.assertEqual(struct.unpack("<I", spliced[:4])[0], len(spliced) - 4)
+        self.assertEqual(json.loads(frames.encode({"data": frames.Base64(b64)})[4:]), {"data": b64.decode()})
+        with self.assertRaises(frames.FrameError):
+            frames.encode({"id": 1, "data": frames.Base64(b"A" * 300)}, max_frame=256)
+
     def test_encode_refuses_oversize(self):
         with self.assertRaises(frames.FrameError):
             frames.encode({"d": "x" * 100}, max_frame=50)

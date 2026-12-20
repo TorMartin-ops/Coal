@@ -4,6 +4,7 @@ A tool function takes the call context and its arguments and returns text, or (t
 also has structured content. Failures are ToolError. Nothing here knows about JSON-RPC, HTTP or tasks.
 """
 import base64
+import binascii
 import collections
 import json
 import os
@@ -12,6 +13,7 @@ import threading
 import time
 
 from .errors import ToolError
+from .frames import Base64
 from .guide import GUIDE
 from . import hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
@@ -794,7 +796,7 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
     def requests():
         for i in starts:
             fields = dict(path=path, mode=mode, append=append, more=i + step < len(data),
-                          data=base64.b64encode(data[i:i + step]).decode())
+                          data=Base64(binascii.b2a_base64(data[i:i + step], newline=False)))
             if not append:
                 fields["offset"] = i
             yield "fs.write", fields

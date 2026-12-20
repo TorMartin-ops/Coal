@@ -13,8 +13,18 @@ class FrameError(Exception):
     """The byte stream cannot be a sequence of frames (length beyond the limit)."""
 
 
+class Base64(bytes):
+    """A field value that is base64 text already (bytes): encode() puts it between quotes as it is. Its alphabet needs no
+    escaping, and json.dumps scanning 128 KiB of it for characters to escape was most of the host's cost of an upload."""
+
+
 def encode(msg, max_frame=MAX_FRAME):
-    body = json.dumps(msg, separators=(",", ":")).encode("ascii")     # ASCII keeps lone surrogates harmless
+    raw = [k for k, v in msg.items() if isinstance(v, Base64)]
+    body = json.dumps({k: v for k, v in msg.items() if k not in raw} if raw else msg,
+                      separators=(",", ":")).encode("ascii")     # ASCII keeps lone surrogates harmless
+    if raw:
+        tail = b",".join(b'"' + k.encode("ascii") + b'":"' + msg[k] + b'"' for k in raw)
+        body = body[:-1] + (b"," if len(body) > 2 else b"") + tail + b"}"
     if len(body) > max_frame:
         raise FrameError("frame of %d bytes exceeds the limit of %d" % (len(body), max_frame))
     return _HEADER.pack(len(body)) + body
