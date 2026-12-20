@@ -47,8 +47,12 @@ static int consumes_next(const char *a, const char *shorts, const struct cb_long
     return 0;
 }
 
+#define SMALL 64                        /* command lines up to this many words need no allocation (no heap at start) */
+
 static void permute(int argc, char **argv, const char *shorts, const struct cb_longopt *longs) {
-    char **v = malloc((size_t)argc * sizeof *v), **ops = malloc((size_t)argc * sizeof *ops);
+    static char *sv[SMALL], *sops[SMALL];
+    int big = argc > SMALL;
+    char **v = big ? malloc((size_t)argc * sizeof *v) : sv, **ops = big ? malloc((size_t)argc * sizeof *ops) : sops;
     if (!v || !ops) { fputs("out of memory\n", stderr); exit(2); }
     int nv = 0, nops = 0, i = 1, dashdash = 0;
     for (; i < argc; i++) {
@@ -68,8 +72,10 @@ static void permute(int argc, char **argv, const char *shorts, const struct cb_l
     if (dashdash) argv[k++] = "--";
     for (int j = 0; j < nops; j++) argv[k++] = ops[j];
     for (; i < argc; i++) argv[k++] = argv[i];          /* k <= i: nothing unread is overwritten */
-    free(v);
-    free(ops);
+    if (big) {
+        free(v);
+        free(ops);
+    }
 }
 
 static int bad(const char *fmt, const char *what) {
@@ -80,13 +86,7 @@ static int bad(const char *fmt, const char *what) {
 
 int cb_getopt(int argc, char **argv, const char *shorts, const struct cb_longopt *longs) {
     if (!cb_optind) {
-        char **copy = malloc((size_t)(argc + 1) * sizeof *copy);
-        if (!copy) { fputs("out of memory\n", stderr); exit(2); }
-        memcpy(copy, argv, (size_t)argc * sizeof *copy);
-        copy[argc] = NULL;
-        permute(argc, copy, shorts, longs);
-        memcpy(argv, copy, (size_t)argc * sizeof *argv);
-        free(copy);
+        permute(argc, argv, shorts, longs);
         cb_optind = 1;
         pos = 0;
     }
