@@ -14,10 +14,6 @@ text/awk_separator
 text/awk_sum
 text/base64_roundtrip
 text/md5sum
-text/sed_delete
-text/sed_in_place
-text/sed_print_line
-text/sed_substitute
 text/sort_key
 text/tac_reverse_lines
 text/uniq_count

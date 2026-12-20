@@ -123,6 +123,12 @@ t ls-la       '5|'              'ls -la g | grep -c "^[d-]"'
 t ls-d        'g|g/sub|d|.|'    'ls -d g g/sub; ls -ld g | cut -c1; ls -d'
 printf '%2048s' x > k2
 t ls-lh       '1|1|'            'ls -lh k2 | grep -c " 2.0K "; ls -l k2 | grep -c " 2048 "'
+t sed-np      'd:e|'            "sed -n '2p' in1"
+t sed-s       'a-b-c|d-e|foo|'  "sed 's/:/-/g' in1"
+t sed-i       'X:b:c|d:e|foo|'  "cp in1 sedf; sed -i 's/^a/X/' sedf; cat sedf"
+t sed-d       'a:b:c|foo|'      "sed '/^d/d' in1"
+t sed-grp     'c:b:a|'          "sed -n -E '1s/(.):(.):(.)/\\3:\\2:\\1/p' in1"
+t sed-bad     "sed: -e expression #1, char 1: unknown command: \`k'|rc=1|" "sed k in1; echo rc=\$?"
 t ls-bad      "ls: invalid option -- 'Z'|Try 'ls --help' for more information.|rc=2|" 'ls -Z; echo rc=$?'
 t ls-A        '.hid|a.txt|sub|' 'ls -A g'
 t ls-t        'new|old|old|new|' 'touch -d "2020-01-01 00:00" old; touch -d "2021-01-01 00:00" new; ls -t old new; ls -tr old new'

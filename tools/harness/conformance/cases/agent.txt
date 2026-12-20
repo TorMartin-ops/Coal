@@ -433,3 +433,268 @@ mkdir d; ls -d d; ls -ld d | cut -c1
 --
 d
 d
+== sed_print_range
+seq 1 200 > f; sed -n '50,55p' f; sed -n '198,$p' f
+--
+50
+51
+52
+53
+54
+55
+198
+199
+200
+== sed_print_single_and_quit
+seq 1 10 | sed -n '3p;5q'
+--
+3
+== sed_substitute_global
+echo 'a.b.c' | sed 's/\./-/g'
+--
+a-b-c
+== sed_substitute_nth
+echo 'aaaa' | sed 's/a/b/2'; echo 'aaaa' | sed 's/a/b/2g'
+--
+abaa
+abbb
+== sed_substitute_groups
+echo 'John Smith' | sed 's/\(\w*\) \(\w*\)/\2, \1/'; echo 'John Smith' | sed -E 's/(\w+) (\w+)/\2 \1/'
+--
+Smith, John
+Smith John
+== sed_substitute_ampersand
+echo 'hello' | sed 's/l\+/[&]/'; echo 'a&b' | sed 's/&/and/'
+--
+he[ll]o
+aandb
+== sed_substitute_delims
+echo '/usr/local/bin' | sed 's|/usr/local|/opt|'; echo 'a:b' | sed 's:\::-:'
+--
+/opt/bin
+a-b
+== sed_substitute_icase_print
+printf 'Foo\nbar\n' | sed -n 's/foo/X/Ip'
+--
+X
+== sed_substitute_empty_matches
+echo abc | sed 's/x*/-/g'; echo baaac | sed 's/a*/x/g'
+--
+-a-b-c-
+xbxcx
+== sed_substitute_newline_escape
+echo 'a,b' | sed 's/,/\n/'; printf 'a\tb\n' | sed 's/\t/<T>/'
+--
+a
+b
+a<T>b
+== sed_substitute_case_conversion
+echo 'hello world' | sed 's/\w\+/\u&/g'; echo 'Hello' | sed 's/.*/\U&/'; echo 'ABC def' | sed -E 's/(\w+) (\w+)/\L\1\E \U\2/'
+--
+Hello World
+HELLO
+abc DEF
+== sed_in_place
+printf 'one\ntwo\n' > f; sed -i 's/one/ONE/' f; cat f
+--
+ONE
+two
+== sed_in_place_suffix
+printf 'x\n' > f; sed -i.bak 's/x/y/' f; cat f f.bak
+--
+y
+x
+== sed_in_place_many_files
+printf 'a\nb\n' > f1; printf 'a\nc\n' > f2; sed -i '1d;$s/$/!/' f1 f2; cat f1 f2
+--
+b!
+c!
+== sed_in_place_keeps_mode
+printf 'x\n' > f; chmod 751 f; sed -i 's/x/y/' f; ls -l f | cut -c1-10
+--
+-rwxr-x--x
+== sed_in_place_with_n_and_e
+printf 'k=1\nv=2\n' > f; sed -n -i -e '/k/p' f; cat f
+--
+k=1
+== sed_delete_regex_range
+printf 'a\nSTART\nb\nEND\nc\n' | sed '/START/,/END/d'
+--
+a
+c
+== sed_delete_last_and_first
+seq 5 | sed '1d;$d'
+--
+2
+3
+4
+== sed_range_plus_and_step
+seq 10 | sed -n '3,+2p'; seq 10 | sed -n '0~4p'; seq 10 | sed -n '2~3p'
+--
+3
+4
+5
+4
+8
+2
+5
+8
+== sed_zero_address
+printf 'x\ny\nx\n' | sed '0,/x/s/x/FIRST/'
+--
+FIRST
+y
+x
+== sed_negation
+seq 5 | sed '2,4!d'
+--
+2
+3
+4
+== sed_block
+printf 'a1\nb2\na3\n' | sed -n '/^a/{s/a/A/;p}'
+--
+A1
+A3
+== sed_append_insert_change
+printf 'a\nb\n' | sed '1a after' ; printf 'a\nb\n' | sed '2i\
+before'; printf 'a\nb\nc\n' | sed '2c\changed'
+--
+a
+after
+b
+a
+before
+b
+a
+changed
+c
+== sed_change_range
+seq 5 | sed '2,4c X'
+--
+1
+X
+5
+== sed_line_number
+printf 'a\nb\n' | sed -n '$='; printf 'a\nb\n' | sed '='
+--
+2
+1
+a
+2
+b
+== sed_hold_space
+printf '1\n2\n3\n' | sed -n '1!G;h;$p'
+--
+3
+2
+1
+== sed_next_and_N
+seq 6 | sed -n 'n;p'; seq 5 | sed 'N;s/\n/+/'
+--
+2
+4
+6
+1+2
+3+4
+5
+== sed_D_P
+printf 'a\nb\nc\n' | sed -n '$!N;P;D'
+--
+a
+b
+c
+== sed_branch_loop
+echo 'aaa' | sed ':a;s/a/b/;ta'; echo '1234567' | sed -E ':x;s/([0-9])([0-9]{3})($|,)/\1,\2\3/;tx'
+--
+bbb
+1,234,567
+== sed_y_command
+echo 'hello' | sed 'y/abcdefghij/ABCDEFGHIJ/'
+--
+HEllo
+== sed_multiple_e_and_f
+printf 's/a/b/\n' > s.sed; echo abc | sed -e 's/c/C/' -f s.sed -e 's/b/B/'
+--
+BbC
+== sed_extended_r
+echo 'aaa bbb' | sed -r 's/(a+) (b+)/\2 \1/'
+--
+bbb aaa
+== sed_write_file
+printf 'x1\ny\nx2\n' | sed -n '/x/w out'; cat out
+--
+x1
+x2
+== sed_read_file
+printf 'INS\n' > ins; printf 'a\nb\n' | sed '1r ins'
+--
+a
+INS
+b
+== sed_quit_exit_code
+seq 5 | sed '2q3'; echo $?; seq 5 | sed '2Q'
+--
+1
+2
+3
+1
+== sed_no_trailing_newline
+printf 'a\nb' | sed 's/b/B/'; echo; printf 'x' | sed p; echo
+--
+a
+B
+x
+x
+== sed_empty_input
+printf '' | sed 's/a/b/'; echo "[$?]"
+--
+[0]
+== sed_missing_file
+echo a > f; sed 's/a/b/' nosuch f; echo $?
+--
+b
+2
+== sed_bad_command
+echo a | sed 'k'; echo $?
+--
+1
+== sed_unterminated
+echo a | sed 's/a/b'; echo $?
+--
+1
+== sed_bad_backreference
+echo a | sed 's/a/\1/'; echo $?
+--
+1
+== sed_comments_and_spaces
+printf 'a\nb\n' | sed -n '# comment
+/b/ p'
+--
+b
+== sed_last_regex_reuse
+echo 'foo bar' | sed '/foo/s//baz/'
+--
+baz bar
+== sed_dollar_across_files
+printf 'a\n' > f1; printf 'b\n' > f2; sed -n '$p' f1 f2; sed -s -n '$p' f1 f2
+--
+b
+a
+b
+== sed_l_command
+printf 'a\tb\\\n' | sed -n l
+--
+a\tb\\$
+== sed_long_lines
+yes 0123456789 | head -n 5000 | tr -d '\n' > big; echo >> big; sed 's/0/X/g' big | tr -cd X | wc -c
+--
+5000
+== sed_classes_and_anchors
+printf '  lead\ntrail  \n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | od -An -c | tr -s ' '
+--
+ l e a d \n t r a i l \n
+== sed_grep_xargs_bulk_edit
+mkdir d; i=0; while [ $i -lt 30 ]; do printf 'old_name = %d\n' $i > d/f$i.py; i=$((i+1)); done; echo other > d/g.py; grep -rlx 'old_name = 1[0-9]' d | sort | xargs sed -i 's/old_name/new_name/'; grep -rc new_name d | grep -c ':1$'
+--
+10
