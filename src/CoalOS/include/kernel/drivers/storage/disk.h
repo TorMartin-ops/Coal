@@ -40,6 +40,10 @@ int disk_write_raw_sectors(disk_t *disk, uint64_t lba, const void *buffer, size_
 /** Scatter/gather variant: one command for the sectors of all segments (see block_device_rw). */
 int disk_rw_sg(disk_t *disk, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write);
 
+/** disk_rw_sg() without the wait: the transfer joins batch b (see blk_batch_t); disk_batch_wait() waits for all of them. */
+int disk_batch_add(disk_t *disk, blk_batch_t *b, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write);
+int disk_batch_wait(disk_t *disk, blk_batch_t *b);
+
 /** Flushes the drive's write cache. */
 int disk_flush(disk_t *disk);
 

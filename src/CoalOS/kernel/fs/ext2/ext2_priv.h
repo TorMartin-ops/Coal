@@ -214,6 +214,8 @@ int  eb_flush(struct ext2_sb_info *sbi);                            /* write eve
 void eb_free_all(struct ext2_sb_info *sbi);
 /** Reads or writes disk blocks [blk, blk+n) to or from segments of memory; the caller guarantees contiguity. */
 int  ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);
+/* ext2_dev_rw without the wait: the command joins batch b (disk_batch_wait waits for it). */
+int  ext2_dev_start(struct ext2_sb_info *sbi, blk_batch_t *b, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);
 
 /* ---- ext2_alloc.c ---------------------------------------------------------------------------------------- */
 int  ext2_alloc_block(struct ext2_sb_info *sbi, uint32_t goal, uint32_t *out);

@@ -56,6 +56,24 @@ int disk_rw_sg(disk_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bo
     return 0;
 }
 
+/* A batch is done at once, command by command, in the order it was started: the crash checker cuts that sequence and
+ * also tries the writes between two flushes in other orders, which is all a batch allows a disk to do. */
+int disk_batch_add(disk_t *d, blk_batch_t *b, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    int rc = disk_rw_sg(d, lba, segs, nseg, write);
+
+    if (rc && !b->rc) b->rc = rc;
+    return rc;
+}
+
+int disk_batch_wait(disk_t *d, blk_batch_t *b) {
+    int rc = b->rc;
+
+    (void)d;
+    b->rc = 0;
+    b->n = 0;
+    return rc;
+}
+
 struct hstat { unsigned long long ino, nlink, mode, uid, gid, size, blocks, rdev; };
 
 int k_mount(const char *img, const char *opts) {

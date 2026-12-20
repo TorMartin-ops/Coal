@@ -60,11 +60,20 @@ struct io {
     uint32_t start, next;               /* first block of the command, and the one that would continue it */
     bool write;
     int rc;
+    blk_batch_t *batch;                 /* set: the commands go out together and io_wait() waits for them */
 };
 
 static void io_flush(struct io *io) {
-    if (io->ns && !io->rc) io->rc = ext2_dev_rw(io->sbi, io->start, io->seg, io->ns, io->write);
+    if (io->ns && !io->rc)
+        io->rc = io->batch ? ext2_dev_start(io->sbi, io->batch, io->start, io->seg, io->ns, io->write)
+                           : ext2_dev_rw(io->sbi, io->start, io->seg, io->ns, io->write);
     io->ns = 0;
+}
+
+/* Sends what is collected and waits for every command of the batch; the memory may be let go afterwards. */
+static void io_wait(struct io *io) {
+    io_flush(io);
+    if (io->batch && disk_batch_wait(io->sbi->disk, io->batch) && !io->rc) io->rc = -EIO;
 }
 
 /* One block of memory goes to or comes from disk block pb; neighbours on disk share a command. */
@@ -181,7 +190,8 @@ static int flush_inode(struct inode *i) {
     for (uint32_t idx = lo; idx < hi; ) {
         pc_page_t *pg[RA_MAX];
         unsigned np = 0;
-        struct io io = { .sbi = sbi, .write = true };
+        blk_batch_t batch = { 0 };
+        struct io io = { .sbi = sbi, .write = true, .batch = &batch };
         int rc = 0;
 
         while (np < RA_MAX && idx + np < hi) {
@@ -201,7 +211,7 @@ static int flush_inode(struct inode *i) {
                 if (!rc && pb) io_add(&io, pb, pg[k]->data + (size_t)j * sbi->bs);
             }
         }
-        io_flush(&io);
+        io_wait(&io);
         if (!rc) rc = io.rc;
         for (unsigned k = 0; k < np; k++) {
             if (rc) pc_mark_dirty(pg[k]);
@@ -239,6 +249,7 @@ static int flush_inode(struct inode *i) {
 
 struct wb {
     struct io io;
+    blk_batch_t batch;                                      /* the commands of one submit go out together */
     pc_page_t *pg[WB_PAGES];
     struct inode *ino[WB_INODES];                           /* locked and referenced; the last one is being collected */
     unsigned np, ni;
@@ -291,7 +302,7 @@ void ext2_put_deleted(struct inode *i) {
 static void wb_submit(struct wb *wb, bool keep_last) {
     unsigned stay = keep_last && wb->ni ? 1 : 0;
 
-    io_flush(&wb->io);
+    io_wait(&wb->io);
     if (wb->io.rc) {                                        /* give up on this data rather than spin on it forever */
         if (!wb->result) LOG_ERROR("file data could not be written (%d)", wb->io.rc);
         wb->result = wb->io.rc;
@@ -342,6 +353,7 @@ int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
     memset(wb, 0, sizeof(*wb));
     wb->io.sbi = sbi;
     wb->io.write = true;
+    wb->io.batch = &wb->batch;
     for (;;) {
         pc_page_t *p = pc_first_dirty(sbi);
         struct inode *i;

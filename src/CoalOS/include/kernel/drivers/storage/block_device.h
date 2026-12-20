@@ -31,10 +31,14 @@ typedef struct {
 
 typedef struct block_device block_device_t;
 
-/** What a driver provides; the checks in block_device_rw() have run when these are called. */
+/** What a driver provides; the checks in block_device_rw() have run when these are called. A driver that can have
+ *  several transfers in flight also provides start (queue one, *tok names it; NULL when it was done at once) and
+ *  finish (hand the queued ones to the device if that has not happened yet, wait for tok, release it). */
 typedef struct blk_ops {
     int (*rw)(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write);
     int (*flush)(block_device_t *dev);
+    int (*start)(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write, void **tok);
+    int (*finish)(block_device_t *dev, void *tok);
 } blk_ops_t;
 
 struct block_device {
@@ -62,6 +66,24 @@ int block_device_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, un
 
 /** Flushes the drive's write cache. */
 int block_device_flush(block_device_t *dev);
+
+/** Transfers in flight together: each one a block_device_rw() whose wait is put off until blk_batch_wait(). The
+ *  device then gets them in one go (one notification, one interrupt for several completions) instead of one round
+ *  trip each. They may complete in any order, so only transfers that do not depend on each other go into one batch;
+ *  their memory must stay put until the wait. A device without start/finish does each transfer at once. */
+#define BLK_BATCH_MAX 64
+typedef struct blk_batch {
+    block_device_t *dev;
+    unsigned n;
+    int rc;                    /* the first error since the last wait */
+    void *tok[BLK_BATCH_MAX];
+} blk_batch_t;
+
+/** Starts a transfer (on a full batch: waits for the earlier ones first). Returns its error when it failed at once. */
+int blk_batch_add(blk_batch_t *b, block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write);
+
+/** Waits for every transfer of the batch; returns the first error of any of them (or of a failed start). */
+int blk_batch_wait(blk_batch_t *b);
 
 /** Safety net: acknowledges a stray IRQ14 (the drive's interrupt is disabled). */
 void ata_primary_irq_handler(isr_frame_t *frame);

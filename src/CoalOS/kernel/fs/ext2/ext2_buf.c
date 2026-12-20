@@ -35,6 +35,12 @@ int ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, u
     return disk_rw_sg(sbi->disk, lba, segs, nseg, write) ? -EIO : 0;
 }
 
+int ext2_dev_start(struct ext2_sb_info *sbi, blk_batch_t *b, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write) {
+    uint64_t lba = (uint64_t)blk * sbi->bs / sbi->disk->blk_dev.sector_size;
+
+    return disk_batch_add(sbi->disk, b, lba, segs, nseg, write) ? -EIO : 0;
+}
+
 static int block_io(struct ext2_sb_info *sbi, struct ebuf *b, bool write) {
     blk_seg_t seg = { b->data, sbi->bs / sbi->disk->blk_dev.sector_size };
 
@@ -386,10 +392,42 @@ void eb_writers_go(struct ext2_sb_info *sbi) {
  * written in rounds: the buffers whose dependencies are not waiting any more go out together, then the disk is
  * flushed, so that a drive that reorders its cache never lands a dependent block before the block it depends on.
  * Buffers that nothing orders go out in the first round, oldest change first. */
+/* A command of a flush round: the buffers it writes. */
+struct fcmd {
+    struct ebuf *run[EB_RUN];
+    uint32_t nr;
+};
+
+/* The commands of a batch are done (rc: the batch's first error, which then counts for all of them). */
+static void round_done(struct ext2_sb_info *sbi, struct ebuf **set, struct fcmd *cmds, unsigned nc, int rc, uint32_t *left,
+                       int *result) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    for (unsigned c = 0; c < nc; c++) {
+        for (uint32_t r = 0; r < cmds[c].nr; r++) {
+            struct ebuf *b = cmds[c].run[r];
+
+            b->flags &= ~(BF_WRITING | BF_PENDING);
+            if (b->ndep > b->dep_claimed) memmove(b->dep, b->dep + b->dep_claimed, (b->ndep - b->dep_claimed) * sizeof(b->dep[0]));
+            b->ndep = (uint16_t)(b->ndep - b->dep_claimed);   /* orderings recorded during the write still stand */
+            b->dep_claimed = 0;
+            b->refs--;
+            if (rc) { dirty_add(sbi, b); *result = rc; }
+            set[b->slot] = NULL;                            /* not ours any more: a forget may free it */
+            (*left)--;
+        }
+    }
+    drv_wake_queue(&sbi->bc_wq);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+}
+
 static int flush_set(struct ext2_sb_info *sbi, bool strong) {
     struct ebuf **set;
     uint32_t n = 0, left, cap;
     int result = 0;
+    struct fcmd one, *cmds;                                 /* without memory for a batch: one command at a time */
+    unsigned nc = 0, ncmds;
+    blk_batch_t batch = { 0 };
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
     while (sbi->bc_flushing) wait_locked(sbi);
@@ -436,6 +474,9 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
     if (strong) sbi->bc_strong = 0;
     for (uint32_t k = 0; k < n; k++) { set[k]->dep_claimed = set[k]->ndep; set[k]->slot = k; }
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    cmds = kmalloc(BLK_BATCH_MAX * sizeof(*cmds));
+    ncmds = cmds ? BLK_BATCH_MAX : 1;
+    if (!cmds) cmds = &one;
     left = n;
     while (left) {
         uint32_t ready = 0;
@@ -461,14 +502,16 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
         }
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
         for (uint32_t k = 0; k < n; k++) {
-            struct ebuf *run[EB_RUN], *b = set[k], *nb;
+            struct ebuf **run, *b = set[k], *nb;
             blk_seg_t seg[EB_RUN];
             uint32_t nr = 1, first;
-            int rc;
 
             if (!b || !(b->flags & BF_READY)) continue;
             /* The buffers of a round do not depend on each other, so the ready neighbours of this block go out with it
-             * in one command: the blocks of an inode table that a burst of creates dirtied lie in a row. */
+             * in one command: the blocks of an inode table that a burst of creates dirtied lie in a row. For the same
+             * reason the commands of a round go out together (cmds: one batch, waited for at once) and may reach the
+             * disk in any order; the flush after the round orders them before the next one. */
+            run = cmds[nc].run;
             fl = spinlock_acquire_irqsave(&sbi->bc_lock);
             run[0] = b;
             b->flags &= ~BF_READY;
@@ -483,27 +526,23 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
                 nr++;
             }
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
+            cmds[nc].nr = nr;
             first = run[0]->blk;
             for (uint32_t r = 0; r < nr; r++) seg[r] = (blk_seg_t){ run[r]->data, sbi->bs / sbi->disk->blk_dev.sector_size };
-            rc = ext2_dev_rw(sbi, first, seg, nr, true);
-            fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-            for (uint32_t r = 0; r < nr; r++) {
-                b = run[r];
-                b->flags &= ~(BF_WRITING | BF_PENDING);
-                if (b->ndep > b->dep_claimed) memmove(b->dep, b->dep + b->dep_claimed, (b->ndep - b->dep_claimed) * sizeof(b->dep[0]));
-                b->ndep = (uint16_t)(b->ndep - b->dep_claimed);   /* orderings recorded during the write still stand */
-                b->dep_claimed = 0;
-                b->refs--;
-                if (rc) { dirty_add(sbi, b); result = rc; }
-                set[b->slot] = NULL;                        /* not ours any more: a forget may free it */
-                left--;
+            ext2_dev_start(sbi, &batch, first, seg, nr, true);      /* an error comes back from the wait */
+            if (++nc == ncmds) {
+                round_done(sbi, set, cmds, nc, disk_batch_wait(sbi->disk, &batch) ? -EIO : 0, &left, &result);
+                nc = 0;
             }
-            drv_wake_queue(&sbi->bc_wq);
-            spinlock_release_irqrestore(&sbi->bc_lock, fl);
+        }
+        if (nc) {
+            round_done(sbi, set, cmds, nc, disk_batch_wait(sbi->disk, &batch) ? -EIO : 0, &left, &result);
+            nc = 0;
         }
         if (left && disk_flush(sbi->disk) && !result) result = -EIO;
     }
     kfree(set);
+    if (cmds != &one) kfree(cmds);
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     sbi->bc_flushing = false;
     drv_wake_queue(&sbi->bc_wq);

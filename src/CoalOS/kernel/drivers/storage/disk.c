@@ -93,7 +93,20 @@ static int part_flush(block_device_t *dev) {
     return block_device_flush(((struct part_priv *)dev->priv)->parent);
 }
 
-static const blk_ops_t part_ops = { .rw = part_rw, .flush = part_flush };
+static int part_start(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write, void **tok) {
+    struct part_priv *pp = dev->priv;
+
+    *tok = NULL;
+    if (!pp->parent->ops->start) return block_device_rw(pp->parent, pp->start + lba, segs, nseg, write);
+    return pp->parent->ops->start(pp->parent, pp->start + lba, segs, nseg, write, tok);
+}
+
+static int part_finish(block_device_t *dev, void *tok) {
+    struct part_priv *pp = dev->priv;
+    return pp->parent->ops->finish(pp->parent, tok);
+}
+
+static const blk_ops_t part_ops = { .rw = part_rw, .flush = part_flush, .start = part_start, .finish = part_finish };
 
 /* "sda1": primary partition 1..4 of the MBR of sda, as a block device of its own. */
 static int partition_attach(const char *name, block_device_t *dev) {
@@ -175,6 +188,16 @@ int disk_write_raw_sectors(disk_t *disk, uint64_t lba, const void *buffer, size_
 int disk_rw_sg(disk_t *disk, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     if (!disk || !disk->initialized) return BLOCK_ERR_PARAMS;
     return block_device_rw(&disk->blk_dev, lba, segs, nseg, write);
+}
+
+int disk_batch_add(disk_t *disk, blk_batch_t *b, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    if (!disk || !disk->initialized) { if (!b->rc) b->rc = BLOCK_ERR_PARAMS; return BLOCK_ERR_PARAMS; }
+    return blk_batch_add(b, &disk->blk_dev, lba, segs, nseg, write);
+}
+
+int disk_batch_wait(disk_t *disk, blk_batch_t *b) {
+    (void)disk;
+    return blk_batch_wait(b);
 }
 
 int disk_flush(disk_t *disk) {

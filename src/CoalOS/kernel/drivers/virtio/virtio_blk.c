@@ -57,6 +57,7 @@ typedef struct {
     uint64_t capacity;                  /* in 512-byte units */
     uint32_t size_max, seg_max, blk_size;
     bool     read_only, flush;
+    unsigned unkicked;                  /* requests of batches in the ring that the device has not been told about */
 } virtio_blk_t;
 
 static virtio_blk_t *g_disks[MAX_DISKS];
@@ -230,12 +231,81 @@ static int blk_rw(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsi
     return nd ? submit(b, type, start, data, nd) : BLOCK_ERR_OK;
 }
 
+/* ---- batches (blk_batch_t) -------------------------------------------------------------------------------------------
+ * A request of a batch goes into the ring without a notification and without a wait; the first finish tells the device
+ * about all of them at once, and their completions come with as few interrupts as the device makes. Under a hypervisor
+ * every notification, interrupt and wake-up is a VM exit, which costs far more than the request itself. What cannot go
+ * as one request of the ring (memory outside the direct map, more pieces than the descriptors of one request) and
+ * every request with coal.iodelay is done at once, the ordinary way. */
+static int blk_start(block_device_t *dev, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write, void **tok) {
+    virtio_blk_t *b = dev->priv;
+    uint32_t max_data = b->seg_max ? MIN(b->seg_max, MAX_DATA_SEGS) : MAX_DATA_SEGS;
+    uint64_t sector = lba * (dev->sector_size / SECTOR_BYTES);
+    vq_sg_t sg[MAX_DATA_SEGS + 2];
+    unsigned n = 1;
+    struct blk_request *req;
+    int rc;
+
+    *tok = NULL;
+    if (write && b->read_only) return BLOCK_ERR_UNSUPPORTED;
+    if (iodelay_on()) return blk_rw(dev, lba, segs, nseg, write);
+    for (unsigned i = 0; i < nseg; i++) {
+        const uint8_t *p = segs[i].buf;
+        uint64_t left = (uint64_t)segs[i].sectors * dev->sector_size;
+
+        if (!dma_reachable(segs[i].buf, (size_t)left)) return blk_rw(dev, lba, segs, nseg, write);
+        while (left) {
+            uint32_t len = (uint32_t)MIN(left, b->size_max ? b->size_max & ~(SECTOR_BYTES - 1) : (uint64_t)1 << 30);
+
+            if (n - 1 == max_data) return blk_rw(dev, lba, segs, nseg, write);
+            sg[n++] = (vq_sg_t){ (void *)p, len };
+            p += len;
+            left -= len;
+        }
+    }
+    req = dma_kmalloc(sizeof(*req));
+    if (!req) return BLOCK_ERR_IO;
+    *req = (struct blk_request){ .hdr = { write ? T_OUT : T_IN, 0, sector }, .status = 0xFF };
+    sg[0] = (vq_sg_t){ &req->hdr, sizeof(req->hdr) };
+    sg[n++] = (vq_sg_t){ &req->status, 1 };
+
+    uintptr_t fl = local_irq_save();
+    while ((rc = vq_add(b->vq, sg, write ? n - 1 : 1, write ? 1 : n - 1, req)) == -ENOSPC) {
+        if (b->unkicked) { vq_kick(b->vq); b->unkicked = 0; }      /* the ring is full of our own: let them go first */
+        drv_wait_uninterruptible(&b->wq);
+    }
+    if (rc == 0) b->unkicked++;
+    local_irq_restore(fl);
+    if (rc) { kfree(req); return BLOCK_ERR_IO; }
+    *tok = req;
+    return BLOCK_ERR_OK;
+}
+
+static int blk_finish(block_device_t *dev, void *tok) {
+    virtio_blk_t *b = dev->priv;
+    struct blk_request *req = tok;
+    int r;
+
+    if (!req) return BLOCK_ERR_OK;
+    uintptr_t fl = local_irq_save();
+    if (b->unkicked) { vq_kick(b->vq); b->unkicked = 0; }
+    if (!req->done) {
+        clockevent_io_begin();
+        while (!req->done && !vq_broken(b->vq)) drv_wait_uninterruptible(&b->wq);
+        clockevent_io_end();
+    }
+    local_irq_restore(fl);
+    r = !req->done ? BLOCK_ERR_IO : req->status == S_OK ? BLOCK_ERR_OK : req->status == 2 ? BLOCK_ERR_UNSUPPORTED : BLOCK_ERR_IO;
+    kfree(req);                                             /* a failed device was reset: it no longer writes into req */
+    return r;
+}
+
 static int blk_flush(block_device_t *dev) {
     virtio_blk_t *b = dev->priv;
     return b->flush ? submit(b, T_FLUSH, 0, NULL, 0) : BLOCK_ERR_OK;
 }
 
-static const blk_ops_t virtio_blk_ops = { blk_rw, blk_flush };
+static const blk_ops_t virtio_blk_ops = { blk_rw, blk_flush, blk_start, blk_finish };
 
 void virtio_blk_log_state(void) {
     for (unsigned i = 0; i < MAX_DISKS; i++)

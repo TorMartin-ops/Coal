@@ -375,7 +375,7 @@ static int ata_flush(block_device_t *dev) {
     return r;
 }
 
-static const blk_ops_t ata_ops = { ata_rw, ata_flush };
+static const blk_ops_t ata_ops = { .rw = ata_rw, .flush = ata_flush };
 
 /* ---- Public API -------------------------------------------------------- */
 
@@ -395,6 +395,37 @@ int block_device_read(block_device_t *dev, uint64_t lba, void *buffer, size_t co
 int block_device_write(block_device_t *dev, uint64_t lba, const void *buffer, size_t count) {
     blk_seg_t seg = { (void *)buffer, (uint32_t)count };
     return buffer ? block_device_rw(dev, lba, &seg, 1, true) : BLOCK_ERR_PARAMS;
+}
+
+int blk_batch_add(blk_batch_t *b, block_device_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    uint64_t count = 0;
+    void *tok = NULL;
+    int rc;
+
+    for (unsigned i = 0; d && i < nseg; i++) count += segs[i].sectors;
+    if (!d || !d->initialized || count == 0) rc = BLOCK_ERR_PARAMS;
+    else if (lba >= d->total_sectors || count > d->total_sectors - lba) rc = BLOCK_ERR_BOUNDS;
+    else if (!d->ops->start) rc = d->ops->rw(d, lba, segs, nseg, write);
+    else {
+        if (b->n && (b->n == BLK_BATCH_MAX || b->dev != d)) b->rc = blk_batch_wait(b);  /* its error waits for the caller's wait */
+        rc = d->ops->start(d, lba, segs, nseg, write, &tok);
+        if (rc == BLOCK_ERR_OK && tok) { b->dev = d; b->tok[b->n++] = tok; }
+    }
+    if (rc && !b->rc) b->rc = rc;
+    return rc;
+}
+
+int blk_batch_wait(blk_batch_t *b) {
+    int rc;
+
+    for (unsigned i = 0; i < b->n; i++) {
+        int r = b->dev->ops->finish(b->dev, b->tok[i]);
+        if (r && !b->rc) b->rc = r;
+    }
+    b->n = 0;
+    rc = b->rc;
+    b->rc = 0;
+    return rc;
 }
 
 int block_device_flush(block_device_t *dev) {
