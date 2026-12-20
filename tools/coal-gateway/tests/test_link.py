@@ -309,6 +309,18 @@ class GuestLink(unittest.TestCase):
         with self.assertRaises(machine_mod.ToolError):       # and the next call says the VM is gone instead of hanging
             m.need_agent()
 
+    def test_shutdown_is_a_quit_that_qemu_obeys(self):
+        # The monitor reads "quit" one byte per main-loop turn and drops the rest when the client hangs up: a gateway
+        # that closed straight after sending waited its 3 s and killed QEMU, so every coal_shutdown took 3 s.
+        m = Machine()
+        self.boot(m)
+        proc = m.proc
+        t = time.monotonic()
+        self.assertEqual(m.shutdown(), "stopped")
+        took = time.monotonic() - t
+        self.assertEqual(proc.returncode, 0, "QEMU did not exit by itself on quit (killed after the wait)")
+        self.assertLess(took, scaled(1.0))                   # 5 ms on an idle host; the kill came after 3 s
+
     def test_guest_without_the_port_falls_back_to_com2(self):
         m = NoPort()
         msg = self.boot(m)

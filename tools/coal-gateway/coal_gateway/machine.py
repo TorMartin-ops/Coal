@@ -425,6 +425,10 @@ class Machine:
             _read_until(s, b"(qemu)")
             s.sendall(command.encode() + b"\n")
             if command in ("quit", "q"):
+                # The human monitor takes one byte per turn of QEMU's main loop and drops the bytes it has not taken
+                # yet when the client hangs up, so a close right after the send loses the command (and the caller
+                # waited 3 s and killed QEMU). Hold the connection until QEMU closes it as it exits.
+                _read_until(s, None)
                 return ""
             out = _read_until(s, b"(qemu)")
         except (OSError, socket.timeout) as e:
@@ -582,8 +586,9 @@ def _die_with_parent():
 
 
 def _read_until(s, marker):
+    """Reads until `marker` has arrived or the peer closed; marker None reads until the peer closes."""
     buf = b""
-    while marker not in buf:
+    while marker is None or marker not in buf:
         d = s.recv(4096)
         if not d:
             break
