@@ -269,3 +269,43 @@ char *cb_read_all(const char *path, size_t *len) {
     *len = r.len;
     return b;
 }
+
+/* --- running commands (find -exec, xargs) --- */
+
+#include <libc/sys/wait.h>
+
+/* Runs argv (searched in PATH) and waits for it. Returns its exit status, 128+N if killed by signal N, 126 if it
+ * could not be executed, 127 if it was not found. With stdin_null, its stdin is /dev/null. */
+static int run_impl(char **argv, int stdin_null, const char *dir);
+
+int cb_run(char **argv, int stdin_null) { return run_impl(argv, stdin_null, NULL); }
+int cb_run_in(char **argv, const char *dir) { return run_impl(argv, 0, dir); }
+
+static int run_impl(char **argv, int stdin_null, const char *dir) {
+    cb_flush();
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "%s: cannot fork: %s\n", prog, strerror(errno));
+        return 126;
+    }
+    if (pid == 0) {
+        if (stdin_null) {
+            int fd = open("/dev/null", O_RDONLY);
+            if (fd >= 0 && fd != 0) { dup2(fd, 0); close(fd); }
+        }
+        if (dir && chdir(dir) < 0) {
+            fprintf(stderr, "%s: cannot change to '%s': %s\n", prog, dir, strerror(errno));
+            _exit(126);
+        }
+        execvp(argv[0], argv);
+        int e = errno;
+        fprintf(stderr, "%s: '%s': %s\n", prog, argv[0], strerror(e));
+        _exit(e == ENOENT ? 127 : 126);
+    }
+    int st;
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR) return 126;
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return WEXITSTATUS(st);
+}

@@ -1,4 +1,4 @@
-/* More file applets: ln chmod stat find du df */
+/* More file applets: ln chmod stat du df */
 
 #include "cb.h"
 #include <libc/time.h>
@@ -111,50 +111,6 @@ int stat_main(int argc, char **argv) {
                argv[i], (unsigned long long)st.st_size, (unsigned long long)st.st_blocks, type,
                st.st_mode & 07777, st.st_nlink, st.st_uid, st.st_gid, when);
     }
-    return rc;
-}
-
-/* --- find --- */
-
-static const char *f_name;
-static char f_type;
-static int f_depth = 1 << 30;
-
-static int f_match(const char *path, const struct stat *st) {
-    if (f_name && !pattern_match(f_name, cb_base(path))) return 0;
-    if (!f_type) return 1;
-    return f_type == 'd' ? S_ISDIR(st->st_mode) : f_type == 'f' ? S_ISREG(st->st_mode) : S_ISLNK(st->st_mode);
-}
-
-static int f_walk(const char *path, int depth) {
-    struct stat st;
-    if (lstat(path, &st) < 0) return cb_err(NULL, path);
-    if (f_match(path, &st)) puts(path);
-    if (!S_ISDIR(st.st_mode) || depth >= f_depth) return 0;
-    int n, rc = 0;
-    char **v = cb_list_dir(path, &n);
-    if (!v) return cb_err(NULL, path);
-    for (int i = 0; i < n; i++) {
-        char *child = cb_join(path, v[i]);
-        if (child) rc |= f_walk(child, depth + 1);
-        free(child);
-    }
-    cb_free_names(v, n);
-    return rc;
-}
-
-int find_main(int argc, char **argv) {
-    int i = 1, rc = 0, npaths = 0;
-    while (i < argc && argv[i][0] != '-') i++, npaths++;
-    for (int k = i; k < argc; k += 2) {
-        if (k + 1 >= argc) return cb_usage("[PATH...] [-name PATTERN] [-type f|d|l] [-maxdepth N]");
-        if (!strcmp(argv[k], "-name")) f_name = argv[k + 1];
-        else if (!strcmp(argv[k], "-type") && strchr("fdl", argv[k + 1][0])) f_type = argv[k + 1][0];
-        else if (!strcmp(argv[k], "-maxdepth")) f_depth = atoi(argv[k + 1]);
-        else return fprintf(stderr, "find: unsupported expression '%s'\n", argv[k]), 1;
-    }
-    if (!npaths) return f_walk(".", 0);
-    for (int p = 1; p <= npaths; p++) rc |= f_walk(argv[p], 0);
     return rc;
 }
 

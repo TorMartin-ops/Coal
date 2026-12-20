@@ -698,6 +698,137 @@ printf '  lead\ntrail  \n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | od -An 
 mkdir d; i=0; while [ $i -lt 30 ]; do printf 'old_name = %d\n' $i > d/f$i.py; i=$((i+1)); done; echo other > d/g.py; grep -rlx 'old_name = 1[0-9]' d | sort | xargs sed -i 's/old_name/new_name/'; grep -rc new_name d | grep -c ':1$'
 --
 10
+== find_name_and_type
+mkdir -p d/s; touch d/a.py d/s/b.py d/s/c.txt; find d -name '*.py' | sort; find d -type d | sort; find d -type f -name '*.txt'
+--
+d/a.py
+d/s/b.py
+d
+d/s
+d/s/c.txt
+== find_or_not_parens
+mkdir d; touch d/a.py d/b.txt d/c.md; find d -name '*.py' -o -name '*.md' | sort; find d -type f -not -name '*.py' | sort; find d \( -name '*.py' -o -name '*.txt' \) -print | sort
+--
+d/a.py
+d/c.md
+d/b.txt
+d/c.md
+d/a.py
+d/b.txt
+== find_or_print_binding
+mkdir d; touch d/a d/b; find d -name a -o -name b -print
+--
+d/b
+== find_path_and_prune
+mkdir -p d/.git/o d/src; touch d/.git/o/x d/src/y; find d -path '*/.git' -prune -o -type f -print; find d -path 'd/src/*'
+--
+d/src/y
+d/src/y
+== find_maxdepth_mindepth
+mkdir -p d/a/b/c; find d -maxdepth 1 | sort; find d -mindepth 2 -maxdepth 3 | sort
+--
+d
+d/a
+d/a/b
+d/a/b/c
+== find_exec_semicolon
+mkdir d; echo hi > d/f; echo yo > d/g; find d -type f -exec cat {} \; | sort
+--
+hi
+yo
+== find_exec_plus
+mkdir d; printf 'a\nb\n' > d/f; printf 'c\n' > d/g; find d -type f -exec wc -l {} + | sort
+--
+1 d/g
+2 d/f
+3 total
+== find_exec_word_with_braces
+mkdir d; touch d/f; find d -type f -exec echo 'x{}y' \;
+--
+xd/fy
+== find_exec_status
+mkdir d; touch d/f; find d -type f -exec false {} +; echo $?; find d -type f -exec false {} \; ; echo $?; find d -type f -exec test -s {} \; -print; echo done
+--
+1
+0
+done
+== find_print0_xargs
+mkdir d; touch 'd/a b' d/c; find d -type f -print0 | sort -z | tr '\0' '|'; echo
+--
+d/a b|d/c|
+== find_newer
+touch -d '2020-01-01 00:00' old; touch -d '2021-01-01 00:00' ref; touch -d '2022-01-01 00:00' new; find . -type f -newer ref
+--
+./new
+== find_size
+head -c 0 /dev/zero > e; head -c 100 /dev/zero > h; head -c 3000 /dev/zero > k; find . -type f -size -1 | sort; find . -type f -size +2 | sort; find . -type f -size 100c; find . -size +1k -type f
+--
+./e
+./k
+./h
+./k
+== find_mtime
+touch -d '2000-01-01 00:00' ancient; touch fresh; find . -type f -mtime +30; find . -type f -mtime -1; find . -type f -mmin -5
+--
+./ancient
+./fresh
+./fresh
+== find_empty
+mkdir -p d/e; touch d/z; echo x > d/n; find d -empty | sort
+--
+d/e
+d/z
+== find_iname_regex
+mkdir d; touch d/README.md d/readme.txt d/x.PY; find d -iname 'readme*' | sort; find d -regex '.*\.\(md\|txt\)' | sort; find d -regextype posix-extended -regex '.*/[a-z]+\.txt'
+--
+d/README.md
+d/readme.txt
+d/README.md
+d/readme.txt
+d/readme.txt
+== find_printf
+mkdir -p d/s; touch d/s/f; find d -printf '%p|%f|%h|%P|%d|%y\n' | sort
+--
+d/s/f|f|d/s|s/f|2|f
+d/s|s|d|s|1|d
+d|d|.||0|d
+== find_delete
+mkdir -p d/a; touch d/a/x.pyc d/y.pyc d/keep; find d -name '*.pyc' -delete; find d | sort
+--
+d
+d/a
+d/keep
+== find_missing_path
+mkdir d; touch d/f; find nosuch d -name f; echo $?
+--
+d/f
+1
+== find_trailing_slash_and_dot
+mkdir d; touch d/f; find d/ | sort; cd d; find . | sort; find . -name f
+--
+d/
+d/f
+.
+./f
+./f
+== find_quit
+mkdir d; touch d/a; find d -name a -print -quit
+--
+d/a
+== find_unknown_predicate
+find . -frobnicate; echo $?
+--
+1
+== find_execdir
+mkdir d; touch d/f; find d -name f -execdir pwd \; | sed 's|.*/||'
+--
+d
+== find_perm_executable
+touch a b; chmod 755 a; chmod 644 b; find . -type f -perm -111; find . -type f -executable; find . -type f -perm 644
+--
+./a
+./a
+./b
 == sort_default_bytes
 printf 'b\nB\na\n_\n1\n\n' | sort
 --

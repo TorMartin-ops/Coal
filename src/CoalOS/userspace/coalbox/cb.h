@@ -59,6 +59,8 @@ ssize_t cb_lr_fill(struct cb_lr *r);
 char *cb_lr_next(struct cb_lr *r, size_t *len, int *nl);
 void cb_lr_close(struct cb_lr *r);
 char *cb_read_all(const char *path, size_t *len);
+int cb_run(char **argv, int stdin_null);          /* fork, execvp, wait: exit status (127 not found) */
+int cb_run_in(char **argv, const char *dir);      /* the same, run in directory dir */
 
 #define DECL(n) int n##_main(int argc, char **argv);
 #include "applets.h"
