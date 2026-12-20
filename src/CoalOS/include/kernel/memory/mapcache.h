@@ -14,7 +14,8 @@
  * by the flusher thread.
  *
  * A pcache keeps the file open (read-only, and read-write while a writable shared mapping exists) as long as a
- * mapping of it exists, which also keeps the inode alive; the flusher closes idle ones.
+ * mapping of it exists, which also keeps the inode alive; the flusher closes idle ones. A file that has no name any more is
+ * closed as soon as its last mapping goes (munmap, exit, execve: mc_close_unlinked), so that its space is free then.
  */
 #ifndef KERNEL_MEMORY_MAPCACHE_H
 #define KERNEL_MEMORY_MAPCACHE_H
@@ -54,6 +55,10 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n);
 void mc_truncate(struct inode *ino, uint64_t size);
 /** Closes the cache's files of ino if nothing maps it (an unlinked file must not stay open for the cache). The caller holds a reference of ino. */
 void mc_close_inode(struct inode *ino);
+/** Closes the cache's files of every unlinked file that nothing maps any more, so that its space is free when munmap, exit
+ *  or execve returns. Does nothing unless a last mapping of an unlinked file went since the last call (one flag). May sleep:
+ *  call it holding no locks, after the address space change. */
+void mc_close_unlinked(void);
 struct vma_struct;
 /** The VMA (already counted by mc_attach or mc_map_get) is on / off the list of mappings of its file. Never sleeps. */
 void mc_rmap_add(struct inode *ino, struct vma_struct *v);

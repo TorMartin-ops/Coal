@@ -153,8 +153,20 @@ int mc_attach(struct inode *ino, const struct path *path, bool writable) {
     return rc;
 }
 
+/* Set when the last user of the cache of an unlinked file went: mc_close_unlinked() closes such caches at the next point
+ * that may sleep, so that the file's space is free when munmap, exit or execve returns instead of at the flusher's tick. */
+static uint32_t g_unlinked_idle;
+
+static void flush_pc(struct pcache *pc);
+
+/* Drops one use of the cache (a VMA, or a pin by a fill or a flush); never sleeps. */
+static void maps_put(struct pcache *pc) {
+    if (__atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL) == 0 && pc->ino->nlink == 0)
+        __atomic_store_n(&g_unlinked_idle, 1, __ATOMIC_RELEASE);
+}
+
 void mc_map_get(struct inode *ino) { __atomic_add_fetch(&ino->pc->nmaps, 1, __ATOMIC_ACQ_REL); }
-void mc_map_put(struct inode *ino) { __atomic_sub_fetch(&ino->pc->nmaps, 1, __ATOMIC_ACQ_REL); }
+void mc_map_put(struct inode *ino) { maps_put(ino->pc); }
 
 /* Closes the files of an idle cache (nothing maps it, nothing is dirty). */
 static bool close_files(struct pcache *pc) {
@@ -189,6 +201,23 @@ void mc_close_inode(struct inode *ino) {
     struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
 
     if (pc && (pc->rf || pc->wf)) (void)close_files(pc);
+}
+
+void mc_close_unlinked(void) {
+    if (!__atomic_exchange_n(&g_unlinked_idle, 0, __ATOMIC_ACQ_REL)) return;
+    for (;;) {
+        struct pcache *pc;
+
+        uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
+        for (pc = g_pcs; pc; pc = pc->next)
+            if ((pc->rf || pc->wf) && pc->ino->nlink == 0 && !__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE)) break;
+        if (pc) __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);    /* pinned: its files stay open while it is flushed */
+        spinlock_release_irqrestore(&g_pc_lock, fl);
+        if (!pc) return;
+        if (__atomic_load_n(&pc->ndirty, __ATOMIC_ACQUIRE)) flush_pc(pc);  /* pages written through a shared mapping */
+        __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+        if (!close_files(pc)) return;               /* mapped again, or a page could not be written: the flusher retries */
+    }
 }
 
 /* ---- pages -------------------------------------------------------------------------------------------------------- */
@@ -267,7 +296,7 @@ int mc_get_page(struct inode *ino, uint64_t idx, uintptr_t *phys) {
         if (!have && fill_page(pc, rf, j, size, NULL) == -ENOMEM) break;
     }
 out:
-    __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+    maps_put(pc);
     return rc;
 }
 
@@ -336,7 +365,7 @@ void mc_flush(struct inode *ino) {
     if (!pc || !__atomic_load_n(&pc->ndirty, __ATOMIC_ACQUIRE)) return;
     __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
     flush_pc(pc);
-    __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+    maps_put(pc);
 }
 
 void mc_flush_all(void) {
@@ -356,7 +385,7 @@ void mc_flush_all(void) {
         spinlock_release_irqrestore(&g_pc_lock, fl);
         if (!pc) return;
         flush_pc(pc);
-        __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+        maps_put(pc);
     }
 }
 
@@ -405,7 +434,7 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n) {
 
         if (len) rf->vnode->fs_driver->read(rf->vnode, (off_t)(idx << 12), v, len);
         if (len < PAGE_SIZE) memset(v + len, 0, PAGE_SIZE - len);
-        __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+        maps_put(pc);
         put_frame(phys);
     }
 }

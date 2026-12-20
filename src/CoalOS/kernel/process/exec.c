@@ -21,6 +21,7 @@
 #include <kernel/cpu/msr.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/mapcache.h>
 #include <kernel/memory/paging_process.h>
 #include <kernel/lib/random.h>
 #include <kernel/core/cmdline.h>
@@ -579,6 +580,7 @@ int process_execve(const char *path, const exec_args_t *args, isr_frame_t *regs)
 
     futex_exit_mm(p, old);
     if (old) mm_put(old);                   /* a vfork parent keeps it */
+    mc_close_unlinked();                    /* the old image was the last user of a deleted file */
     process_vfork_release(p);
     fpu_exec_reset(p);
     exec_set_name(p, path, args);

@@ -152,7 +152,9 @@ static void flush_shared_range(uintptr_t addr, uintptr_t end) {
 long sc_munmap(uintptr_t addr, size_t len) {
     if (!user_range(addr, PAGE_ALIGN_UP(len))) return -EINVAL;
     flush_shared_range(addr, addr + PAGE_ALIGN_UP(len));                                /* shared file mappings keep what was written */
-    return remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
+    long rc = remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
+    mc_close_unlinked();                                    /* the last mapping of a deleted file: its space is free on return */
+    return rc;
 }
 
 long sc_mprotect(uintptr_t addr, size_t len, uint32_t prot) {

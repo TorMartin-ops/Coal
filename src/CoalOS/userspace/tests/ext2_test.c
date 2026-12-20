@@ -393,6 +393,101 @@ static void test_delete_frees_at_once(void) {
     CHECK(rmdir(P("gone")) == 0);
 }
 
+/* 1 when the free counts equal *a; otherwise prints both and returns 0. */
+static int frees_back(const struct statfs *a, const char *when) {
+    struct statfs b;
+
+    if (statfs(g_dir, &b) != 0) return 0;
+    if (b.f_bfree == a->f_bfree && b.f_ffree == a->f_ffree) return 1;
+    printf("  %s: free blocks %ld -> %ld (change %ld), free inodes %ld -> %ld (change %ld)\n", when, (long)a->f_bfree,
+           (long)b.f_bfree, (long)b.f_bfree - (long)a->f_bfree, (long)a->f_ffree, (long)b.f_ffree, (long)b.f_ffree - (long)a->f_ffree);
+    return 0;
+}
+
+/* 1 when the file's inode is still counted as used (one fewer free inode than *a). */
+static int still_held(const struct statfs *a) {
+    struct statfs b;
+
+    return statfs(g_dir, &b) == 0 && b.f_ffree == a->f_ffree - 1 && b.f_bfree < a->f_bfree;
+}
+
+/* The other holders of a deleted file. Its space is free when the last of them lets go, not at some later sync or flusher
+ * tick: a descriptor that a forked child closes last, a shared and a private mapping unmapped after the unlink, and a
+ * program running from the file, measured after it has exited (as `rm prog; kill it; wait; df` on Linux). O_TMPFILE is
+ * refused, so it creates no such file. */
+static void test_delete_holders(void) {
+    static uint8_t data[4 * BLK];
+    struct statfs a;
+    int fd, st, pid, p[2], q[2];
+    char c = 0;
+
+    fillpat(data, sizeof data, 11);
+    CHECK(open(g_dir, O_RDWR | 020000000 | O_DIRECTORY, 0600) < 0 && errno == EOPNOTSUPP);   /* O_TMPFILE */
+
+    /* a descriptor shared with a forked child, which closes it last */
+    CHECK(statfs(g_dir, &a) == 0 && pipe(p) == 0);
+    fd = open(P("shared"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd >= 0 && write(fd, data, sizeof data) == (ssize_t)sizeof data);
+    pid = fork();
+    if (pid == 0) {
+        close(p[1]);
+        if (read(p[0], &c, 1) != 1) _exit(2);
+        close(fd);
+        _exit(frees_back(&a, "a forked child closed the last descriptor") ? 0 : 1);
+    }
+    close(p[0]);
+    close(fd);
+    CHECK(pid > 0 && unlink(P("shared")) == 0 && still_held(&a));
+    CHECK(write(p[1], "x", 1) == 1 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(p[1]);
+
+    /* mappings that outlive the descriptor and the name */
+    for (int shared = 0; shared < 2; shared++) {
+        long m;
+
+        CHECK(statfs(g_dir, &a) == 0);
+        fd = open(P("mapped"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd >= 0 && write(fd, data, sizeof data) == (ssize_t)sizeof data);
+        m = __sc6(SYS_MMAP, 0, sizeof data, 1 /* PROT_READ */, shared ? 1 : 2 /* MAP_SHARED : MAP_PRIVATE */, fd, 0);
+        CHECK(m > 0 && ((volatile uint8_t *)m)[BLK + 5] == data[BLK + 5]);
+        close(fd);
+        CHECK(unlink(P("mapped")) == 0 && still_held(&a));
+        CHECK(m > 0 && ((volatile uint8_t *)m)[3 * BLK] == data[3 * BLK]);
+        CHECK(m > 0 && __sc(SYS_MUNMAP, m, sizeof data, 0, 0, 0) == 0);
+        CHECK(frees_back(&a, shared ? "after munmap of a shared mapping" : "after munmap of a private mapping"));
+    }
+
+    /* a running program whose file is deleted: a copy of this one, which waits on a pipe (see main, --hold) */
+    {
+        static uint8_t prog[256 * 1024];
+        int in = open("/usr/bin/ext2_test", O_RDONLY), out;
+        ssize_t n = in >= 0 ? read(in, prog, sizeof prog) : -1;
+        char *argv[] = { "ext2_test", "--hold", NULL };
+
+        if (in >= 0) close(in);
+        CHECK(n > 0 && n < (ssize_t)sizeof prog);
+        CHECK(statfs(g_dir, &a) == 0 && pipe(p) == 0 && pipe(q) == 0);
+        out = open(P("prog"), O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        CHECK(out >= 0 && write(out, prog, (size_t)n) == n && close(out) == 0);
+        pid = fork();
+        if (pid == 0) {
+            dup2(p[0], 0);
+            dup2(q[1], 1);
+            close(p[0]); close(p[1]); close(q[0]); close(q[1]);
+            execv(P("prog"), argv);
+            _exit(127);
+        }
+        close(p[0]);
+        close(q[1]);
+        CHECK(pid > 0 && read(q[0], &c, 1) == 1 && c == 'r');        /* it runs from the file */
+        CHECK(unlink(P("prog")) == 0 && still_held(&a));
+        close(p[1]);                                                 /* it reads end of file and exits */
+        CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        close(q[0]);
+        CHECK(frees_back(&a, "after the program running from a deleted file exited"));
+    }
+}
+
 static void test_times_and_modes(void) {
     struct stat a, b;
     int fd;
@@ -530,6 +625,11 @@ static void test_evicted_pages(void) {
 int main(int argc, char **argv) {
     struct statfs sf;
 
+    if (argc > 1 && !strcmp(argv[1], "--hold")) {           /* test_delete_holders: run, say so, wait for end of file */
+        char c;
+
+        return write(1, "r", 1) == 1 && read(0, &c, 1) == 0 ? 0 : 1;
+    }
     if (argc > 1) snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
     mkdir(g_dir, 0755);
     chmod(g_dir, 0777);                                     /* the permission test creates files as an ordinary user */
@@ -547,6 +647,7 @@ int main(int argc, char **argv) {
     test_names_and_dirs();
     test_statfs_and_sync();
     test_delete_frees_at_once();
+    test_delete_holders();
     test_times_and_modes();
     test_xattr();
     test_evicted_pages();

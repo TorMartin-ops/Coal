@@ -21,6 +21,7 @@
 #include <kernel/lib/string.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/mapcache.h>
 #include <kernel/memory/mm.h>
 #include <kernel/memory/paging_process.h>
 #include <kernel/memory/uaccess.h>
@@ -573,6 +574,7 @@ static void do_exit(int status, bool group) {
     fs_put(me->fs);
     me->fs = NULL;
     exec_release_mm(me);                  /* leaves the kernel page directory loaded */
+    mc_close_unlinked();                  /* a deleted program or mapped file this was the last user of: free before the parent hears */
     vfork_release(me);
 
     asm volatile("cli");
