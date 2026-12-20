@@ -2,7 +2,7 @@
 """Run guest tests on the race-checker kernel (COAL_RACECHECK, docs/testing/racecheck.md) and collect its reports.
 
   racecheck.py run BUILD_DIR [--select GLOB,...] [--seeds 1,2,3] [--smp N] [--out DIR] [--known FILE] [--cmdline WORDS]
-                           [--disk ram|virtio]
+                           [--disk ram|virtio] [--verdict GLOB,...]
   racecheck.py build BUILD_DIR                      configure (test profile + COAL_RACECHECK) and build
   racecheck.py parse DIR SERIAL.log...              symbolise and group the reports of saved serial logs with DIR/kernel.bin
                                                     (DIR: the OUT directory of the run, which keeps the kernel that made them)
@@ -18,7 +18,8 @@ its poller in round 677, 0 and 0 in three runs of seed 1). Without host I/O, a s
 Guest time budgets are multiplied by --budget-scale (default 12): the checker adds a call to every memory access and
 switches tasks thousands of times, so a test needs several times its usual guest time. Verdicts of the tests themselves
 are printed but only a missing result (a hang, a panic) fails the run: tests that measure time cannot pass under the
-checker and say nothing about races.
+checker and say nothing about races. The tests named with --verdict are the exception: their own FAIL fails the run too
+(tests that check a race's effect directly, such as a lost wake-up, and do not measure time).
 """
 import argparse
 import bisect
@@ -218,6 +219,7 @@ def run(a):
     known = load_known(a.known)
     tests = select_tests([g for g in a.select.split(",") if g])
     seeds = [int(s) for s in a.seeds.split(",")]
+    verdict_globs = [g for g in a.verdict.split(",") if g]
     os.makedirs(a.out, exist_ok=True)
     kept = os.path.join(a.out, "kernel.bin")            # the reports are addresses in this kernel: `parse OUT` needs it, not a later build
     shutil.copyfile(kernel, kept)
@@ -242,7 +244,9 @@ def run(a):
             stats.append({"run": name, "verdict": res.verdict, "detail": res.detail, "host_s": round(time.monotonic() - t0, 1),
                           "guest_s": round(res.guest_ns / 1e9, 1), "reports": len(reps), "stat": st.group(1) if st else ""})
             fatal = res.verdict in ("TIMEOUT", "CRASH", "PANIC", "WATCHDOG") or not st
-            if fatal:
+            judged = res.verdict == "FAIL" and any(fnmatch.fnmatch(ident, g) or fnmatch.fnmatch(t.name, g) for g in verdict_globs)
+            if fatal or judged:
+                fatal = True
                 bad.append("%s: %s %s" % (name, res.verdict, res.detail))
             print("%-9s %-44s %3d reports  guest %7.1f s  host %6.1f s  %s" % (
                 res.verdict if not fatal else res.verdict + "!", name, len(reps), res.guest_ns / 1e9, time.monotonic() - t0,
@@ -253,10 +257,10 @@ def run(a):
     with open(os.path.join(a.out, "racecheck.json"), "w") as f:
         json.dump({"runs": stats, "groups": groups, "bad": bad}, f, indent=1)
     inv = sum(1 for g in groups.values() if g["sample"]["kind"] == "shared")
-    print("\n%d runs, %d distinct reports (%d not in %s), %d inventory lines%s, %d runs without a result" % (
+    print("\n%d runs, %d distinct reports (%d not in %s), %d inventory lines%s, %d runs without a result or with a judged FAIL" % (
         len(stats), len(groups) - inv, new, os.path.basename(a.known), inv, "" if a.inventory else " (--inventory shows them)", len(bad)))
     for b in bad:
-        print("NO RESULT", b)
+        print("NO RESULT" if "FAIL" not in b.split(":")[1][:6] else "FAILED   ", b)
     return 1 if new or bad else 0
 
 
@@ -289,6 +293,7 @@ def main():
     r.add_argument("--smp", type=int, default=1)
     r.add_argument("--budget-scale", type=float, default=12.0)
     r.add_argument("--cmdline", default="", help="more kernel options, e.g. 'coal.race=panic coal.racemax=6'")
+    r.add_argument("--verdict", default="", help="comma-separated globs: tests whose own FAIL fails the run (they check a race's effect, not time)")
     r.add_argument("--disk", choices=("ram", "virtio"), default="ram",
                    help="root disk in guest RAM (default: no host I/O, a seed is the same run every time) or on virtio-blk")
     r.add_argument("--out", default=os.path.join(REPO, "build", "racecheck-results"))

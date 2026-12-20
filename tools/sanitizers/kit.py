@@ -78,16 +78,23 @@ def selftest():
 
 # Tests in which tasks meet in the kernel and that finish on the checker's kernel (those that calibrate a sweep on time do not).
 RACE_SELECT = ("thr_pthread_musl,thr_torture_musl,pipe_writers_musl,futex_fork_musl,sig_corner_musl,sched_migrate_glibc,poll_wake_musl,"
-               "sync_umount_musl,sig_install_musl,preempt_model_musl,cpu_clock_musl")
+               "sync_umount_musl,sig_install_musl,sig_exit_musl,preempt_model_musl,cpu_clock_musl")
+
+
+# Of those, the tests whose own verdict counts on the checker's kernel: each checks the effect of a race (a lost wake-up, a lost
+# signal, a half-installed action, a freed super block) and none measures time. cpu_clock does, and fails there.
+RACE_VERDICT = ("thr_pthread_musl,thr_torture_musl,pipe_writers_musl,futex_fork_musl,sig_corner_musl,sched_migrate_glibc,poll_wake_musl,"
+                "sync_umount_musl,sig_install_musl,sig_exit_musl,preempt_model_musl")
 
 
 def race():
     """The race checker's kernel ($COAL_RACE_BUILD, default build/race) on tests in which tasks meet in the kernel, seed 1. Fails on a
-    report that tools/sanitizers/racecheck_known.txt does not list, and on a guest without a result."""
+    report that tools/sanitizers/racecheck_known.txt does not list, on a guest without a result, and on a FAIL of a RACE_VERDICT test."""
     d = os.environ.get("COAL_RACE_BUILD") or os.path.join(REPO, "build", "race")
     out = tempfile.mkdtemp(prefix="coalrace-")
     return subprocess.call([sys.executable, os.path.join(HERE, "racecheck.py"), "run", d, "--out", out,
-                            "--select", os.environ.get("COAL_RACE_SELECT", RACE_SELECT)])
+                            "--select", os.environ.get("COAL_RACE_SELECT", RACE_SELECT),
+                            "--verdict", os.environ.get("COAL_RACE_VERDICT", RACE_VERDICT)])
 
 
 def fuzz(seconds):

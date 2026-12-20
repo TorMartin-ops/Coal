@@ -245,7 +245,7 @@ def debug_tests():
              host("debug", "sanitizer_selftest", [k, "selftest"], 150, tags=t, qemu=True, count=None)]
     tests[1].repeat_cap = 2         # 21 deliberate bugs, tens of minutes a run: `debug --repeat 30` is about guests_panic_mode
     tests.append(host("debug", "racecheck", [k, "race"], 300, tags=t, qemu=True, count=None))     # the preemption race checker (docs/testing/racecheck.md)
-    tests[2].repeat_cap = 1         # a build of its own and eleven guests at a fixed seed: a second run is the same run
+    tests[2].repeat_cap = 1         # a build of its own and twelve guests at a fixed seed: a second run is the same run
     return tests
 
 

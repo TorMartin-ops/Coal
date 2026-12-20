@@ -75,8 +75,10 @@ inventory lines are counted, printed with `--inventory`, and never fail a run. G
 Kernel command line: `coal.race=warn|panic|off` (default warn: report and go on), `coal.raceseed=N`,
 `coal.racemax=N`. The counters are printed at power-off (`RACE-STAT:`).
 
-`debug/racecheck` in the test kit runs a fixed selection at seed 1 (`tools/sanitizers/kit.py race`, eleven guests, about a
-minute after the build). On the tree with the fixes that came with the checker taken out it fails with reports about
+`debug/racecheck` in the test kit runs a fixed selection at seed 1 (`tools/sanitizers/kit.py race`, twelve guests, a few
+minutes after the build). Besides the reports it judges the verdicts of the tests in `RACE_VERDICT` (`--verdict`): those
+check a race's effect (a lost wake-up, a signal left pending, a half-installed action, a freed super block) and do not
+measure time; only `cpu_clock` is left out. On the tree with the fixes that came with the checker taken out it fails with reports about
 the FPU owner (percpu and preempt in `fpu_release`), the idle-task comparisons (percpu in `yield` and
 `scheduler_charge_current`), the process CPU clock (preempt, interrupt and changed in `clock_read` and `sc_getrusage`
 against `rlimit_charge`), the mount table (preempt: `vfs_mount`/`vfs_umount` against `vfs_sync`, and a kernel panic in
