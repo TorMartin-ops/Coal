@@ -52,7 +52,9 @@ static void *sender(void *arg) {
         if (g_stop) break;
         syscall(SYS_tgkill, pid, g_main_tid, SIGUSR1);
         g_sent = r;                                 /* after the signal is pending: a switch between the two cannot fake a late one */
-        while (g_ack < r && !g_stop) futex_wait(&g_ack, g_ack);     /* blocked: the main thread runs alone */
+        /* Blocked: the main thread runs alone. The value waited on is the one compared: read a second time for the call, it can
+         * already be r, and the wait for r to change then sleeps through the only wake-up. */
+        for (long seen; (seen = g_ack) < r && !g_stop; ) futex_wait(&g_ack, seen);
     }
     return 0;
 }
