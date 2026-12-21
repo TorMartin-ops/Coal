@@ -380,6 +380,7 @@ void vfs_init(void);
 int  vfs_register_driver(vfs_driver_t *drv);
 /** Mounts fs_name on the directory target (an absolute path; "/" for the root). */
 int  vfs_mount(const char *target, const char *fs_name, const char *device, const char *opts);
+void vfs_mount_log_quiet(void);       /* after the boot mounts: mount(2) and umount(2) no longer log at INFO */
 int  vfs_umount(const char *target);
 void vfs_sync(void);
 /** Next live mount at or after *cursor (advanced past it); false when there are no more. For /proc/mounts. */

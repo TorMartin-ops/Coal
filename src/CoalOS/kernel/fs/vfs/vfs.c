@@ -80,6 +80,13 @@ static void sb_free(struct super_block *sb) {
     kfree(sb);
 }
 
+/* The boot mounts are logged; a program's mounts are not (as on Linux). A loop that mounts and unmounts thousands of times
+ * filled the kernel log and the console, and how many lines it wrote depended on timing, so two runs of the same guest
+ * printed different text. */
+static bool g_mount_log_quiet;
+
+void vfs_mount_log_quiet(void) { g_mount_log_quiet = true; }
+
 int vfs_mount(const char *target, const char *fs_name, const char *device, const char *opts) {
     vfs_driver_t *drv = find_driver(fs_name);
     struct nameidata nd = { 0 };
@@ -146,7 +153,8 @@ int vfs_mount(const char *target, const char *fs_name, const char *device, const
         m->used = true;
         spinlock_release_irqrestore(&dcache_lock, fl);
     }
-    LOG_INFO("mounted %s on %s", fs_name, m->path);
+    if (g_mount_log_quiet) LOG_DEBUG("mounted %s on %s", fs_name, m->path);
+    else LOG_INFO("mounted %s on %s", fs_name, m->path);
     rc = 0;
     goto out;
 out_path:

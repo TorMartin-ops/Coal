@@ -121,6 +121,7 @@ int fs_init(void) {
     if (vfs_mount("/tmp", "tmpfs", NULL, "mode=1777") < 0) LOG_WARN("/tmp stays on the root disk");
     if (vfs_mount("/run", "tmpfs", NULL, "mode=0755") < 0) LOG_WARN("/run not mounted");
     if (vfs_mount("/dev/shm", "tmpfs", NULL, "mode=1777") < 0) LOG_WARN("/dev/shm not mounted");
+    vfs_mount_log_quiet();
     return 0;
 }
 
