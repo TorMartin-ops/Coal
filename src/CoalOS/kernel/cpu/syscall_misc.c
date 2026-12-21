@@ -3,6 +3,7 @@
  * @brief Time, identity, arch_prctl, random, sysinfo, reboot and syslog system calls.
  */
 
+#include <kernel/drivers/display/serial.h>
 #include <kernel/core/acpi.h>
 #include "syscall_internal.h"
 #include <kernel/sync/spinlock.h>
@@ -345,9 +346,11 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     case LINUX_REBOOT_CMD_HALT:
         vfs_shutdown();
         racecheck_summary();
+        serial_flush();                 /* what write() accepted on ttyS0/ttyS1 (init's result line) leaves the UART first */
         acpi_power_off();               /* ACPI S5 from the FADT/DSDT, then the fixed QEMU/Bochs/VirtualBox ports */
     case LINUX_REBOOT_CMD_RESTART:
         vfs_shutdown();
+        serial_flush();
         acpi_reboot();                  /* FADT reset register, 0xCF9, keyboard controller, triple fault */
     case COAL_REBOOT_CMD_STALL_DUMP:
         stall_dump("requested", NULL);
@@ -356,6 +359,9 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
         return scheduler_pingpong_test(magic2);
     case COAL_REBOOT_CMD_CPUCHECK:
         return scheduler_cpucheck_test(magic2);
+    case COAL_REBOOT_CMD_SERIAL_HOLD:
+        serial_hold_irqs(magic2 != 0);
+        return 0;
 #ifdef COAL_DEBUG_KERNEL
     case COAL_REBOOT_CMD_DEADLOCK:
         stall_selftest_deadlock((int)magic2);

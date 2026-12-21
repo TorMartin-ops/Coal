@@ -24,6 +24,21 @@ def _build(prog, libc):
         return f.read()
 
 
+SERIAL_TAIL_LINES = 100                # PAYLOAD_LINES of guest/serial_tail.c
+SERIAL_TAIL_LINE = re.compile(r"^serial_tail: line (\d\d) ([a-z]+)$", re.M)
+
+
+def check_serial_tail(text):
+    """Every payload line of serial_tail arrived once, whole and in order (a lost, doubled or cut line fails)."""
+    got = [(int(n), fill) for n, fill in SERIAL_TAIL_LINE.findall(text.replace("\r", ""))]
+    want = [(i, chr(ord("a") + i % 26) * (71 - len("serial_tail: line %02d " % i))) for i in range(SERIAL_TAIL_LINES)]
+    if got != want:
+        bad = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), min(len(got), len(want)))
+        return "serial tail: %d of %d payload lines intact, first difference at line %d" % (
+            sum(g == w for g, w in zip(got, want)), SERIAL_TAIL_LINES, bad)
+    return None
+
+
 def tests():
     out = []
     for prog in PROGRAMS:
@@ -33,6 +48,13 @@ def tests():
             out.append(Test("threads", "%s_%s" % (prog, libc), guest=GuestSpec(argv=[path], files=files, budget_s=300),
                             deterministic=True, cost_s=8, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
                             expect=r"%s: \d+ checks, 0 failed" % prog, count=re.compile(r"(\d+) checks, \d+ failed")))
+    for libc in LIBCS:                  # the serial tail written right before a power-off from a CPU other than the boot CPU
+        path = "/thr/serial_tail_%s" % libc
+        files = Files(lambda l=libc, g=path: {g: _build("serial_tail", l)})
+        out.append(Test("threads", "serial_tail_%s" % libc, guest=GuestSpec(argv=[path], files=files, budget_s=300),
+                        deterministic=True, cost_s=3, tags=("guest", "threads"), needs=("qemu", "mtools", LIBCS[libc][0]),
+                        expect=r"serial_tail: \d+ checks, 0 failed", count=re.compile(r"(\d+) checks, \d+ failed"),
+                        check=check_serial_tail))
     path = "/thr/thr_torture_musl"          # the fork/wait phase alone, 4 rounds: the quick reproducer of an SMP fork/wait bug
     files = Files(lambda g=path: {g: _build("thr_torture", "musl")})
     out.append(Test("threads", "thr_torture_fork_musl", guest=GuestSpec(argv=[path, "fork"], files=files, budget_s=300),

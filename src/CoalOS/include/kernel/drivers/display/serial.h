@@ -35,4 +35,12 @@ uint32_t serial_port_rx_seq(int port);
 /** Kernel log on COM1: synchronous, '\n' is sent as "\r\n". */
 void serial_write(const char *str);
 
+/** Sends every byte the port API has accepted on both ports, by polling (bounded). Called before a power-off or
+ *  reboot: write() returns when the bytes are queued, not when they have left the UART. */
+void serial_flush(void);
+
+/** Test hook (reboot COAL_REBOOT_CMD_SERIAL_HOLD, test threads/serial_tail): with `hold` the ports' interrupts stay masked
+ *  at the 8259, as while the boot CPU has not taken them yet; each write still sends what fits into an empty FIFO. */
+void serial_hold_irqs(bool hold);
+
 #endif /* SERIAL_H */

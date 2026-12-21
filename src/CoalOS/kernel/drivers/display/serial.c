@@ -6,7 +6,9 @@
 #include <kernel/drivers/display/terminal.h>
 #include <kernel/drivers/pic.h>
 #include <kernel/drivers/wait.h>
+#include <kernel/drivers/timer/clock.h>
 #include <kernel/cpu/idt.h>
+#include <kernel/cpu/percpu.h>
 #include <kernel/lib/port_io.h>
 #include <kernel/sync/spinlock.h>
 
@@ -25,6 +27,7 @@
 #define IER_STATUS 0x04
 #define LSR_DR     0x01
 #define LSR_THRE   0x20
+#define LSR_TEMT   0x40     /* transmitter empty: FIFO and shift register */
 #define IIR_NONE   0x01
 #define IIR_ID     0x0E
 #define IIR_THRE   0x02
@@ -35,6 +38,7 @@
 #define UART_FIFO_DEPTH 16
 #define RING_SIZE       2048 /* TX ring, power of two */
 #define RX_RING_SIZE    8192 /* RX ring: a task may be busy for a while between reads */
+#define FLUSH_MAX_NS    2000000000ull /* a power-off waits at most this long per port (115200 baud: a full ring takes ~180 ms) */
 
 typedef struct {
     uint16_t base;
@@ -42,6 +46,7 @@ typedef struct {
     bool     present;
     bool     irq_mode;
     bool     rx_stalled;        /* ring full: bytes wait in the UART, which holds the sender back */
+    volatile int owner;         /* CPU that holds the port (rings, IER, THR): -1 free, -2 the boot CPU before per-CPU data */
     uint8_t  rx[RX_RING_SIZE];
     uint8_t  tx[RING_SIZE];
     volatile uint32_t rx_head, rx_tail; /* free-running indices */
@@ -50,9 +55,30 @@ typedef struct {
 } uart_t;
 
 static uart_t g_uart[2] = {
-    [SERIAL_COM1] = { .base = 0x3F8, .irq = 4 },
-    [SERIAL_COM2] = { .base = 0x2F8, .irq = 3 },
+    [SERIAL_COM1] = { .base = 0x3F8, .irq = 4, .owner = -1 },
+    [SERIAL_COM2] = { .base = 0x2F8, .irq = 3, .owner = -1 },
 };
+
+/* The port lock. Writers on any CPU, the kernel log and the interrupt handler (always on the boot CPU: the 8259 sends
+ * every device interrupt there) all move tx_head/tx_tail and write IER and THR. Without the lock a writer's "TX
+ * interrupt on" and a concurrent handler's "ring empty, TX interrupt off" could land in the wrong order: the bytes then
+ * stay in the ring with no interrupt to send them. Like the log lock it holds the owner's CPU id, so an NMI on the
+ * holder (the stall dump writes the log) goes through instead of waiting for itself. Interrupts are off while it is held.
+ * Returns whether this call took it (pass that to port_unlock). */
+static bool port_lock(uart_t *u) {
+    int me = g_percpu_ready ? (int)this_cpu()->id : -2, free_ = -1;
+
+    if (__atomic_load_n(&u->owner, __ATOMIC_ACQUIRE) == me) return false;
+    while (!__atomic_compare_exchange_n(&u->owner, &free_, me, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        free_ = -1;
+        asm volatile("pause" ::: "memory");
+    }
+    return true;
+}
+
+static void port_unlock(uart_t *u, bool taken) {
+    if (taken) __atomic_store_n(&u->owner, -1, __ATOMIC_RELEASE);
+}
 
 static inline uart_t *uart_get(int port) {
     return (port == SERIAL_COM1 || port == SERIAL_COM2) ? &g_uart[port] : NULL;
@@ -85,7 +111,7 @@ void serial_init(int port) {
     (void)inb(u->base + UART_THR);
 }
 
-/* ---- TX/RX rings; callers run with IRQs off (single CPU) -------------- */
+/* ---- TX/RX rings; callers run with IRQs off and hold the port lock ---- */
 
 /** Moves queued bytes into an empty TX FIFO. Switches the THRE interrupt on/off. */
 static void tx_pump(uart_t *u) {
@@ -116,24 +142,28 @@ static void uart_irq(isr_frame_t *frame) {
     uart_t *u = (frame->int_no == IRQ4_VECTOR) ? &g_uart[SERIAL_COM1] : &g_uart[SERIAL_COM2];
     pic_send_eoi(u->irq);
 
+    bool taken = port_lock(u);
     while (!(inb(u->base + UART_IIR) & IIR_NONE)) {
         rx_drain(u);
         (void)inb(u->base + UART_LSR);
         tx_pump(u);
     }
+    port_unlock(u, taken);
     drv_wake_all(&u->rx_wait);
 }
 
 static void uart_start_irq(uart_t *u) {
+    if (__atomic_load_n(&u->irq_mode, __ATOMIC_ACQUIRE)) return;
     uintptr_t flags = local_irq_save();
-    bool first = !u->irq_mode;
-    u->irq_mode = true;
-    if (first) {
+    bool taken = port_lock(u);
+    if (!u->irq_mode) {
         register_int_handler(IRQ0_VECTOR + u->irq, uart_irq, NULL);
         pic_unmask(u->irq);
         rx_drain(u);
         outb(u->base + UART_IER, IER_RX | IER_STATUS);
+        __atomic_store_n(&u->irq_mode, true, __ATOMIC_RELEASE);
     }
+    port_unlock(u, taken);
     local_irq_restore(flags);
 }
 
@@ -146,11 +176,13 @@ size_t serial_port_write(int port, const void *buf, size_t len) {
 
     const uint8_t *p = buf;
     uintptr_t flags = local_irq_save();
+    bool taken = port_lock(u);
     size_t n = 0;
     while (n < len && ring_count(u->tx_head, u->tx_tail) < RING_SIZE) {
         u->tx[u->tx_head++ & (RING_SIZE - 1)] = p[n++];
     }
     tx_pump(u);
+    port_unlock(u, taken);
     local_irq_restore(flags);
     return n;
 }
@@ -169,6 +201,7 @@ size_t serial_port_read(int port, void *buf, size_t len) {
         }
     }
     size_t n = 0;
+    bool taken = port_lock(u);
     while (n < len && u->rx_head != u->rx_tail) {
         p[n++] = u->rx[u->rx_tail++ & (RX_RING_SIZE - 1)];
     }
@@ -177,6 +210,7 @@ size_t serial_port_read(int port, void *buf, size_t len) {
         rx_drain(u);
         tx_pump(u);                         /* re-enables the RX interrupt */
     }
+    port_unlock(u, taken);
     local_irq_restore(flags);
     return n;
 }
@@ -196,6 +230,7 @@ static void log_send(const char *s, size_t len) {
     size_t i = 0;
     while (i < len) {
         uintptr_t flags = local_irq_save();
+        bool taken = port_lock(u);
         if (u->tx_head != u->tx_tail) {
             tx_pump(u); /* keep order with data queued through the port API */
         } else if (inb(u->base + UART_LSR) & LSR_THRE) {
@@ -203,6 +238,7 @@ static void log_send(const char *s, size_t len) {
                 outb(u->base + UART_THR, (uint8_t)s[i++]);
             }
         }
+        port_unlock(u, taken);
         local_irq_restore(flags);
         if (i < len) asm volatile("pause");
     }
@@ -217,5 +253,41 @@ void serial_write(const char *str) {
             log_send("\r\n", 2);
             run = p + 1;
         }
+    }
+}
+
+/* ---- Power-off and reboot -------------------------------------------- */
+
+void serial_hold_irqs(bool hold) {
+    for (int port = SERIAL_COM1; port <= SERIAL_COM2; port++) {
+        uart_t *u = &g_uart[port];
+        if (!u->present) continue;
+        uart_start_irq(u);              /* the port API's first use unmasks the line: that must not undo the hold */
+        uintptr_t flags = local_irq_save();
+        if (hold) pic_mask(u->irq);
+        else pic_unmask(u->irq);
+        local_irq_restore(flags);
+    }
+}
+
+/* write() on a port returns once the bytes are in the TX ring; the interrupt handler sends the rest later, on the boot
+ * CPU. A power-off from another CPU can come first: init's result line ("@@COALTEST exit=...") arrived cut after one
+ * FIFO load. So the bytes accepted so far are sent here, by polling, before the machine is switched off. Bounded, so a
+ * UART that never empties cannot keep the machine on. */
+void serial_flush(void) {
+    for (int port = SERIAL_COM1; port <= SERIAL_COM2; port++) {
+        uart_t *u = &g_uart[port];
+        if (!u->present) continue;
+        uintptr_t flags = local_irq_save();
+        bool taken = port_lock(u);
+        uint64_t end = clock_monotonic_ns() + FLUSH_MAX_NS;
+        while (clock_monotonic_ns() < end) {
+            uint8_t lsr = inb(u->base + UART_LSR);
+            if (u->tx_head == u->tx_tail && (lsr & LSR_TEMT)) break;
+            if ((lsr & LSR_THRE) && u->tx_head != u->tx_tail) tx_pump(u);
+            else asm volatile("pause");
+        }
+        port_unlock(u, taken);
+        local_irq_restore(flags);
     }
 }
