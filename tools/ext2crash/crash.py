@@ -42,7 +42,10 @@ def run_workload_qemu(build, pristine, work_dir, seed, rounds, flush_ms=0, midsy
     from testkit import qemu
     log = os.path.join(work_dir, "writes.log")
     spec = qemu.GuestSpec(argv=["/usr/bin/ext2_crash", str(seed), str(rounds), "/var/crash", str(midsync)], budget_s=3000, log_writes=log,
-                          cmdline=["coal.flush=%d" % flush_ms])
+                          cmdline=["coal.flush=%d" % flush_ms] + ([] if flush_ms else ["coal.iodelay=1000:%d" % seed]))
+    # Without a flusher the guest's writes are meant to be the same on every run, but when a disk request completes
+    # was the host's timing, so where the workload stood when a write landed (and so what each crash cut leaves) changed
+    # between runs. coal.iodelay gives every request a fixed, seeded guest-time cost.
     res = qemu.run_guest(spec, os.path.join(build, "kernel.bin"), pristine, seed, workdir=work_dir, keep=True)
     if res.verdict != "PASS":
         raise RuntimeError("guest workload %s (seed %d): %s\n%s" % (res.verdict, seed, res.detail, res.serial[-1500:]))
