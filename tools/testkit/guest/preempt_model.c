@@ -35,7 +35,8 @@ static void *caller(void *arg) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     int in = open("/tmp/preempt_model.dat", O_RDWR | O_CREAT | O_TRUNC, 0600), out = open("/dev/null", O_WRONLY);
     long before, after, got, cpus = sysconf(_SC_NPROCESSORS_ONLN);
     pthread_t t;
@@ -51,7 +52,9 @@ int main(void) {
     pthread_join(t, 0);
     unlink("/tmp/preempt_model.dat");
     CHECK(got == (long)LONG_COPY);
-    printf("preempt_model: %ld system calls of another thread ran during one sendfile() on %ld CPU%s\n", after - before, cpus, cpus == 1 ? "" : "s");
+    if (argc > 1)                       /* the count depends on timing (disk completions): printed only on request */
+        printf("preempt_model: %ld system calls of another thread ran during one sendfile() on %ld CPU%s\n", after - before,
+               cpus, cpus == 1 ? "" : "s");
     if (cpus == 1) CHECK(after - before > 0);
     REPORT("preempt_model");
 }
