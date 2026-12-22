@@ -1,7 +1,19 @@
 #include <kernel/sync/spinlock.h>
+#include <kernel/cpu/ipi.h>
 #ifdef COAL_DEBUG_KERNEL
 #include <kernel/debug/lockdep.h>
 #endif
+
+/* Interrupts are off here, and the holder may be the holder of the big kernel lock as well, waiting for this CPU to flush its TLB with
+ * this very spinlock held (mm->lock in munmap): serve such a request while waiting, as bkl_lock does. */
+static __attribute__((noinline)) void contended(spinlock_t *lock) {
+    do {
+        while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED)) {
+            ipi_poll();
+            asm volatile("pause" ::: "memory");
+        }
+    } while (__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE));
+}
 
 #ifdef COAL_DEBUG_KERNEL
 void spinlock_init_at(spinlock_t *lock, const char *site) {
@@ -19,10 +31,7 @@ uintptr_t spinlock_acquire_irqsave(spinlock_t *lock) {
 #ifdef COAL_DEBUG_KERNEL
     lockdep_acquire(lock, &lock->cls, (uintptr_t)__builtin_return_address(0));
 #endif
-    while (__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE)) {
-        while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED))
-            asm volatile("pause" ::: "memory");
-    }
+    if (__builtin_expect(__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE), 0)) contended(lock);
     return flags;
 }
 
@@ -38,10 +47,7 @@ void spinlock_acquire(spinlock_t *lock) {
 #ifdef COAL_DEBUG_KERNEL
     lockdep_acquire(lock, &lock->cls, (uintptr_t)__builtin_return_address(0));
 #endif
-    while (__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE)) {
-        while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED))
-            asm volatile("pause" ::: "memory");
-    }
+    if (__builtin_expect(__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE), 0)) contended(lock);
 }
 
 void spinlock_release(spinlock_t *lock) {
