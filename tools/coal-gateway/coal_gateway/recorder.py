@@ -706,6 +706,38 @@ def _replay_icount(sock):
             q.s.close()
 
 
+def _idlest_cpu():
+    """The CPU, of those we may use, that did least in the last tenth of a second; None when that cannot be told."""
+    def busy():
+        out = {}
+        with open("/proc/stat") as f:
+            for line in f:
+                w = line.split()
+                if w[0].startswith("cpu") and w[0] != "cpu":
+                    out[int(w[0][3:])] = sum(map(int, w[1:4])) + sum(map(int, w[6:9]))         # not idle, not iowait
+        return out
+    try:
+        mine = os.sched_getaffinity(0)
+        first = busy()
+        time.sleep(0.1)
+        return min((n - first.get(cpu, 0), cpu) for cpu, n in busy().items() if cpu in mine)[1]
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _on_one_cpu():
+    """A preexec_fn that keeps a replaying QEMU on one CPU. Its vCPU thread and its main loop take turns at every event of the log and
+    never work at the same time, so on two CPUs most of the wall time goes into waking each other up."""
+    cpu = _idlest_cpu()
+
+    def pin():
+        try:
+            os.sched_setaffinity(0, {cpu})
+        except OSError:
+            pass
+    return pin if cpu is not None else None
+
+
 def _replay_once(args, rep, snap):
     """One replay of a recording. Returns "done", "snapshot" (did not load), "timeout" or "stalled".
 
@@ -716,7 +748,7 @@ def _replay_once(args, rep, snap):
     tried again."""
     with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                             start_new_session=True)
+                             start_new_session=True, preexec_fn=_on_one_cpu())
     sock = os.path.join(rep, "qmp.sock")
     try:
         if snap and not _cont(sock, p):
