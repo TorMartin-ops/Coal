@@ -3,6 +3,7 @@
  * @brief Logical disk layer: wraps the block device and parses the MBR.
  */
 #include <kernel/drivers/storage/disk.h>
+#include <kernel/fs/vfs/cachestat.h>
 #include <kernel/drivers/storage/ramdisk.h>
 #include <kernel/drivers/virtio/virtio_blk.h>
 #include <kernel/drivers/storage/ahci.h>
@@ -185,13 +186,25 @@ int disk_write_raw_sectors(disk_t *disk, uint64_t lba, const void *buffer, size_
     return block_device_write(&disk->blk_dev, lba, buffer, count);
 }
 
+struct diskstat g_ds;
+
+static void count_command(const blk_seg_t *segs, unsigned nseg, bool write) {
+    uint64_t sectors = 0;
+
+    for (unsigned i = 0; i < nseg; i++) sectors += segs[i].sectors;
+    __atomic_add_fetch(write ? &g_ds.writes : &g_ds.reads, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(write ? &g_ds.write_sectors : &g_ds.read_sectors, sectors, __ATOMIC_RELAXED);
+}
+
 int disk_rw_sg(disk_t *disk, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     if (!disk || !disk->initialized) return BLOCK_ERR_PARAMS;
+    count_command(segs, nseg, write);
     return block_device_rw(&disk->blk_dev, lba, segs, nseg, write);
 }
 
 int disk_batch_add(disk_t *disk, blk_batch_t *b, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     if (!disk || !disk->initialized) { if (!b->rc) b->rc = BLOCK_ERR_PARAMS; return BLOCK_ERR_PARAMS; }
+    count_command(segs, nseg, write);
     return blk_batch_add(b, &disk->blk_dev, lba, segs, nseg, write);
 }
 

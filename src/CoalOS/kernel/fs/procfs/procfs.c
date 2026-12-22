@@ -2,10 +2,12 @@
  * @file procfs.c
  * @brief Read-only /proc. Each open renders a small text snapshot.
  */
+#include <kernel/debug/racecheck.h>
 #include <kernel/debug/schedlat.h>
 #include <kernel/fs/procfs.h>
 #include <kernel/core/vmgen.h>
 #include <kernel/fs/vfs/vfs.h>
+#include <kernel/fs/vfs/cachestat.h>
 #include <kernel/fs/vfs/sys_file.h>
 #include <kernel/drivers/display/terminal.h>
 #include <kernel/drivers/timer/pit.h>
@@ -30,7 +32,7 @@
 #define MAPS_MAX 12288
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT, K_CACHESTAT };
 
 struct node {
     enum kind kind;
@@ -137,6 +139,20 @@ static size_t render(const struct node *n, char *out) {
                           (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent, (unsigned long)g_bkl_halts, (unsigned long)g_ipi_tlb_wait_tsc, (unsigned long)g_ipi_tlb_lazy,
                           (unsigned)__atomic_load_n(&g_bkl_next, __ATOMIC_RELAXED), (unsigned long)g_bkl_wait_rounds_max);
     }
+    case K_CACHESTAT: {                             /* the file system caches, and the disk commands of what they missed */
+        const struct { const char *name; const struct cachestat *c; } row[] = {
+            { "dentry", &g_cs_dentry }, { "buffer", &g_cs_buffer }, { "page", &g_cs_page } };
+        size_t len = (size_t)pf(out, SNAPSHOT_MAX, "cache hits misses evicted count dirty\n");
+
+        for (unsigned i = 0; i < 3; i++)
+            len += (size_t)pf(out + len, SNAPSHOT_MAX - len, "%s %lu %lu %lu %lu %lu\n", row[i].name,
+                              RACE_BENIGN((unsigned long)row[i].c->hits), RACE_BENIGN((unsigned long)row[i].c->misses),
+                              RACE_BENIGN((unsigned long)row[i].c->evicted), RACE_BENIGN((unsigned long)row[i].c->count),
+                              RACE_BENIGN((unsigned long)row[i].c->dirty));
+        return len + (size_t)pf(out + len, SNAPSHOT_MAX - len, "disk reads %lu sectors %lu writes %lu sectors %lu\n",
+                                (unsigned long)g_ds.reads, (unsigned long)g_ds.read_sectors,
+                                (unsigned long)g_ds.writes, (unsigned long)g_ds.write_sectors);
+    }
     case K_SCHEDLAT:                                /* debug kernel: the longest overdue clock event and where (schedlat.h) */
         return schedlat_format(out, SNAPSHOT_MAX);
     case K_STALL:                                   /* reading it prints every thread's state on the log (hang diagnosis) */
@@ -220,6 +236,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
         else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "stalldump", 9)) kind = K_STALL;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "bklstat", 7)) kind = K_BKLSTAT;
         else if (nc == 1 && cl[0] == 8 && !strncmp(c[0], "schedlat", 8)) kind = K_SCHEDLAT;
+        else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "cachestat", 9)) kind = K_CACHESTAT;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;
@@ -289,7 +306,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
-    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "bklstat", "self", "sys" };
+    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "bklstat", "cachestat", "self", "sys" };
     static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task", "fd" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
@@ -321,13 +338,13 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
         strcpy(out->name, pid_names[i - 2]);
         out->type = i - 2 >= 4 ? DT_DIR : DT_REG;
         out->ino = 100 + i;
-    } else if (i - 2 < 9) {
+    } else if (i - 2 < 10) {                          /* the files; self and sys resolve but are not listed */
         strcpy(out->name, root_names[i - 2]);
-        out->type = i - 2 >= 7 ? DT_DIR : DT_REG;
+        out->type = DT_REG;
         out->ino = 10 + i;
     } else {
         uint32_t pids[MAX_PIDS];
-        uint32_t k = i - 11;
+        uint32_t k = i - 12;
         int cnt = proc_info_list(pids, MAX_PIDS);
         if ((int)k >= cnt) return 0;
         pf(out->name, sizeof(out->name), "%u", pids[k]);

@@ -7,6 +7,7 @@
  * only leaves can therefore be unused, and freeing one may free a chain of parents.
  */
 #include "vfs_internal.h"
+#include <kernel/fs/vfs/cachestat.h>
 #include <kernel/memory/mapcache.h>
 #include <kernel/drivers/timer/clock.h>
 #include <kernel/memory/kmalloc.h>
@@ -28,6 +29,7 @@ static unsigned hash_size = HASH_MIN;           /* a power of two */
 static struct dentry *lru_head, *lru_tail;
 static unsigned lru_count, lru_max = LRU_MIN;
 static uint64_t seq_counter;
+struct cachestat g_cs_dentry;
 
 void ktime_now(struct ktime *t) {
     uint64_t ns = clock_realtime_ns();
@@ -139,6 +141,7 @@ static void lru_remove(struct dentry *d) {
     d->lru_next = d->lru_prev = NULL;
     d->flags &= ~D_LRU;
     lru_count--;
+    g_cs_dentry.count = lru_count;
 }
 
 /* Takes d out of the hash, its parent's child list and the LRU. */
@@ -226,7 +229,8 @@ void dput(struct dentry *d) {
             if (lru_tail) lru_tail->lru_next = d; else lru_head = d;
             lru_tail = d;
             d->flags |= D_LRU;
-            if (++lru_count > lru_max) { victim = lru_head; unhash_locked(victim); }
+            g_cs_dentry.count = ++lru_count;
+            if (lru_count > lru_max) { victim = lru_head; unhash_locked(victim); g_cs_dentry.evicted++; }
         } else {
             unhash_locked(d);
             victim = d;
@@ -258,6 +262,7 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len) {
             break;
         }
     }
+    if (d) g_cs_dentry.hits++; else g_cs_dentry.misses++;
     spinlock_release_irqrestore(&dcache_lock, fl);
     return d;
 }

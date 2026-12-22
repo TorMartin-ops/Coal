@@ -7,6 +7,7 @@
  * pin a page for that. Page contents belong to the file system's own lock.
  */
 #include <kernel/fs/vfs/page_cache.h>
+#include <kernel/fs/vfs/cachestat.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/sync/spinlock.h>
@@ -21,6 +22,7 @@ static spinlock_t g_lock;           /* zero-initialised: unlocked */
 static pc_page_t *g_hash[1u << HASH_BITS];
 static pc_page_t *g_lru_head, *g_lru_tail, *g_dirty_head, *g_dirty_tail;
 static size_t g_count, g_ndirty;
+struct cachestat g_cs_page;
 
 #define LOCK()   spinlock_acquire_irqsave(&g_lock)
 #define UNLOCK(fl) spinlock_release_irqrestore(&g_lock, (fl))
@@ -46,7 +48,7 @@ static void clean_locked(pc_page_t *p) {
     if (p->dprev) p->dprev->dnext = p->dnext; else g_dirty_head = p->dnext;
     if (p->dnext) p->dnext->dprev = p->dprev; else g_dirty_tail = p->dprev;
     p->dirty = false;
-    g_ndirty--;
+    g_cs_page.dirty = --g_ndirty;
 }
 
 /* Unhash and free an unpinned page. */
@@ -56,7 +58,7 @@ static void destroy_locked(pc_page_t *p) {
     *pp = p->hnext;
     clean_locked(p);
     lru_unlink(p);
-    g_count--;
+    g_cs_page.count = --g_count;
     kfree(p->data);
     kfree(p);
 }
@@ -75,12 +77,14 @@ static size_t shrink_locked(size_t n) {
         destroy_locked(p);
         freed++;
     }
+    g_cs_page.evicted += freed;
     return freed;
 }
 
 pc_page_t *pc_find(const void *owner, uint32_t key, uint32_t idx) {
     uintptr_t fl = LOCK();
     pc_page_t *p = find_locked(owner, key, idx);
+    if (p) g_cs_page.hits++; else g_cs_page.misses++;
     if (p) {
         p->pins++;
         if (p != g_lru_head) { lru_unlink(p); lru_push(p); }
@@ -111,7 +115,7 @@ pc_page_t *pc_add(const void *owner, uint32_t key, uint32_t idx) {
     p->hnext = g_hash[h];
     g_hash[h] = p;
     lru_push(p);
-    g_count++;
+    g_cs_page.count = ++g_count;
     UNLOCK(fl);
     return p;
 }
@@ -130,7 +134,7 @@ void pc_mark_dirty(pc_page_t *p) {
         p->dprev = g_dirty_tail;
         if (g_dirty_tail) g_dirty_tail->dnext = p; else g_dirty_head = p;
         g_dirty_tail = p;
-        g_ndirty++;
+        g_cs_page.dirty = ++g_ndirty;
     }
     UNLOCK(fl);
 }

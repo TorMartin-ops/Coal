@@ -12,6 +12,7 @@
  */
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>
+#include <kernel/fs/vfs/cachestat.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
@@ -32,6 +33,8 @@
 #define BC_CAP     32768u
 #define EB_AHEAD   16u          /* blocks that one miss in an inode table reads (64 KiB with 4 KiB blocks) */
 #define EB_RUN     32u          /* neighbouring blocks that a flush writes with one command */
+
+struct cachestat g_cs_buffer;
 
 int ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write) {
     uint64_t lba = (uint64_t)blk * sbi->bs / sbi->disk->blk_dev.sector_size;
@@ -84,6 +87,7 @@ static void lru_push(struct ext2_sb_info *sbi, struct ebuf *b) {
 static void dirty_add(struct ext2_sb_info *sbi, struct ebuf *b) {
     if (b->flags & BF_DIRTY) return;
     b->flags |= BF_DIRTY;
+    g_cs_buffer.dirty++;
     b->dnext = NULL;
     b->dprev = sbi->bc_dirty_tail;
     if (sbi->bc_dirty_tail) sbi->bc_dirty_tail->dnext = b; else sbi->bc_dirty_head = b;
@@ -95,6 +99,7 @@ static void dirty_remove(struct ext2_sb_info *sbi, struct ebuf *b) {
     if (b->dprev) b->dprev->dnext = b->dnext; else sbi->bc_dirty_head = b->dnext;
     if (b->dnext) b->dnext->dprev = b->dprev; else sbi->bc_dirty_tail = b->dprev;
     b->flags &= ~BF_DIRTY;
+    g_cs_buffer.dirty--;
 }
 
 /* Takes b out of the cache and frees it. Unreferenced, not being read or written. */
@@ -106,6 +111,7 @@ static void destroy_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     lru_unlink(sbi, b);
     dirty_remove(sbi, b);
     sbi->bc_count--;
+    g_cs_buffer.count--;
     kfree(b->dep);
     kfree(b->data);
     kfree(b);
@@ -118,6 +124,7 @@ static void unhash_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     *pp = b->hnext;
     lru_unlink(sbi, b);
     sbi->bc_count--;
+    g_cs_buffer.count--;
 }
 
 /* Sleeps until something in the cache changes state. Entered and left with bc_lock held and interrupts off. */
@@ -131,6 +138,7 @@ static void evict_one_locked(struct ext2_sb_info *sbi) {
     for (struct ebuf *b = sbi->bc_lru_tail; b; b = b->lprev) {
         if (b->refs || (b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING))) continue;
         destroy_locked(sbi, b);
+        g_cs_buffer.evicted++;
         return;
     }
 }
@@ -153,6 +161,7 @@ static void insert_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     sbi->bc_hash[h] = b;
     lru_push(sbi, b);
     sbi->bc_count++;
+    g_cs_buffer.count++;
 }
 
 /* The buffer for blk with a reference; reads it unless `fresh`. */
@@ -166,6 +175,7 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
         b = find_locked(sbi, blk);
         if (b) {
             b->refs++;
+            g_cs_buffer.hits++;
             if (b != sbi->bc_lru_head) { lru_unlink(sbi, b); lru_push(sbi, b); }
             while (b->flags & BF_LOADING) wait_locked(sbi);
             if (b->flags & BF_ERROR) {                      /* the reader failed and unhashed it */
@@ -193,6 +203,7 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
     b = spare;
     b->refs = 1;
     b->flags = fresh ? 0 : BF_LOADING;
+    if (!fresh) g_cs_buffer.misses++;
     insert_locked(sbi, b);
     if (fresh) {
         memset(b->data, 0, sbi->bs);
@@ -247,6 +258,7 @@ struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end) 
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
     for (uint32_t k = n; k < have; k++) { kfree(run[k]->data); kfree(run[k]); }
     if (!n) return eb_get(sbi, blk);                        /* somebody else is reading it */
+    g_cs_buffer.misses++;                                   /* one for the row: the rest was not asked for yet */
     rc = ext2_dev_rw(sbi, blk, seg, n, false);
     if (rc && n > 1) {                                      /* a bad block further on must not fail the one that was asked for */
         fl = spinlock_acquire_irqsave(&sbi->bc_lock);
