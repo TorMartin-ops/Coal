@@ -2628,6 +2628,22 @@ __attribute__((naked)) static void sigreturn_trampoline(void) {
     __asm__ volatile ("movl $15, %eax\n\tsyscall");
 }
 
+/* A virtio port wakes a poller once for a whole piece of a large frame when it is told how much is missing: the host
+ * delivers 4 KiB at a time, and a wake-up for each was half of the cost of an upload. Other links have no such call. A
+ * recorded link sends no more than it has credit for, so nothing may wait for more there. */
+#define HVC_IOC_RCVLOWAT 0x4801
+#define RX_WAIT_MIN      8192
+#define RX_WAIT_MAX      65536
+static size_t rx_want = 1;
+
+static void want_input(size_t n) {
+    static int no_lowat;
+    n = n < RX_WAIT_MIN ? 1 : n > RX_WAIT_MAX ? RX_WAIT_MAX : n;
+    if (n == rx_want || no_lowat || rx_credit || vsock_lfd >= 0) return;
+    if (SYS3(SYS_IOCTL, 0, HVC_IOC_RCVLOWAT, n) < 0) { no_lowat = 1; return; }
+    rx_want = n;
+}
+
 static void link_error(const char *msg) {
     event_begin("link_error");
     put_kv_str("message", msg, slen(msg));
@@ -2639,6 +2655,7 @@ static void start_resync(const char *msg) {
     link_error(msg);
     resync = 1;
     rx_len = 0;
+    want_input(1);
     rx_deadline = now_ms() + RESYNC_QUIET_MS;
 }
 
@@ -2647,6 +2664,7 @@ static void send_hello(void);
 /* Takes what the link has and runs every complete frame. */
 static void link_input(void) {
     long room = (long)(MAX_FRAME + 5 - rx_len);
+    size_t missing = 1;
     long n = SYS3(SYS_READ, 0, rx + rx_len, room);
     if (n <= 0 && vsock_lfd >= 0) {            /* the host went away: wait for the next connection */
         if (vsock_accept() < 0) msleep(10);
@@ -2661,7 +2679,7 @@ static void link_input(void) {
     while (rx_len >= 4) {
         u32 len = (u32)rx[0] | (u32)rx[1] << 8 | (u32)rx[2] << 16 | (u32)rx[3] << 24;
         if (len > MAX_FRAME) return start_resync("frame too large");
-        if (rx_len < 4 + (size_t)len) break;
+        if (rx_len < 4 + (size_t)len) { missing = 4 + (size_t)len - rx_len; break; }
         u8 next = rx[4 + len];
         rx[4 + len] = 0;                       /* the parser wants a terminated string */
         if (len) dispatch((char *)rx + 4);
@@ -2670,6 +2688,7 @@ static void link_input(void) {
         rx_len -= 4 + len;
     }
     rx_deadline = rx_len ? now_ms() + FRAME_TIMEOUT_MS : 0;
+    want_input(missing);
 }
 
 static void clean_spill_dir(void) {
@@ -2766,7 +2785,10 @@ int main(int argc, char **argv) {
         reap_children();
         check_deadlines(now);
         ctx_check_deadlines(now);
-        if (rx_deadline && now >= rx_deadline) {
+        if (rx_deadline && now >= rx_deadline && rx_want > 1) {
+            want_input(1);                      /* less than that may have come: one more look before the frame is given up */
+            rx_deadline = now + RESYNC_QUIET_MS;
+        } else if (rx_deadline && now >= rx_deadline) {
             if (resync) resync = 0;
             else link_error("incomplete frame dropped");
             rx_len = 0; rx_deadline = 0;

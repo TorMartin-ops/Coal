@@ -157,6 +157,10 @@ bool vq_pending(const virtqueue_t *vq);
 /** Interrupt suppression: callbacks may stay off while a driver polls; enabling returns true if work arrived meanwhile. */
 void vq_disable_cb(virtqueue_t *vq);
 bool vq_enable_cb(virtqueue_t *vq);
+/** Asks for the interrupt only when n (1 or more) buffers that vq_get_buf() has not returned yet are done; without
+ *  EVENT_IDX every buffer still interrupts. More than are with the device: no interrupt until this is called again.
+ *  vq_get_buf() resets it to 1. Returns true when n are done already: no interrupt will come for them. */
+bool vq_delay_cb(virtqueue_t *vq, unsigned n);
 
 void  vq_set_priv(virtqueue_t *vq, void *priv);
 void *vq_priv(const virtqueue_t *vq);

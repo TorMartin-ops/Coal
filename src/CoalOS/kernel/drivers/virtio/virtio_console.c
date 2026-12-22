@@ -2,10 +2,15 @@
  * @file virtio_console.c
  * @brief virtio-console as /dev/hvc0: a byte stream in both directions, and optionally the kernel log.
  *
- * Port 0 (queue 0 receives, queue 1 transmits) is /dev/hvc0. Received bytes are copied
- * into a ring that read() drains; when the ring is full the current buffer is held back, which
- * stops the host from sending until the reader catches up. read() blocks, write() blocks while
- * every transmit buffer is with the device. "console=hvc0" on the command line sends kernel log
+ * Port 0 (queue 0 receives, queue 1 transmits) is /dev/hvc0. Received buffers wait in a list
+ * that read() copies from and hands back to the device; when all of them wait, the host cannot send
+ * until the reader catches up. read() blocks, write() blocks while every transmit buffer is with the
+ * device.
+ *
+ * Notifications and interrupts are VM exits under a hypervisor, and QEMU fills one 4 KiB buffer at a
+ * time, so 32 MiB used to cost 11,000 of each. Drained buffers are now given back half a queue at a time,
+ * a reader that knows how much is coming says so (HVC_IOC_RCVLOWAT) and is woken once for it, and
+ * a transmit completion interrupts only when a writer waits for the buffer. "console=hvc0" on the command line sends kernel log
  * lines through the emergency-write register.
  *
  * With MULTIPORT the device may also have port 1 (queues 4 and 5), which appears as /dev/vport0p1
@@ -18,6 +23,7 @@
 #define LOG_MODULE "virtio-console"
 
 #include <kernel/drivers/virtio/virtio.h>
+#include <kernel/drivers/virtio/virtio_console.h>
 #include <kernel/drivers/wait.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
@@ -50,18 +56,20 @@ struct ctl_msg {
 
 #define MAX_CONSOLES 2
 #define BUF_SIZE     4096
-#define RX_BUFS      8
+#define RX_BUFS      8                  /* a console is typed at; */
+#define VPORT_RX_BUFS 32                /* a port carries files: 128 KiB, of which a wake-up can bring half */
 #define TX_BUFS      8
-#define RING_SIZE    32768u             /* power of two */
 #define HVC_MAJOR    229
 
 typedef struct hvc {
     virtio_device_t *vdev;
     virtqueue_t *rxq, *txq;
-    uint8_t *ring;
-    uint32_t head, tail;                /* free running */
-    uint8_t *held;                      /* a received buffer that did not fit in the ring yet */
-    uint32_t held_len, held_off;
+    struct { uint8_t *b; uint32_t len; } full[VPORT_RX_BUFS];   /* received buffers that wait for read(), a ring */
+    unsigned nrx, first, nfull;         /* receive buffers in all; the oldest full one, and how many there are */
+    uint32_t off;                       /* bytes of the oldest that read() has taken */
+    size_t avail;                       /* bytes waiting in all of them */
+    unsigned unkicked;                  /* buffers back in the queue that the device has not been told of */
+    size_t lowat;                       /* poll() reports input when this many bytes wait (HVC_IOC_RCVLOWAT) */
     uint8_t *tx_free[TX_BUFS];
     unsigned ntx_free;
     drv_waitq_t rx_wait, tx_wait;
@@ -78,36 +86,61 @@ typedef struct hvc {
 static hvc_t *g_cons[MAX_CONSOLES];
 static unsigned g_ncons;
 
-/* Moves received data into the ring and hands drained buffers back to the device. IRQs off. */
-static void rx_pump(hvc_t *c) {
-    for (;;) {
-        if (!c->held) {
-            c->held = vq_get_buf(c->rxq, &c->held_len);
-            c->held_off = 0;
-            if (!c->held) break;
-            c->held_len = MIN(c->held_len, (uint32_t)BUF_SIZE);
-        }
-        uint32_t room = RING_SIZE - (c->head - c->tail), n = MIN(room, c->held_len - c->held_off);
-        for (uint32_t i = 0; i < n; i++) c->ring[c->head++ & (RING_SIZE - 1)] = c->held[c->held_off + i];
-        c->held_off += n;
-        if (c->held_off < c->held_len) break;                   /* ring full: keep the rest until read() drains it */
-        vq_add(c->rxq, &(vq_sg_t){ c->held, BUF_SIZE }, 0, 1, c->held);
-        c->held = NULL;
-    }
+/* Whether a poller should come: what it asked for is there, or as much as may wait here (the host's pieces can be small). */
+static bool rx_ready(const hvc_t *c) { return c->avail && (c->avail >= c->lowat || c->nfull >= c->nrx / 2); }
+
+/* Gives buffers back to the device once they are half of the queue. The device is never left without any: what it does not
+ * have waits for read(), which brings them here. IRQs off. */
+static void rx_refill(hvc_t *c) {
+    if (c->unkicked < c->nrx / 2) return;
+    c->unkicked = 0;
     vq_kick(c->rxq);
+}
+
+static void rx_give(hvc_t *c, uint8_t *b) {
+    if (vq_add(c->rxq, &(vq_sg_t){ b, BUF_SIZE }, 0, 1, b) == 0) c->unkicked++;
+}
+
+/* Takes what has arrived, and asks for the next interrupt when there can be enough for the reader: a buffer brings
+ * at most BUF_SIZE bytes, so fewer completions than these cannot be enough. IRQs off. */
+static void rx_pump(hvc_t *c) {
+    unsigned want;
+
+    do {
+        uint32_t len;
+        uint8_t *b;
+
+        while (c->nfull < c->nrx && (b = vq_get_buf(c->rxq, &len))) {
+            len = MIN(len, (uint32_t)BUF_SIZE);
+            if (!len) { rx_give(c, b); continue; }
+            c->full[(c->first + c->nfull) % c->nrx].b = b;
+            c->full[(c->first + c->nfull) % c->nrx].len = len;
+            c->nfull++;
+            c->avail += len;
+        }
+        rx_refill(c);
+        want = 1;
+        if (c->avail < c->lowat && c->nfull < c->nrx / 2)
+            want = MIN((unsigned)((c->lowat - c->avail + BUF_SIZE - 1) / BUF_SIZE), c->nrx / 2 - c->nfull);
+    } while (vq_delay_cb(c->rxq, want) && !vq_broken(c->rxq) && c->nfull < c->nrx);
 }
 
 static void rx_done(virtqueue_t *vq) {
     hvc_t *c = vq_priv(vq);
     rx_pump(c);
-    if (c->head != c->tail) drv_wake_all(&c->rx_wait);
+    if (rx_ready(c)) drv_wake_all(&c->rx_wait);
+}
+
+static void tx_collect(hvc_t *c) {
+    uint8_t *b;
+
+    while ((b = vq_get_buf(c->txq, NULL))) c->tx_free[c->ntx_free++] = b;
 }
 
 static void tx_done(virtqueue_t *vq) {
     hvc_t *c = vq_priv(vq);
-    uint8_t *b;
 
-    while ((b = vq_get_buf(vq, NULL))) c->tx_free[c->ntx_free++] = b;
+    tx_collect(c);
     drv_wake_all(&c->tx_wait);
 }
 
@@ -126,18 +159,33 @@ static void console_failed(virtio_device_t *d) {
 static ssize_t hvc_read(void *priv, void *buf, size_t len) {
     hvc_t *c = priv;
     uintptr_t fl = local_irq_save();
-    ssize_t rc = 0;
+    size_t done = 0;
+    int rc = 0;
 
-    while (c->head == c->tail && !vq_broken(c->rxq) && !(rc = drv_wait(&c->rx_wait))) { }
-    if (c->head == c->tail && vq_broken(c->rxq)) rc = -EIO;
-    if (rc == 0) {
-        size_t n = MIN(len, (size_t)(c->head - c->tail));
-        for (size_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = c->ring[c->tail++ & (RING_SIZE - 1)];
-        rc = (ssize_t)n;
-        rx_pump(c);                                            /* room was made: continue with a held buffer */
+    rx_pump(c);                                                /* also what has arrived without an interrupt */
+    while (!c->avail && !vq_broken(c->rxq) && !rc) {
+        c->lowat = 1;                                          /* a blocking read takes what comes */
+        rx_pump(c);
+        if (!c->avail) rc = drv_wait(&c->rx_wait);
     }
+    if (!c->avail && !rc) rc = -EIO;                           /* the device failed */
+    while (done < len && c->nfull) {
+        uint8_t *b = c->full[c->first].b;
+        size_t n = MIN(len - done, (size_t)(c->full[c->first].len - c->off));
+
+        memcpy((uint8_t *)buf + done, b + c->off, n);
+        done += n;
+        c->avail -= n;
+        c->off += (uint32_t)n;
+        if (c->off < c->full[c->first].len) break;
+        c->off = 0;
+        c->first = (c->first + 1) % c->nrx;
+        c->nfull--;
+        rx_give(c, b);
+    }
+    if (done) rx_pump(c);
     local_irq_restore(fl);
-    return rc;
+    return done ? (ssize_t)done : rc;
 }
 
 static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
@@ -148,6 +196,7 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
 
     while (done < len && !rc) {
         if (vq_broken(c->txq)) { rc = -EIO; break; }
+        tx_collect(c);
         while (done < len && c->ntx_free) {                    /* queue as much as there are buffers, then notify once */
             uint8_t *b = c->tx_free[--c->ntx_free];
             size_t n = MIN(len - done, (size_t)BUF_SIZE);
@@ -156,10 +205,32 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
             done += n;
         }
         vq_kick(c->txq);
-        if (done < len) rc = drv_wait(&c->tx_wait);
+        if (done < len) {                                      /* come back when half of the buffers, or all that are needed, are free */
+            unsigned need = (unsigned)MIN((len - done + BUF_SIZE - 1) / BUF_SIZE, (size_t)TX_BUFS / 2);
+
+            while (c->ntx_free < need && !vq_broken(c->txq) && !rc) {
+                if (!vq_delay_cb(c->txq, need - c->ntx_free)) rc = drv_wait(&c->tx_wait);
+                tx_collect(c);
+            }
+        }
     }
+    /* Nobody waits for the rest: the next write collects them. Only without a free buffer may somebody poll for one. */
+    if (c->ntx_free) vq_delay_cb(c->txq, TX_BUFS + 1);
+    else if (vq_delay_cb(c->txq, 1)) tx_collect(c);
     local_irq_restore(fl);
     return done ? (ssize_t)done : rc;
+}
+
+static int hvc_ioctl(void *priv, uint32_t cmd, void *arg) {
+    hvc_t *c = priv;
+    uintptr_t fl;
+
+    if (cmd != HVC_IOC_RCVLOWAT) return -ENOTTY;
+    fl = local_irq_save();
+    c->lowat = MIN(MAX((size_t)(uintptr_t)arg, (size_t)1), (size_t)c->nrx / 2 * BUF_SIZE);
+    rx_pump(c);
+    local_irq_restore(fl);
+    return 0;
 }
 
 static uint64_t hvc_poll_seq(void *priv) { return __atomic_load_n(&((hvc_t *)priv)->rx_wait.gen, __ATOMIC_RELAXED); }
@@ -167,7 +238,7 @@ static uint64_t hvc_poll_seq(void *priv) { return __atomic_load_n(&((hvc_t *)pri
 static uint32_t hvc_poll(void *priv) {
     hvc_t *c = priv;
     uintptr_t fl = local_irq_save();
-    uint32_t ev = (c->head != c->tail ? POLLIN : 0) | (c->ntx_free ? POLLOUT : 0);
+    uint32_t ev = (rx_ready(c) ? POLLIN : 0) | (c->ntx_free ? POLLOUT : 0);
     local_irq_restore(fl);
     return ev;
 }
@@ -189,16 +260,17 @@ static bool console_requested(const char *name) {
     return false;
 }
 
-/* One port's queues, ring and buffers; rx is queue `rx_index`, tx the next. NULL when the device lacks the queues. */
-static hvc_t *port_create(virtio_device_t *d, unsigned rx_index) {
+/* One port's queues and buffers; rx is queue `rx_index`, tx the next. NULL when the device lacks the queues. */
+static hvc_t *port_create(virtio_device_t *d, unsigned rx_index, unsigned nrx) {
     hvc_t *c = kmalloc(sizeof(*c));
     if (!c) return NULL;
     memset(c, 0, sizeof(*c));
     c->vdev = d;
-    c->ring = kmalloc(RING_SIZE);
-    c->rxq = virtio_queue_create(d, rx_index, RX_BUFS, rx_done);
+    c->lowat = 1;
+    c->rxq = virtio_queue_create(d, rx_index, nrx, rx_done);
     c->txq = virtio_queue_create(d, rx_index + 1, TX_BUFS, tx_done);
-    if (!c->ring || !c->rxq || !c->txq) return NULL;
+    if (!c->rxq || !c->txq) return NULL;
+    c->nrx = MIN(nrx, vq_free(c->rxq));                        /* the device may offer a shorter queue */
     vq_set_priv(c->rxq, c);
     vq_set_priv(c->txq, c);
     for (unsigned i = 0; i < TX_BUFS; i++) {
@@ -206,7 +278,7 @@ static hvc_t *port_create(virtio_device_t *d, unsigned rx_index) {
         if (!b) return NULL;
         c->tx_free[c->ntx_free++] = b;
     }
-    for (unsigned i = 0; i < RX_BUFS; i++) {
+    for (unsigned i = 0; i < c->nrx; i++) {
         uint8_t *b = kmalloc(BUF_SIZE);
         if (!b) return NULL;
         vq_add(c->rxq, &(vq_sg_t){ b, BUF_SIZE }, 0, 1, b);
@@ -280,22 +352,22 @@ static void multiport_setup(hvc_t *c, unsigned index) {
         c->ctl_free[c->nctl_free++] = m;
     }
     if (max_ports <= VPORT_ID) return;
-    hvc_t *p = port_create(d, 2 * (VPORT_ID + 1));
+    hvc_t *p = port_create(d, 2 * (VPORT_ID + 1), VPORT_RX_BUFS);
     if (!p) return;
     strcpy(p->name, "vport0p1");
     p->name[5] = (char)('0' + index);
-    p->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, p, (HVC_MAJOR << 8) | (VPORT_MINOR + index), hvc_poll, hvc_poll_seq, NULL, NULL };
+    p->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, p, (HVC_MAJOR << 8) | (VPORT_MINOR + index), hvc_poll, hvc_poll_seq, NULL, NULL };
     c->vport = p;
 }
 
 static int console_probe(virtio_device_t *d) {
     if (g_ncons == MAX_CONSOLES) return -1;
-    hvc_t *c = port_create(d, 0);
+    hvc_t *c = port_create(d, 0, RX_BUFS);
     if (!c) return -1;
 
     strcpy(c->name, "hvc0");
     c->name[3] = (char)('0' + g_ncons);
-    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, NULL, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq, NULL, NULL };
+    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq, NULL, NULL };
     if (devfs_register_char(c->name, &c->ops) != 0) return -1;
     if (virtio_has(d, F_MULTIPORT)) multiport_setup(c, g_ncons);
     g_cons[g_ncons++] = c;

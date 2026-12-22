@@ -173,6 +173,12 @@ bool vq_enable_cb(virtqueue_t *vq) {
     return vq_pending(vq);
 }
 
+bool vq_delay_cb(virtqueue_t *vq, unsigned n) {
+    if (vq->event_idx) used_event(vq) = (uint16_t)(vq->last_used + n - 1);
+    mb();                                   /* as in vq_enable_cb */
+    return (uint16_t)(vq->used->idx - vq->last_used) >= n;
+}
+
 void vq_set_priv(virtqueue_t *vq, void *priv) { vq->priv = priv; }
 void *vq_priv(const virtqueue_t *vq) { return vq->priv; }
 virtio_device_t *vq_device(const virtqueue_t *vq) { return vq->vdev; }
