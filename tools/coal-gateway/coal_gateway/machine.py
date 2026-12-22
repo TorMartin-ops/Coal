@@ -325,8 +325,9 @@ class Machine:
                    "-pidfile", self._p("qemu.pid"),
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
-                   "-nic", "none" if micro else nic_arg()] + accel
+                   "-nic", nic_arg()] + accel
             if micro:
+                cmd[cmd.index("-nic") + 1] = "none"                  # no PCI for the e1000; less than "restricted" gives
                 cmd += ["-nodefaults", "-no-user-config", "-global", "virtio-mmio.force-legacy=false"]
             link = "unix:" + com2
             self.fallback_link, self.link_file, self.link_kind = None, LINK_FILE, "com2"
@@ -353,7 +354,7 @@ class Machine:
             try:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=qemu_child_setup(small_pages=forkable), start_new_session=True, env=vmfork.shim_env(qemu))
+                                             preexec_fn=qemu_child_setup(small_pages=forkable and "kvm" in accel), start_new_session=True, env=vmfork.shim_env(qemu))
             except OSError:
                 self._release_slot()
                 raise
@@ -639,7 +640,8 @@ PR_SET_PDEATHSIG, PR_SET_THP_DISABLE = 1, 41
 def qemu_child_setup(small_pages):
     """What QEMU's process does before it becomes QEMU: ask for SIGKILL if this server dies without cleanup and, with
     small_pages, for no transparent huge pages. Those round QEMU's heap and the screen's memory up to 2 MiB pieces; a VM whose
-    RAM is a file on tmpfs gains nothing from them. A VM with ordinary RAM keeps them."""
+    RAM is a file on tmpfs gains nothing from them under KVM. A VM with ordinary RAM keeps them, and so does TCG, whose translation
+    buffer is faster with them."""
     def setup():
         try:
             libc = ctypes.CDLL("libc.so.6", use_errno=True)

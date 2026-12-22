@@ -57,6 +57,9 @@ class Microvm(unittest.TestCase):
     def started(self, m=None, **kw):
         """(machine, QEMU's arguments) of a boot: the stub QEMU notes them and exits."""
         m = m or Machine()
+        for old in (self.argv, self.argv + ".state"):
+            if os.path.exists(old):
+                os.unlink(old)
         with self.assertRaises(ToolError) as e:
             m.boot(timeout=5, **kw)
         self.assertIn("exited", str(e.exception))
@@ -116,8 +119,11 @@ class Microvm(unittest.TestCase):
     def test_no_huge_pages_for_a_vm_with_its_ram_in_a_file(self):
         if "THP_enabled" not in open("/proc/self/status").read():
             self.skipTest("this kernel does not show THP_enabled")
-        for forkable, want in ((True, ["0"]), (False, ["1"])):
-            with self.subTest(forkable=forkable), mock.patch.object(machine_mod.vmfork, "make_overlay", lambda base, top: top):
+        self.stub("qemu-system-x86_64-microvm")
+        for accel, forkable, want in (("kvm", True, ["0"]), ("kvm", False, ["1"]), ("tcg", True, ["1"])):
+            with self.subTest(accel=accel, forkable=forkable), mock.patch.dict(os.environ, {"COAL_ACCEL": accel}), \
+                    mock.patch.object(machine_mod, "kvm_usable", lambda: True), \
+                    mock.patch.object(machine_mod.vmfork, "make_overlay", lambda base, top: top):
                 self.started(forkable=forkable)
                 with open(self.argv + ".state") as f:
                     self.assertEqual(json.load(f)[0], want)
