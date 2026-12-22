@@ -176,7 +176,7 @@ struct ext2_sb_info {
     struct ebuf *bc_first_head, *bc_first_tail; /* new blocks whose first version is not on the disk yet (eb_first) */
     struct ebuf_hold *bc_holds;                 /* parts of blocks that the disk must see change late (eb_hold) */
     uint32_t    bc_seq;                         /* flushes begun: an inode made since the last one is not on the disk */
-    uint8_t    *bc_image;                       /* one block for eb_write_first when there is no memory for more */
+    uint8_t    *bc_image;                       /* a block of zeros and room for first sectors (write_first) */
     uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
     bool        bc_flushing;                    /* one flush at a time */
     uint32_t    wr_active;                      /* data writes between eb_writers_enter and eb_writers_leave */

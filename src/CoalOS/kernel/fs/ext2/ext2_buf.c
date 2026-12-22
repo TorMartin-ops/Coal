@@ -34,6 +34,7 @@
 #define EB_PRIO(d) ((d) >> 30)  /* 0 keeps the bitmaps tidy, 1 an ordinary ordering, 2 protects data from being lost */
 #define BC_KEEP_SHARE 16u       /* buffers for 1/16 of low memory go only when no file page is left to go */
 #define EB_AHEAD   16u          /* blocks that one miss in an inode table reads (64 KiB with 4 KiB blocks) */
+#define FIRST_BYTES 28672u      /* first sectors of new blocks: 56 to a batch (write_first) */
 #define EB_RUN     32u          /* neighbouring blocks that a flush writes with one command */
 
 struct cachestat g_cs_buffer;
@@ -195,7 +196,8 @@ static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
 
 void eb_cache_start(struct ext2_sb_info *sbi) {
     sbi->bc_keep = (uint32_t)((uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_KEEP_SHARE / sbi->bs);
-    if (!sbi->bc_image) sbi->bc_image = kmalloc(sbi->bs);   /* without it new blocks are written at once (eb_first) */
+    sbi->bc_image = kmalloc(sbi->bs + FIRST_BYTES);         /* without it new blocks are written at once (eb_first) */
+    if (sbi->bc_image) memset(sbi->bc_image, 0, sbi->bs);
     sbi->bc_reclaim = (struct reclaimer){ .oldest = reclaim_oldest, .shrink = reclaim_shrink, .ctx = sbi };
     reclaimer_register(&sbi->bc_reclaim);
 }
@@ -461,10 +463,11 @@ int eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind) {
     return later ? 0 : eb_write_now(sbi, b);
 }
 
-static void first_image(const struct ext2_sb_info *sbi, const struct ebuf *b, uint8_t *to) {
+/* The first sector of the empty form of b; everything behind it is zero. */
+static void first_sector(const struct ext2_sb_info *sbi, const struct ebuf *b, uint8_t *to) {
     struct ext2_dirent *de = (struct ext2_dirent *)to;
 
-    memset(to, 0, sbi->bs);
+    memset(to, 0, sbi->disk->blk_dev.sector_size);
     if (b->first == EB_FIRST_DIR) de->rec_len = (uint16_t)sbi->bs;
     if (b->first != EB_FIRST_DOTS) return;
     memcpy(to, b->data, EXT2_DIR_REC_LEN(1) + EXT2_DIR_REC_LEN(2));     /* these two entries never move */
@@ -472,58 +475,57 @@ static void first_image(const struct ext2_sb_info *sbi, const struct ebuf *b, ui
     de->rec_len = (uint16_t)(sbi->bs - EXT2_DIR_REC_LEN(1));
 }
 
-/* Writes the first version of the blocks on the list. The caller has set bc_flushing, so the list does not grow; a block
- * that is freed meanwhile leaves it. Not yet on the disk when this returns: the caller flushes the disk. */
+/* Writes the first version of the blocks on the list, from memory that was set aside at mount: first sectors, and one block
+ * of zeros that all of them share. The caller has set bc_flushing, so the list does not grow; a block that is freed
+ * meanwhile leaves it. Not yet on the disk when this returns: the caller flushes the disk. */
 static int write_first(struct ext2_sb_info *sbi) {
-    struct ebuf **set = kmalloc(BLK_BATCH_MAX * sizeof(*set)), *one;
-    uint8_t **img = kmalloc(BLK_BATCH_MAX * sizeof(*img)), *spare = sbi->bc_image;
-    uint32_t sectors = sbi->bs / sbi->disk->blk_dev.sector_size, have = 0;
+    uint32_t ss = sbi->disk->blk_dev.sector_size, rest = sbi->bs / ss - 1, cap = MIN(FIRST_BYTES / ss, BLK_BATCH_MAX);
+    uint8_t *heads = sbi->bc_image + sbi->bs;
     int result = 0;
 
-    if (set && img)
-        while (have < BLK_BATCH_MAX && (img[have] = kmalloc(sbi->bs)) != NULL) have++;
-    if (!have) { kfree(set); kfree(img); set = NULL; img = NULL; }
     for (;;) {
-        struct ebuf **s = set ? set : &one;
-        uint8_t **im = img ? img : &spare;
-        uint32_t cap = have ? have : 1, n = 0;
-        blk_batch_t batch = { 0 };
+        struct ebuf *set[BLK_BATCH_MAX];
         blk_seg_t seg[EB_RUN];
+        blk_batch_t batch = { 0 };
+        uint32_t n = 0;
         uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
         int rc;
 
         for (struct ebuf *b = sbi->bc_first_head; b && n < cap; b = b->fnext) {
             b->refs++;
             b->flags |= BF_WRITING;
-            first_image(sbi, b, im[n]);
-            s[n++] = b;
+            first_sector(sbi, b, heads + n * ss);
+            set[n++] = b;
         }
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
         if (!n) break;
         for (uint32_t k = 0, nr; k < n; k += nr) {          /* directories made one after the other are often neighbours */
-            for (nr = 0; nr < EB_RUN && k + nr < n && s[k + nr]->blk == s[k]->blk + nr; nr++) seg[nr] = (blk_seg_t){ im[k + nr], sectors };
-            ext2_dev_start(sbi, &batch, s[k]->blk, seg, nr, true);
+            uint32_t ns = 0;
+
+            for (nr = 0; ns + 2 <= EB_RUN && k + nr < n && set[k + nr]->blk == set[k]->blk + nr; nr++) {
+                seg[ns++] = (blk_seg_t){ heads + (k + nr) * ss, 1 };
+                if (rest) seg[ns++] = (blk_seg_t){ sbi->bc_image, rest };
+            }
+            ext2_dev_start(sbi, &batch, set[k]->blk, seg, ns, true);
         }
         rc = disk_batch_wait(sbi->disk, &batch);
         for (uint32_t k = 0; rc && k < n; k++) {            /* one bad block must not cost the others: each on its own */
-            seg[0] = (blk_seg_t){ im[k], sectors };
-            if (!ext2_dev_rw(sbi, s[k]->blk, seg, 1, true)) continue;
-            LOG_ERROR("new block %u could not be written", s[k]->blk);
+            seg[0] = (blk_seg_t){ heads + k * ss, 1 };
+            seg[1] = (blk_seg_t){ sbi->bc_image, rest };
+            if (!ext2_dev_rw(sbi, set[k]->blk, seg, rest ? 2 : 1, true)) continue;
+            LOG_ERROR("new block %u could not be written", set[k]->blk);
             result = -EIO;                                  /* given up, like file data that cannot be written */
         }
         fl = spinlock_acquire_irqsave(&sbi->bc_lock);
         for (uint32_t k = 0; k < n; k++) {
-            s[k]->flags &= ~BF_WRITING;
-            first_remove(sbi, s[k]);
-            s[k]->refs--;
-            settle(sbi, s[k]);
+            set[k]->flags &= ~BF_WRITING;
+            first_remove(sbi, set[k]);
+            set[k]->refs--;
+            settle(sbi, set[k]);
         }
         drv_wake_queue(&sbi->bc_wq);
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
     }
-    for (uint32_t k = 0; k < have; k++) kfree(img[k]);
-    kfree(img);
-    kfree(set);
     return result;
 }
 
