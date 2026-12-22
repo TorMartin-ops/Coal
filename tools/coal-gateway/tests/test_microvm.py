@@ -13,7 +13,12 @@ from coal_gateway import machine as machine_mod, tools  # noqa: E402
 from coal_gateway.errors import ToolError  # noqa: E402
 from coal_gateway.machine import Machine  # noqa: E402
 
-STUB = "#!%s\nimport json, os, sys\njson.dump(sys.argv, open(%r, 'w'))\nsys.exit(3)\n"
+STUB = """#!%s
+import json, os, re, sys
+json.dump(sys.argv, open(%r, "w"))
+json.dump([re.findall(r"THP_enabled:\\s*(\\d)", open("/proc/self/status").read()), os.environ.get("LD_PRELOAD"), os.environ.get("COAL_TRIM_MS")], open(%r, "w"))
+sys.exit(3)
+"""
 
 
 class Microvm(unittest.TestCase):
@@ -35,7 +40,7 @@ class Microvm(unittest.TestCase):
     def stub(self, name):
         path = os.path.join(self.dir, name)
         with open(path, "w") as f:
-            f.write(STUB % (sys.executable, self.argv))
+            f.write(STUB % (sys.executable, self.argv, self.argv + ".state"))
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
     def started(self, m=None, **kw):
@@ -92,6 +97,15 @@ class Microvm(unittest.TestCase):
             m.screen()
         with self.assertRaisesRegex(ToolError, "coal_kernel_log"):
             tools.coal_keys(tools.Call(m, "r"), {"text": "x"})
+
+    def test_no_huge_pages_for_a_vm_with_its_ram_in_a_file(self):
+        if "THP_enabled" not in open("/proc/self/status").read():
+            self.skipTest("this kernel does not show THP_enabled")
+        for forkable, want in ((True, ["0"]), (False, ["1"])):
+            with self.subTest(forkable=forkable), mock.patch.object(machine_mod.vmfork, "make_overlay", lambda base, top: top):
+                self.started(forkable=forkable)
+                with open(self.argv + ".state") as f:
+                    self.assertEqual(json.load(f)[0], want)
 
     def test_an_unknown_machine_is_an_error(self):
         os.environ["COAL_MACHINE"] = "q36"

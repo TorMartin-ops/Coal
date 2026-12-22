@@ -304,7 +304,7 @@ def start_child(machine, frozen, index, kind="fork"):
 def spawn_child(machine, frozen, index, kind="fork"):
     """Starts the child's QEMU, paused and waiting for its state. Call it from the thread that lives as long as the
     gateway: QEMU dies with the thread that started it (PR_SET_PDEATHSIG is per thread)."""
-    from .machine import Machine, _die_with_parent, _drain
+    from .machine import Machine, _drain, qemu_child_setup
     import collections
     import threading
     t0 = time.monotonic()
@@ -328,7 +328,7 @@ def spawn_child(machine, frozen, index, kind="fork"):
     child.link_file, child.link_name = machine.link_file, machine.link_name      # the clone's agentd is on the same link
     child.ws_override = "%s-%s%d" % (machine.workspace_id, kind[0], index)
     child.proc = subprocess.Popen(qemu_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                  preexec_fn=_die_with_parent, start_new_session=True, env=env)
+                                  preexec_fn=qemu_child_setup(small_pages=True), start_new_session=True, env=env)
     child.qemu_stderr = collections.deque(maxlen=20)
     child.stderr_thread = threading.Thread(target=_drain, args=(child.proc.stderr, child.qemu_stderr), daemon=True)
     child.stderr_thread.start()

@@ -353,7 +353,7 @@ class Machine:
             try:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=_die_with_parent, start_new_session=True)
+                                             preexec_fn=qemu_child_setup(small_pages=forkable), start_new_session=True)
             except OSError:
                 self._release_slot()
                 raise
@@ -633,12 +633,22 @@ def _drain(pipe, lines):
         lines.append(raw.decode("utf-8", "replace").rstrip())
 
 
-def _die_with_parent():
-    """Child setup: QEMU gets SIGKILL if this server dies without cleanup."""
-    try:
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)
-    except (OSError, AttributeError):
-        pass
+PR_SET_PDEATHSIG, PR_SET_THP_DISABLE = 1, 41
+
+
+def qemu_child_setup(small_pages):
+    """What QEMU's process does before it becomes QEMU: ask for SIGKILL if this server dies without cleanup and, with
+    small_pages, for no transparent huge pages. Those round QEMU's heap and the screen's memory up to 2 MiB pieces; a VM whose
+    RAM is a file on tmpfs gains nothing from them. A VM with ordinary RAM keeps them."""
+    def setup():
+        try:
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+            if small_pages:
+                libc.prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0)
+        except (OSError, AttributeError):
+            pass
+    return setup
 
 
 def _read_until(s, marker):
