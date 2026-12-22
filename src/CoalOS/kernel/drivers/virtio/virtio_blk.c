@@ -348,7 +348,7 @@ static int blk_probe(virtio_device_t *d) {
     b->read_only = virtio_has(d, F_RO);
     b->flush = virtio_has(d, F_FLUSH);
 
-    b->vq = virtio_queue_create(d, 0, 128, blk_done);
+    b->vq = virtio_queue_create(d, 0, 256, blk_done);
     if (!b->vq) { kfree(b); return -1; }
     vq_set_priv(b->vq, b);
     g_disks[idx] = b;

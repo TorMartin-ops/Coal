@@ -102,6 +102,7 @@ void drv_wake_queue(void *q) { (void)q; }
 void yield(void) { no_block("yield"); }
 
 void *kmalloc(size_t n) { return malloc(n); }
+void *kmalloc_spare(size_t n) { return kmalloc(n); }
 void kfree(void *p) { free(p); }
 unsigned long timer_uptime_ms(void) { return 0; }      /* reclaim waits for other CPUs with these two: there are none */
 void ipi_poll(void) { }

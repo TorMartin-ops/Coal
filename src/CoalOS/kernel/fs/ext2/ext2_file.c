@@ -61,11 +61,13 @@ struct io {
     bool write;
     int rc;
     blk_batch_t *batch;                 /* set: the commands go out together and io_wait() waits for them */
+    unsigned more, cur;                 /* batches behind batch[0] that go out with it, and the one being filled */
 };
 
 static void io_flush(struct io *io) {
+    if (io->batch && io->batch[io->cur].n == BLK_BATCH_MAX && io->cur < io->more) io->cur++;
     if (io->ns && !io->rc)
-        io->rc = io->batch ? ext2_dev_start(io->sbi, io->batch, io->start, io->seg, io->ns, io->write)
+        io->rc = io->batch ? ext2_dev_start(io->sbi, &io->batch[io->cur], io->start, io->seg, io->ns, io->write)
                            : ext2_dev_rw(io->sbi, io->start, io->seg, io->ns, io->write);
     io->ns = 0;
 }
@@ -73,7 +75,9 @@ static void io_flush(struct io *io) {
 /* Sends what is collected and waits for every command of the batch; the memory may be let go afterwards. */
 static void io_wait(struct io *io) {
     io_flush(io);
-    if (io->batch && disk_batch_wait(io->sbi->disk, io->batch) && !io->rc) io->rc = -EIO;
+    for (unsigned k = 0; io->batch && k <= io->cur; k++)
+        if (disk_batch_wait(io->sbi->disk, &io->batch[k]) && !io->rc) io->rc = -EIO;
+    io->cur = 0;
 }
 
 /* One block of memory goes to or comes from disk block pb; neighbours on disk share a command. */
@@ -236,8 +240,8 @@ static int flush_inode(struct inode *i) {
  * Write-back and deletion. Write-back holds a reference to every file of the command while the disk works. A file
  * that loses its last name and its last user in that time would otherwise be deleted by write-back's own iput, after
  * the command: unlink() or close() would have returned with the file's blocks and inode still in use, and a statfs,
- * or a write on a full volume, right behind it would not see the space (with forty files in one command, forty
- * deleted files at a time). So the references are told apart: write-back marks the files it holds (wb_held, and
+ * or a write on a full volume, right behind it would not see the space (with all the files of one submit, up to
+ * a hundred and sixty at a time). So the references are told apart: write-back marks the files it holds (wb_held, and
  * wb_pick while it is still taking the reference), and whoever gives up a reference to a file without names
  * (ext2_put_deleted, called with no locks) first waits until write-back has let go of it. The mark and the count
  * change together under wb_lock on both sides, so of the two the deleter is always the last and does the deletion
@@ -245,16 +249,38 @@ static int flush_inode(struct inode *i) {
 
 #define WB_PAGES  64u
 #define WB_INODES 40u
+#define WB_LARGE  4u                                        /* so many times as much while memory is not short: a megabyte */
+#define WB_BATCHES 2u                                       /* ... and commands of small files for more than one batch */
 
 struct wb {
     struct io io;
-    blk_batch_t batch;                                      /* the commands of one submit go out together */
-    pc_page_t *pg[WB_PAGES];
-    struct inode *ino[WB_INODES];                           /* locked and referenced; the last one is being collected */
+    pc_page_t **pg;
+    struct inode **ino;                                     /* locked and referenced; the last one is being collected */
+    unsigned max_pages, max_inodes;
     unsigned np, ni;
     size_t total;                                           /* pages taken so far */
     int result;
+    blk_batch_t batch[];                                    /* the commands of one submit go out together */
 };
+
+/* Every submit is a notification, an interrupt and a wait. Write-back must also work when memory is short: then a small one. */
+static struct wb *wb_new(struct ext2_sb_info *sbi) {
+    for (unsigned scale = WB_LARGE; scale; scale = scale > 1 ? 1 : 0) {
+        unsigned nb = scale > 1 ? WB_BATCHES : 1;
+        size_t head = sizeof(struct wb) + nb * sizeof(blk_batch_t), size = head + scale * (WB_PAGES + WB_INODES) * sizeof(void *);
+        struct wb *wb = scale > 1 ? kmalloc_spare(size) : kmalloc(size);
+
+        if (!wb) continue;
+        memset(wb, 0, head);
+        wb->max_pages = scale * WB_PAGES;
+        wb->max_inodes = scale * WB_INODES;
+        wb->pg = (pc_page_t **)((char *)wb + head);
+        wb->ino = (struct inode **)(wb->pg + wb->max_pages);
+        wb->io = (struct io){ .sbi = sbi, .write = true, .batch = wb->batch, .more = nb - 1 };
+        return wb;
+    }
+    return NULL;
+}
 
 /* A reference for write-back of the volume, announced by number before the inode is looked up. */
 static int wb_iget(struct ext2_sb_info *sbi, uint32_t ino, struct inode **out) {
@@ -330,7 +356,7 @@ static void wb_inode(struct wb *wb, struct inode *i) {
 
         if (!p) continue;
         if (!p->dirty) { pc_put(p); continue; }
-        if (wb->np == WB_PAGES) wb_submit(wb, true);
+        if (wb->np == wb->max_pages) wb_submit(wb, true);
         pc_mark_clean(p);                                   /* a racing write dirties it again */
         wb->pg[wb->np++] = p;
         wb->total++;
@@ -346,14 +372,9 @@ static void wb_inode(struct wb *wb, struct inode *i) {
 }
 
 static int writeback_all(struct ext2_sb_info *sbi, size_t limit) {
-    struct wb *wb;
+    struct wb *wb = wb_new(sbi);
 
-    wb = kmalloc(sizeof(*wb));
     if (!wb) return -ENOMEM;
-    memset(wb, 0, sizeof(*wb));
-    wb->io.sbi = sbi;
-    wb->io.write = true;
-    wb->io.batch = &wb->batch;
     for (;;) {
         pc_page_t *p = pc_first_dirty(sbi);
         struct inode *i;
@@ -369,7 +390,7 @@ static int writeback_all(struct ext2_sb_info *sbi, size_t limit) {
             pc_drop(sbi, ino, idx, idx + 1);
             continue;
         }
-        if (wb->ni == WB_INODES || !mutex_trylock(&i->lock)) {
+        if (wb->ni == wb->max_inodes || !mutex_trylock(&i->lock)) {
             wb_submit(wb, false);
             mutex_lock(&i->lock);
         }
