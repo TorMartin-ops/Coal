@@ -374,6 +374,17 @@ class ProtocolCases:
         self.c.request("fs.write", path=p, data=frames.Raw(b"tail"), append=True)
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=98304)["data"]), bytes(range(256)) * 300 + b"tail")
 
+    def test_command_output_is_escaped_byte_for_byte(self):
+        words = [b"plain", b'a"b', b"back\\slash", b"tab\there", b"\x01\x1f\x7f", "\u00e5\u20ac\U0001f600".encode(), b"\r\n", b"12345678", b"",
+                 b"\xff\xfe", b"1234567\"", b"\x8012345678"]
+        data = b"".join(b" " * (i % 9) + w for i, w in enumerate(words * 40))
+        p = self.dir + "/escape"
+        self.c.request("fs.write", path=p, data=frames.Raw(data), more=False, offset=0)
+        r = self.c.request("exec", cmd="cat " + p, head=65536, tail=0)
+        self.assertEqual(r["stdout"]["text"], data.decode("utf-8", "replace"))
+        r = self.c.request("exec", cmd="cat " + p, head=0, tail=100)               # the end, out of a ring that has wrapped
+        self.assertTrue(r["stdout"]["text"].endswith(data[-60:].decode("utf-8", "replace")), r["stdout"]["text"])
+
     def test_raw_data_that_does_not_match_its_frame_is_refused(self):
         p = self.dir + "/raw-bad"
         for n, tail in ((3, b"\0ab"), (3, b"\0abcd"), (3, b"abc"), (3, b""), (0, b""), (2147483647, b"\0abc"), (3, b"xabc")):

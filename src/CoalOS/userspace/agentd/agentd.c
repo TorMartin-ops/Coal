@@ -96,13 +96,20 @@ static int seq(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* Copies forwards, so it also moves data down inside one buffer (d below s). */
+/* Copies forwards, so it also moves data down inside one buffer (d below s). Words first: what is left in the link buffer
+ * behind a frame is moved here, up to a whole chunk of an upload. */
 static void mcopy(void *d, const void *s, size_t n) {
+    size_t w = n >= 32 ? n >> 3 : 0;
+    n -= w << 3;
+    if (w) __asm__ volatile ("rep movsq" : "+D"(d), "+S"(s), "+c"(w) : : "memory");
     char *dd = d; const char *ss = s;
     while (n--) *dd++ = *ss++;
 }
 
 static void mzero(void *d, size_t n) {
+    size_t w = n >> 3;
+    n &= 7;
+    __asm__ volatile ("rep stosq" : "+D"(d), "+c"(w) : "a"(0ul) : "memory");
     char *dd = d;
     while (n--) *dd++ = 0;
 }
@@ -411,12 +418,24 @@ static size_t utf8_len(const u8 *s, size_t n) {
     return len;
 }
 
-/* Escape n bytes as the inside of a JSON string; invalid UTF-8 becomes U+FFFD. False if clipped for space. */
+/* Escape n bytes as the inside of a JSON string; invalid UTF-8 becomes U+FFFD. False if clipped for space. Eight bytes at a
+ * time while they stand for themselves (printable ASCII but the quote and the backslash): the output of a command goes
+ * through here, and a character at a time it cost more than starting the command. */
 static int put_jstr(const char *s, size_t n) {
+    typedef u64 __attribute__((may_alias, aligned(1))) word;
     static const char hex[] = "0123456789abcdef";
+    const u64 ones = 0x0101010101010101ull, highs = 0x8080808080808080ull;
     for (size_t i = 0; i < n; i++) {
+        if (olen + 8 + OUT_RESERVE > OUT_CAP) return 0;
+        if (i + 8 <= n) {
+            u64 v = *(const word *)(s + i), q = v ^ ones * '"', b = v ^ ones * '\\';
+            u64 stop = (v | ((v - ones * 0x20) & ~v) | ((q - ones) & ~q) | ((b - ones) & ~b)) & highs;
+            size_t k = stop ? (size_t)__builtin_ctzll(stop) >> 3 : 8;      /* the lowest mark is exact, others may not be */
+            *(word *)(out + olen) = v;
+            olen += k; i += k;
+            if (k == 8) { i--; continue; }
+        }
         u8 c = (u8)s[i];
-        if (olen + 6 + OUT_RESERVE > OUT_CAP) return 0;
         if (c >= 0x80) {
             size_t len = utf8_len((const u8 *)s + i, n - i);
             if (!len) puts_("\\ufffd");
@@ -424,12 +443,10 @@ static int put_jstr(const char *s, size_t n) {
             if (len) i += len - 1;
             continue;
         }
-        if (c == '"' || c == '\\') { put('\\'); put((char)c); }
-        else if (c == '\n') puts_("\\n");
-        else if (c == '\r') puts_("\\r");
-        else if (c == '\t') puts_("\\t");
+        char e = c == '\n' ? 'n' : c == '"' || c == '\\' ? (char)c : c == '\t' ? 't' : c == '\r' ? 'r' : 0;
+        if (e) { out[olen] = '\\'; out[olen + 1] = e; olen += 2; }
         else if (c < 0x20) { puts_("\\u00"); put(hex[c >> 4]); put(hex[c & 15]); }
-        else put((char)c);
+        else out[olen++] = (char)c;
     }
     return 1;
 }
@@ -1083,7 +1100,12 @@ static void put_stream(const char *name, struct stream *s) {
         if ((((u8)s->tail[(start + k) % s->T]) & 0xC0) != 0x80) break;
         skip++;
     }
-    for (u32 k = skip; k < tlen; k++) text_buf[n++] = s->tail[(start + k) % s->T];
+    if (tlen > skip) {                                   /* the ring in order: up to its end, then from its beginning */
+        u32 from = (start + skip) % s->T, k = umin(tlen - skip, s->T - from);
+        mcopy(text_buf + n, s->tail + from, k);
+        mcopy(text_buf + n + k, s->tail, tlen - skip - k);
+        n += tlen - skip;
+    }
     returned = hlen + (tlen - skip);
 
     puts_(",\""); puts_(name); puts_("\":{\"text\":\"");
