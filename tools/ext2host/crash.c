@@ -2,6 +2,7 @@
  * or mounts an image and checks it against a manifest.
  *   ext2crash run IMG LOG SEED ROUNDS [MIDSYNC]   events on stdout, the write log in blklogwrites format in LOG;
  *                                         MIDSYNC = N: a sync after about one write in N (ext2_crash_workload.h)
+ *   ext2crash replace IMG LOG SEED OPS FSYNC EVERY   files replaced by rename (replace_run)
  *   ext2crash waits IMG   how often a few workloads wait for the disk (waits_run)
  *   ext2crash verify IMG MANIFEST ROOT    exit status 0 when the image matches */
 #include <errno.h>
@@ -28,6 +29,7 @@ int k_getdents(int h, void *b, unsigned long n);
 struct hstat { unsigned long long ino, nlink, mode, uid, gid, size, blocks, rdev; };
 int k_stat(const char *path, int follow, struct hstat *o);
 void host_log_open(const char *path);
+unsigned long long host_log_count(void);
 
 static int wl_fmt(char *out, unsigned long n, const char *fmt, ...) {
     va_list ap;
@@ -72,6 +74,36 @@ static int vf_lstat(const char *p, struct vf_stat *o) {
     o->mode = (unsigned)st.mode;
     o->size = (long)st.size;
     return 0;
+}
+
+/* Files that are replaced the way agentd's fs.write does it: a temporary file beside the target, renamed over it. With
+ * `fsync` the temporary file is synced before the rename. About one operation in `every` is followed by a sync of the
+ * volume, as the flush thread would do. "V path len crc" is printed before a version can reach its name, and
+ * "S n" after a sync: the first n entries of the write log were made before it returned. */
+static int replace_run(unsigned seed, unsigned ops, int fsync, unsigned every) {
+    int bad = 0;
+
+    wl_rng_state = 88172645463325252ull ^ ((unsigned long long)seed * 0x9e3779b97f4a7c15ull);
+    for (int i = 0; i < 4; i++) wl_rnd(2);
+    for (unsigned n = 0; n < ops + 4; n++) {
+        struct wl_file f = { .seed = wl_rnd(1u << 30), .len = wl_len_pick() };
+        char to[96];
+        unsigned k = n < 4 ? n : wl_rnd(4);
+        int fd;
+
+        f.orig = f.len = f.len ? f.len : 1;
+        wl_fmt(to, sizeof to, "/crash/r%u", k);
+        wl_fmt(f.path, sizeof f.path, "%s.agentd-%08x", to, n);
+        wl_emit("V %s %ld %08x\n", to, f.len, wl_crc(&f, f.len));
+        fd = wl_open(f.path, WL_O_WRONLY | WL_O_CREAT, 0644);
+        if (fd < 0 || wl_write_all(fd, &f)) bad++;
+        if (fd >= 0 && fsync) bad += wl_fsync(fd) != 0;
+        if (fd >= 0) wl_close(fd);
+        if (every && wl_rnd(every) == 0) k_sync();              /* between the file and its rename */
+        bad += wl_rename(f.path, to) != 0;
+        if (n == 3 || (every && wl_rnd(every) == 0)) { k_sync(); wl_emit("S %llu\n", host_log_count()); }
+    }
+    return bad;
 }
 
 /* How often a program would have slept for the disk, for the test waits.py: one "name before-the-sync by-the-sync" line each. */
@@ -142,6 +174,16 @@ int main(int argc, char **argv) {
         if (k_mount(argv[2], NULL)) { fprintf(stderr, "mount failed\n"); return 1; }
         k_mkdir("/crash", 0755);
         int bad = wl_run("/crash", (unsigned)atoi(argv[4]), (unsigned)atoi(argv[5]));
+        fprintf(stderr, "ext2crash: %d failed calls\n", bad);
+        k_sync();
+        k_shutdown();
+        return bad != 0;
+    }
+    if (argc == 8 && !strcmp(argv[1], "replace")) {
+        host_log_open(argv[3]);
+        if (k_mount(argv[2], NULL)) { fprintf(stderr, "mount failed\n"); return 1; }
+        k_mkdir("/crash", 0755);
+        int bad = replace_run((unsigned)atoi(argv[4]), (unsigned)atoi(argv[5]), atoi(argv[6]), (unsigned)atoi(argv[7]));
         fprintf(stderr, "ext2crash: %d failed calls\n", bad);
         k_sync();
         k_shutdown();

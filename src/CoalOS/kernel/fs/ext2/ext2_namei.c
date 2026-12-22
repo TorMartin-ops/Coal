@@ -145,7 +145,7 @@ static int ext2_unlink(struct inode *dir, struct dentry *d) {
     int rc = writable(dir);
 
     if (rc) return rc;
-    rc = ext2_dir_remove(dir, d->name, strlen(d->name));
+    rc = ext2_dir_remove(dir, d->name, strlen(d->name), false);
     if (rc) return rc;
     drop_link(d->inode, false);
     dir_changed(dir);
@@ -158,7 +158,7 @@ static int ext2_rmdir(struct inode *dir, struct dentry *d) {
     if (rc) return rc;
     rc = ext2_dir_empty(d->inode);
     if (rc) return rc;
-    rc = ext2_dir_remove(dir, d->name, strlen(d->name));
+    rc = ext2_dir_remove(dir, d->name, strlen(d->name), false);
     if (rc) return rc;
     drop_link(d->inode, true);
     ext2_nlink_add(dir, -1);
@@ -170,6 +170,7 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
     struct inode *oi = od->inode, *ni = nd->inode;          /* ni: the victim, or NULL for a free name */
     bool moved_dir = S_ISDIR(oi->mode), cross = odir != ndir;
     bool lock_oi = moved_dir && cross, lock_ni = ni && S_ISDIR(ni->mode);
+    bool gate = ni != NULL;                                 /* a flush sees all of a replacement or nothing (eb_hold) */
     int rc = writable(odir);
     uint32_t ob = 0, nb = 0;                                /* directory blocks of the old and the new entry */
 
@@ -177,6 +178,7 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
     if (flags & ~(unsigned)RENAME_NOREPLACE) return -EINVAL;
     if (rc == 0 && EI(odir)->sbi->bc_strong) rc = ext2_settle(EI(odir)->sbi);        /* an earlier rename is settled first: two of them can ask for opposite orders */
     if (rc) return rc;
+    if (gate) eb_writers_enter(EI(odir)->sbi);
     if (lock_oi) mutex_lock(&oi->lock);                     /* ".." of the moved directory changes */
     if (lock_ni) mutex_lock(&ni->lock);                     /* it must stay empty meanwhile */
     if (ni && S_ISDIR(ni->mode)) rc = ext2_dir_empty(ni);
@@ -186,14 +188,15 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
         else rc = ext2_dir_add(ndir, nd->name, strlen(nd->name), (uint32_t)oi->ino, oi->mode);
     }
     if (rc == 0 && ext2_dir_blk(ndir, nd->name, strlen(nd->name), &nb) == 0 &&
-        ext2_dir_blk(odir, od->name, strlen(od->name), &ob) == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name));
-    else if (rc == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name));
+        ext2_dir_blk(odir, od->name, strlen(od->name), &ob) == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name), true);
+    else if (rc == 0) rc = ext2_dir_remove(odir, od->name, strlen(od->name), true);
     if (rc == 0 && ob && nb) eb_order_strong(EI(odir)->sbi, ob, nb);                       /* the new name before the old one goes */
     if (rc == 0 && lock_oi) rc = ext2_dir_set_parent(oi, (uint32_t)ndir->ino);
     if (rc == 0) {
         if (cross && moved_dir) { ext2_nlink_add(odir, -1); ext2_nlink_add(ndir, 1); }
         if (ni) {
             if (S_ISDIR(ni->mode)) ext2_nlink_add(ndir, -1);
+            if (nb && (ni->nlink == 1 || S_ISDIR(ni->mode))) ext2_hold_inode(ni, nb);
             drop_link(ni, S_ISDIR(ni->mode));
         }
         ext2_touch(oi, false);
@@ -203,6 +206,7 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
     }
     if (lock_ni) mutex_unlock(&ni->lock);
     if (lock_oi) mutex_unlock(&oi->lock);
+    if (gate) eb_writers_leave(EI(odir)->sbi);
     return rc;
 }
 

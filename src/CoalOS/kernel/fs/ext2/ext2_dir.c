@@ -157,7 +157,7 @@ int ext2_dir_add(struct inode *dir, const char *name, size_t len, uint32_t ino, 
     return ext2_write_inode(dir);
 }
 
-int ext2_dir_remove(struct inode *dir, const char *name, size_t len) {
+int ext2_dir_remove(struct inode *dir, const char *name, size_t len, bool moved) {
     struct ebuf *b;
     struct ext2_dirent *de, *prev;
     int rc = find_entry(dir, name, len, &b, &de, &prev);
@@ -168,7 +168,9 @@ int ext2_dir_remove(struct inode *dir, const char *name, size_t len) {
     if (prev) prev->rec_len = (uint16_t)(prev->rec_len + de->rec_len);
     else de->inode = 0;
     eb_dirty(EI(dir)->sbi, b);
-    eb_order(EI(dir)->sbi, ext2_itable_blk(EI(dir)->sbi, ino), b->blk);               /* the name goes before its inode changes */
+    /* The name goes before its inode dies. A rename has asked for the opposite, the inode before its new name, and both
+     * names are often in one block: a cycle, whose wrong half could win. */
+    if (!moved) eb_order(EI(dir)->sbi, ext2_itable_blk(EI(dir)->sbi, ino), b->blk);
     eb_put(EI(dir)->sbi, b);
     drop_index(dir);
     return 0;

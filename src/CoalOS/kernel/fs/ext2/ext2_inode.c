@@ -221,6 +221,22 @@ int ext2_write_inode(struct inode *i) {
     return 0;
 }
 
+/* i is about to lose its last name, which block `until` gives to another inode. Its data goes to the disk first if some of it
+ * is not there yet: the blocks would show what they held before if the power went while the disk still has the old inode.
+ * An inode that no flush has seen is not on the disk, and needs none of this. */
+void ext2_hold_inode(struct inode *i, uint32_t until) {
+    struct ext2_sb_info *sbi = EI(i)->sbi;
+
+    if (EI(i)->born && EI(i)->born == sbi->bc_seq) return;
+    if (S_ISREG(i->mode)) {
+        mutex_lock(&i->lock);
+        ext2_writeback(sbi, i);
+        mutex_unlock(&i->lock);
+    }
+    eb_hold(sbi, ext2_itable_blk(sbi, (uint32_t)i->ino), (((uint32_t)i->ino - 1) % sbi->inodes_per_group) * sbi->inode_size % sbi->bs,
+            sbi->inode_size, until);
+}
+
 void ext2_touch(struct inode *i, bool mtime) {
     struct ktime now;
     uintptr_t fl;
@@ -258,6 +274,7 @@ struct inode *ext2_new_inode(struct inode *dir, uint32_t mode, uint32_t rdev, in
     b = inode_slot(sbi, ino, &off);
     if (!b) { ext2_free_ino(sbi, ino, S_ISDIR(mode)); *err = -EIO; return NULL; }
     memset(b->data + off, 0, sbi->inode_size);              /* nothing of an earlier owner may survive */
+    eb_unhold(sbi, b->blk, off);
     eb_dirty(sbi, b);
     eb_put(sbi, b);
     i = alloc_mem_inode(sbi, ino, mode);
@@ -277,6 +294,7 @@ struct inode *ext2_new_inode(struct inode *dir, uint32_t mode, uint32_t rdev, in
         *err = -EIO;
         return NULL;
     }
+    EI(i)->born = sbi->bc_seq;
     EI(i)->goal = sbi->grp[(ino - 1) / sbi->inodes_per_group].first_block;
     ext2_write_inode(i);
     return i;

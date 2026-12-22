@@ -38,6 +38,8 @@ static void log_put(unsigned long long sector, unsigned long long nsec, unsigned
     fflush(g_log);
 }
 
+unsigned long long host_log_count(void) { return g_log_entries; }
+
 void host_log_open(const char *path) {
     g_log = fopen(path, "w+b");
     if (!g_log) { perror(path); exit(1); }

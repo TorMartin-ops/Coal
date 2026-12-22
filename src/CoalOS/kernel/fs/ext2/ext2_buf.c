@@ -527,6 +527,78 @@ static int write_first(struct ext2_sb_info *sbi) {
     return result;
 }
 
+/* ---- changes that the disk must see late -------------------------------------------------------------------------------
+ * A rename over an existing file wants two orders at once: the directory entry after the inode it now names, and the end of
+ * the old inode after the entry has let go of it. The two inodes are often in one block of the inode table, and then no order
+ * of the two blocks is right: a power cut between them left the name on an inode that was already dead, and both versions of
+ * the file were lost. So the old inode's slot is held back: until the block with the entry is on the disk, the inode table
+ * goes out with the slot as it was, and once more afterwards. The rename and a flush keep out of each other's way
+ * (eb_writers_enter), so what a flush writes has the whole rename in it. */
+struct ebuf_hold {
+    struct ebuf_hold *next;
+    uint32_t blk, off, len, until;
+    bool named;                                             /* `until` is written (not yet flushed to the medium) */
+    uint8_t old[];
+};
+
+void eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until) {
+    struct ebuf_hold *h = kmalloc(sizeof(*h) + len);
+    struct ebuf *b = h ? eb_get(sbi, blk) : NULL;
+    uintptr_t fl;
+
+    if (!b) { kfree(h); return; }                           /* no memory: the order is lost, as in order() */
+    *h = (struct ebuf_hold){ .blk = blk, .off = off, .len = len, .until = until };
+    memcpy(h->old, b->data + off, len);
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    h->next = sbi->bc_holds;
+    sbi->bc_holds = h;
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    eb_put(sbi, b);
+}
+
+/* Ends the holds that are over: `named` ones, or those of one slot that gets a new owner. */
+static void holds_end(struct ext2_sb_info *sbi, bool named, uint32_t blk, uint32_t off) {
+    struct ebuf_hold *gone = NULL;
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    for (struct ebuf_hold **pp = &sbi->bc_holds, *h; (h = *pp) != NULL; ) {
+        if (named ? !h->named : h->blk != blk || h->off != off) { pp = &h->next; continue; }
+        *pp = h->next;
+        h->next = gone;
+        gone = h;
+    }
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    while (gone) { struct ebuf_hold *h = gone; gone = h->next; kfree(h); }
+}
+
+void eb_unhold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off) { if (sbi->bc_holds) holds_end(sbi, false, blk, off); }
+
+/* The memory to write b from: its data, or a copy with the held slots as they were (freed by round_done). */
+static uint8_t *held_image(struct ext2_sb_info *sbi, struct ebuf *b) {
+    uint8_t *img = NULL;
+    uintptr_t fl;
+
+    if (!sbi->bc_holds) return b->data;
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    for (struct ebuf_hold *h = sbi->bc_holds; h; h = h->next) {
+        if (h->blk != b->blk) continue;
+        if (!img) {
+            spinlock_release_irqrestore(&sbi->bc_lock, fl);
+            img = kmalloc(sbi->bs);
+            if (!img) return b->data;
+            fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+            memcpy(img, b->data, sbi->bs);
+            h = sbi->bc_holds;                              /* the list may have changed meanwhile: from the start */
+            if (!h) break;
+            if (h->blk != b->blk) continue;
+        }
+        memcpy(img + h->off, h->old, h->len);
+    }
+    b->image = img;
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    return img ? img : b->data;
+}
+
 void eb_writers_enter(struct ext2_sb_info *sbi) {
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
@@ -602,6 +674,8 @@ static void round_done(struct ext2_sb_info *sbi, struct ebuf **set, struct fcmd 
             b->ndep = (uint16_t)(b->ndep - b->dep_claimed);   /* orderings recorded during the write still stand */
             b->dep_claimed = 0;
             b->refs--;
+            for (struct ebuf_hold *h = rc ? NULL : sbi->bc_holds; h; h = h->next) if (h->until == b->blk) h->named = true;
+            if (b->image) { kfree(b->image); b->image = NULL; dirty_add(sbi, b); }      /* the real contents are still to be written */
             if (rc) { dirty_add(sbi, b); *result = rc; }
             settle(sbi, b);
             set[b->slot] = NULL;                            /* not ours any more: a forget may free it */
@@ -712,7 +786,7 @@ static int flush_set(struct ext2_sb_info *sbi, enum which which) {
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
             cmds[nc].nr = nr;
             first = run[0]->blk;
-            for (uint32_t r = 0; r < nr; r++) seg[r] = (blk_seg_t){ run[r]->data, sbi->bs / sbi->disk->blk_dev.sector_size };
+            for (uint32_t r = 0; r < nr; r++) seg[r] = (blk_seg_t){ held_image(sbi, run[r]), sbi->bs / sbi->disk->blk_dev.sector_size };
             ext2_dev_start(sbi, &batch, first, seg, nr, true);      /* an error comes back from the wait */
             if (++nc == ncmds) {
                 round_done(sbi, set, cmds, nc, disk_batch_wait(sbi->disk, &batch) ? -EIO : 0, &left, &result);
@@ -742,6 +816,7 @@ int eb_flush_begin(struct ext2_sb_info *sbi) {
 
     while (sbi->bc_flushing) wait_locked(sbi);
     sbi->bc_flushing = true;
+    sbi->bc_seq++;
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
     rc = write_first(sbi);
     early = flush_set(sbi, EARLY);
@@ -754,6 +829,10 @@ int eb_flush_end(struct ext2_sb_info *sbi, int begun, bool strong) {
     int rc = flush_set(sbi, strong ? STRONG : ALL);
     uintptr_t fl;
 
+    if (sbi->bc_holds && !rc) {                             /* the entries are out: now the inodes that they let go of */
+        if (disk_flush(sbi->disk)) rc = -EIO;
+        else { holds_end(sbi, true, 0, 0); rc = flush_set(sbi, strong ? STRONG : ALL); }
+    }
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     sbi->bc_flushing = false;
     drv_wake_queue(&sbi->bc_wq);
@@ -772,5 +851,6 @@ void eb_free_all(struct ext2_sb_info *sbi) {
     reclaimer_unregister(&sbi->bc_reclaim);
     for (unsigned h = 0; h < 1u << EXT2_BC_HASH_BITS; h++)
         while (sbi->bc_hash[h]) destroy_locked(sbi, sbi->bc_hash[h]);
+    while (sbi->bc_holds) { struct ebuf_hold *h = sbi->bc_holds; sbi->bc_holds = h->next; kfree(h); }
     kfree(sbi->bc_image);
 }
