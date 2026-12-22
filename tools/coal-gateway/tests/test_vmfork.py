@@ -1,10 +1,12 @@
-"""vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories."""
+"""vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from coal_gateway import vmfork  # noqa: E402
@@ -74,6 +76,64 @@ class Sweep(unittest.TestCase):
         self.assertIsNone(p.poll())
         p.kill()
         p.wait()
+
+
+HOLES = """
+import ctypes, time, os
+c = ctypes.CDLL(None)
+c.malloc.restype = ctypes.c_void_p
+c.free.argtypes = [ctypes.c_void_p]
+def anon():
+    with open("/proc/self/smaps_rollup") as f:
+        return next(int(l.split()[1]) for l in f if l.startswith("Anonymous:"))
+blocks = []
+for i in range(400):                                    # 20 MiB in blocks below the mmap threshold, a small one between any two
+    p = c.malloc(50000); ctypes.memset(p, 1, 50000); blocks.append(p); c.malloc(64)
+for p in blocks:
+    c.free(p)
+before = anon()
+time.sleep(1.5)
+print(before, anon(), os.environ.get("COAL_TRIM_MS"))
+"""
+
+
+@unittest.skipUnless(shutil.which("gcc"), "needs gcc")
+class Shim(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="coal-shim-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        patch = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.dir})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_holes(self, **env):
+        out = subprocess.run([sys.executable, "-c", HOLES], env=dict(os.environ, LD_PRELOAD=vmfork.shim_path(), **env),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stderr, "")
+        before, after, seen = out.stdout.split()
+        return int(before) - int(after), seen
+
+    def test_trims_the_heap_once_when_asked(self):
+        freed, seen = self.run_holes(COAL_TRIM_MS="1000")
+        self.assertGreater(freed, 15 << 10)
+        self.assertEqual(seen, "None", "the programs QEMU starts would trim too")
+        self.assertLess(abs(self.run_holes()[0]), 1 << 10)
+
+    def test_which_qemu_gets_it(self):
+        self.assertIsNone(vmfork.shim_env("/usr/bin/qemu-system-x86_64"))
+        env = vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/dev/shm/x/ram")
+        self.assertEqual((env["COAL_PRIVATE_MAP"], "COAL_TRIM_MS" in env), ("/dev/shm/x/ram", False))
+        env = vmfork.shim_env("/usr/bin/qemu-system-x86_64-microvm")
+        self.assertEqual(("COAL_PRIVATE_MAP" in env, "COAL_TRIM_MS" in env), (False, True))
+
+    def test_without_a_compiler(self):
+        with mock.patch.object(vmfork.shutil, "which", lambda name: None):
+            self.assertIsNone(vmfork.shim_env("/usr/bin/qemu-system-x86_64-microvm"))       # boots, only without the trim
+            with self.assertRaises(vmfork.ToolError):
+                vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")
+            old = os.path.join(self.dir, "coal-gateway", "private_map.so")                  # a cache from before the trim
+            open(old, "w").close()
+            self.assertEqual(vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")["LD_PRELOAD"], old)
 
 
 if __name__ == "__main__":

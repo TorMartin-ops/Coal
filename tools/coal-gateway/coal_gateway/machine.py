@@ -353,7 +353,7 @@ class Machine:
             try:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=qemu_child_setup(small_pages=forkable), start_new_session=True)
+                                             preexec_fn=qemu_child_setup(small_pages=forkable), start_new_session=True, env=vmfork.shim_env(qemu))
             except OSError:
                 self._release_slot()
                 raise

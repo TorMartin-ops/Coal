@@ -17,3 +17,9 @@ Measured here under TCG (2 CPUs, QEMU 8.2.2, 512 MiB guest, the distro image), M
 | both | 52.2 | 23.8 |
 
 On `pc` the screen's memory alone is 4 MiB of huge pages, and the machine loads the libraries of devices it never uses.
+
+Two things need no switch. The QEMU of a forkable VM gets no transparent huge pages: its guest RAM is a tmpfs file, so they only
+round QEMU's own heap up, to three times its size where the host has them always on. And `qemu-system-x86_64-microvm`, which
+unlike the full program does not trim its heap when idle, is made to do it once, two seconds after its start (the
+`LD_PRELOAD` shim in `vmfork.py`): 11.4 -> 8.4 MiB of private memory before the guest runs. The full program holds 13.4 MiB
+with the same machine and 15.7 MiB with `pc`, and maps 22 to 29 MiB of program and library files where the small one maps 10.

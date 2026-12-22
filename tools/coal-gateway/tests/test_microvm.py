@@ -1,8 +1,10 @@
-"""COAL_MACHINE=microvm: which QEMU program and arguments a configuration gets. A stub stands in for QEMU; no VM starts."""
+"""COAL_MACHINE=microvm: which QEMU program and arguments a configuration gets. A stub stands in for QEMU; no VM starts.
+SmallProgram runs the real qemu-system-x86_64-microvm, without a guest."""
 import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -19,6 +21,15 @@ json.dump(sys.argv, open(%r, "w"))
 json.dump([re.findall(r"THP_enabled:\\s*(\\d)", open("/proc/self/status").read()), os.environ.get("LD_PRELOAD"), os.environ.get("COAL_TRIM_MS")], open(%r, "w"))
 sys.exit(3)
 """
+
+
+def pvh_kernel():
+    """The smallest file -kernel takes: an ELF64 with one page to load at 1 MiB and the Xen note that names the PVH entry."""
+    note = struct.pack("<III4sI", 4, 4, 18, b"Xen\0", 0x100000)
+    head = b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x100000, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x100000, 0x100000, 0x1000, 0x1000, 0x1000)
+    pnote = struct.pack("<IIQQQQQQ", 4, 4, 0x200, 0, 0, len(note), len(note), 4)
+    return ((head + load + pnote).ljust(0x200, b"\0") + note).ljust(0x1000, b"\0") + b"\xf4" * 0x1000
 
 
 class Microvm(unittest.TestCase):
@@ -84,9 +95,13 @@ class Microvm(unittest.TestCase):
             os.environ["COAL_ACCEL"] = "kvm"
             _, argv = self.started()
             self.assertEqual(os.path.basename(argv[0]), "qemu-system-x86_64-microvm")
+            with open(self.argv + ".state") as f:
+                self.assertIn("qemu_shim", json.load(f)[1])                      # it does not trim its heap by itself
             os.environ["COAL_MACHINE"] = "pc"
             _, argv = self.started()
             self.assertEqual(os.path.basename(argv[0]), "qemu-system-x86_64")
+            with open(self.argv + ".state") as f:
+                self.assertIsNone(json.load(f)[1])
         os.environ.update(COAL_ACCEL="tcg", COAL_MACHINE="microvm")
         _, argv = self.started()
         self.assertEqual(os.path.basename(argv[0]), "qemu-system-x86_64")
@@ -111,6 +126,55 @@ class Microvm(unittest.TestCase):
         os.environ["COAL_MACHINE"] = "q36"
         with self.assertRaisesRegex(ToolError, "COAL_MACHINE"):
             Machine().boot(timeout=5)
+
+
+@unittest.skipUnless(shutil.which("qemu-system-x86_64-microvm") and shutil.which("qemu-img"), "needs qemu-system-x86_64-microvm and qemu-img")
+class SmallProgram(unittest.TestCase):
+    """The real qemu-system-x86_64-microvm. It runs guests only under KVM, but with -accel qtest it takes the gateway's command
+    line, makes every device and does what a fork does to a VM: no guest code runs, so agentd is a stand-in."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="coal-small-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        with open(os.path.join(self.dir, "kernel.bin"), "wb") as f:
+            f.write(pvh_kernel())
+        with open(os.path.join(self.dir, "disk.img"), "wb") as f:
+            f.truncate(1 << 20)
+        env = {"COAL_PREBUILT": "1", "COAL_BUILD_DIR": self.dir, "COAL_MACHINE": "microvm", "COAL_TIMEOUT_SCALE": "1"}
+        small = shutil.which("qemu-system-x86_64-microvm")
+        for patch in (mock.patch.dict(os.environ, env), mock.patch.object(machine_mod, "accel_args", lambda: ["-accel", "qtest"]),
+                      mock.patch.object(machine_mod, "qemu_binary", lambda *a: small),
+                      mock.patch.object(machine_mod, "wait_any_ready", lambda *a: None)):               # no guest: nobody will answer
+            patch.start()
+            self.addCleanup(patch.stop)
+        for k in ("COAL_VIRTIO", "COAL_NET", "COAL_NIC", "COAL_QEMU_ARGS"):
+            os.environ.pop(k, None)
+
+    def test_takes_the_command_line_and_forks_the_state(self):
+        vmfork = machine_mod.vmfork
+        m, kid = Machine(), None
+        try:
+            with self.assertRaisesRegex(ToolError, "running but agentd did not answer"):        # nothing executes: expected
+                m.boot(forkable=True, memory_mb=64, timeout=1)
+            self.assertTrue(m.running(), m.qemu_fate())
+            with open(os.path.join(m.workdir, "ram"), "r+b") as f:                              # as if the guest had written it
+                f.seek(32 << 20)
+                f.write(b"parent")
+            m.agent = mock.Mock()
+            frozen = vmfork.freeze(m, "t", keep_running=True)
+            self.assertGreater(os.path.getsize(frozen.state), 1000)
+            kid = vmfork.start_child(m, frozen, 1)
+            self.assertTrue(kid.running(), kid.qemu_fate())
+            with open("/proc/%d/smaps" % kid.proc.pid) as f:
+                ram = [l.split()[1] for l in f if l.rstrip().endswith(os.path.basename(frozen.ram))]
+            self.assertTrue(ram and all(p.endswith("p") for p in ram), "the copy must map the RAM privately: %s" % ram)
+            text = kid._monitor("xp /6cb 0x2000000")
+            self.assertEqual("".join(c for c in text.split("0000000002000000:")[1] if c.isalpha()), "parent")
+            self.assertTrue(m.running())
+        finally:
+            if kid:
+                vmfork._kill(kid)
+            m.shutdown()
 
 
 if __name__ == "__main__":

@@ -121,7 +121,7 @@ def unit_tests():
         host("unit", "gateway_http", [gw + "test_http.py"], 10),
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
-        host("unit", "gateway_microvm", [gw + "test_microvm.py"], 2, deterministic=True),
+        host("unit", "gateway_microvm", [gw + "test_microvm.py", "Microvm"], 2, deterministic=True),
         host("unit", "gateway_shared", [gw + "test_shared.py"], 4, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
@@ -160,6 +160,8 @@ def gateway_tests():
              needs=("qemu", "cmake")),
         host("gateway", "protocol_vsock", [gw, "QemuVsockProtocol"], 60, tags=("host-io", "virtio", "vsock"),
              needs=("qemu", "cmake", "vhost-device-vsock")),
+        host("gateway", "microvm_program", ["tools/coal-gateway/tests/test_microvm.py", "SmallProgram"], 5, tags=("host-io", "microvm"),
+             qemu=True, needs=("qemu-system-x86_64-microvm", "qemu-img", "gcc")),
         host("gateway", "link_fallback", ["tools/coal-gateway/tests/test_link.py", "GuestLink"], 90, tags=("host-io", "virtio"),
              needs=("qemu", "cmake")),
     ]

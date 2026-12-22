@@ -34,6 +34,8 @@ SHIM_SOURCE = r"""
 #include <sys/mman.h>
 #include <unistd.h>
 #include <limits.h>
+#include <malloc.h>
+#include <pthread.h>
 #include <stdio.h>
 
 /* COAL_PRIVATE_MAP=PATH: mappings of that file become MAP_PRIVATE (copy-on-write) instead of MAP_SHARED. */
@@ -58,6 +60,28 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     return real_mmap(addr, len, prot, flags, fd, off);
 }
 
+/* COAL_TRIM_MS=N: once, N ms from now, give the free pages of the heap back to the host. Starting up leaves about 3 MiB of
+   them; the full QEMU trims its heap by itself when it is idle, the microvm build does not. */
+static void *trim(void *ms) {
+    usleep((useconds_t)(long)ms * 1000);
+    malloc_trim(0);
+    return NULL;
+}
+
+__attribute__((constructor)) static void start(void) {
+    const char *ms = getenv("COAL_TRIM_MS");
+    pthread_attr_t a;
+    pthread_t t;
+
+    if (!ms) return;
+    long n = atol(ms);
+    unsetenv("COAL_TRIM_MS");                   /* not for the programs QEMU starts */
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&a, 65536);
+    pthread_create(&t, &a, trim, (void *)n);
+}
+
 void *mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t off) { return mmap(addr, len, prot, flags, fd, off); }
 """
 
@@ -73,22 +97,47 @@ def fork_root():
 def shim_path():
     """The compiled LD_PRELOAD shim (built once per user, next to the other gateway state)."""
     d = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "coal-gateway")
-    so = os.path.join(d, "private_map.so")
-    src = os.path.join(d, "private_map.c")
+    so = os.path.join(d, "qemu_shim_2.so")                       # a new number when SHIM_SOURCE changes
+    src = os.path.join(d, "qemu_shim_2.c")
+    first = os.path.join(d, "private_map.so")                    # number 1: maps privately, does not trim
     if os.path.exists(so):
         return so
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(src, "w") as f:
         f.write(SHIM_SOURCE)
     cc = shutil.which("gcc") or shutil.which("cc")
+    if cc is None and os.path.exists(first):
+        return first
     if cc is None:
         raise ToolError("fork needs a C compiler once (gcc) to build its QEMU shim")
     tmp = so + ".%d" % os.getpid()
-    p = subprocess.run([cc, "-shared", "-fPIC", "-O2", "-o", tmp, src, "-ldl"], capture_output=True, text=True)
+    p = subprocess.run([cc, "-shared", "-fPIC", "-O2", "-o", tmp, src, "-ldl", "-lpthread"], capture_output=True, text=True)
     if p.returncode:
         raise ToolError("cannot build the fork shim: %s" % p.stderr.strip()[-300:])
     os.replace(tmp, so)
     return so
+
+
+TRIM_MS = 2000
+
+
+def shim_env(qemu, private_map=None):
+    """The environment for QEMU program `qemu`: with the shim when the RAM file `private_map` is to be mapped privately, or when the
+    program is one that keeps the heap its start left free. None is the unchanged environment."""
+    trims = os.path.basename(qemu) == "qemu-system-x86_64-microvm"
+    if not (private_map or trims):
+        return None
+    try:
+        env = dict(os.environ, LD_PRELOAD=shim_path())
+    except (ToolError, OSError):
+        if private_map:
+            raise
+        return None                                              # no compiler: 3 MiB more, nothing else
+    if private_map:
+        env["COAL_PRIVATE_MAP"] = private_map
+    if trims:
+        env["COAL_TRIM_MS"] = str(TRIM_MS)
+    return env
 
 
 OWNER = "owner"
@@ -317,9 +366,7 @@ def spawn_child(machine, frozen, index, kind="fork"):
     # the migration stream fills
     ram = frozen.ram or os.path.join(wd, "ram")
     qemu_cmd = child_command(machine, wd, frozen.disk, ram, frozen.ram_in_file)
-    env = dict(os.environ)
-    if frozen.ram_in_file:
-        env.update(LD_PRELOAD=shim_path(), COAL_PRIVATE_MAP=ram)
+    env = shim_env(qemu_cmd[0], ram if frozen.ram_in_file else None)
     child = Machine(attach=None, virtio="")
     child.virtio = machine.virtio
     child.build_dir, child.workdir, child.forkable = machine.build_dir, wd, True
