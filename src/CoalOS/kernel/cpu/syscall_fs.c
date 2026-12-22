@@ -10,6 +10,7 @@
 #include "syscall_internal.h"
 #include <kernel/memory/kmalloc.h>
 #include <kernel/fs/procfs.h>
+#include <kernel/fs/devfs.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/process/rlimit.h>
 #include <kernel/lib/string.h>
@@ -269,18 +270,21 @@ static bool regular_file(uint32_t fd) {
 /* The bounce buffer for a transfer of count bytes; *chunk is its size. A transfer costs the file system some thousand
  * instructions per call besides the copy (locks, times, the inode's table entry), and a device a wake-up of its reader, so
  * a large one goes in pieces of IO_BIG. f: the file it reads or writes; reads: a regular file's buffer is no larger than
- * what is left of it. Files that are neither regular nor a device see pages, as before. */
+ * what is left of it, a device's than what waits there (a reader that polls asks for all it has room for and gets a line).
+ * Files that are neither regular nor a device see pages, as before. */
 static char *io_buf(const file_t *f, int64_t pos, size_t count, bool reads, size_t *chunk) {
     const vnode_t *v = f ? f->vnode : NULL;
+    size_t want = count;
     char *buf;
 
     if (count > IO_CHUNK && v && (S_ISREG(v->type) || S_ISCHR(v->type))) {
         if (reads && S_ISREG(v->type) && v->inode && v->inode->size - pos < (int64_t)count)
             count = v->inode->size - pos > (int64_t)IO_CHUNK ? (size_t)(v->inode->size - pos) : IO_CHUNK;
+        if (reads && S_ISCHR(v->type)) count = MIN(count, devfs_readable(v));
         *chunk = MIN(count, (size_t)IO_BIG);
         if (*chunk > IO_CHUNK && (buf = kmalloc_spare(*chunk)) != NULL) return buf;
     }
-    *chunk = MIN(count, (size_t)IO_CHUNK);
+    *chunk = MIN(want, (size_t)IO_CHUNK);
     return kmalloc(*chunk);
 }
 

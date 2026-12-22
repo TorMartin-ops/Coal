@@ -2726,6 +2726,7 @@ static void send_hello(void);
 /* Takes what the link has and runs every complete frame. */
 static void link_input(void) {
     long room = (long)(MAX_FRAME + 5 - rx_len);
+    if (rx_credit && room > 4096) room = 4096;     /* a few bytes at a time come there: a small read takes the short way */
     size_t missing = 1;
     long n = SYS3(SYS_READ, 0, rx + rx_len, room);
     if (n <= 0 && vsock_lfd >= 0) {            /* the host went away: wait for the next connection */

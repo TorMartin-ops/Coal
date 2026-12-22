@@ -258,6 +258,8 @@ static int hvc_ioctl(void *priv, uint32_t cmd, void *arg) {
     return 0;
 }
 
+static size_t hvc_readable(void *priv) { return __atomic_load_n(&((hvc_t *)priv)->avail, __ATOMIC_RELAXED); }
+
 static uint64_t hvc_poll_seq(void *priv) { return __atomic_load_n(&((hvc_t *)priv)->rx_wait.gen, __ATOMIC_RELAXED); }
 
 static uint32_t hvc_poll(void *priv) {
@@ -381,7 +383,7 @@ static void multiport_setup(hvc_t *c, unsigned index) {
     if (!p) return;
     strcpy(p->name, "vport0p1");
     p->name[5] = (char)('0' + index);
-    p->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, p, (HVC_MAJOR << 8) | (VPORT_MINOR + index), hvc_poll, hvc_poll_seq, NULL, NULL };
+    p->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, p, (HVC_MAJOR << 8) | (VPORT_MINOR + index), hvc_poll, hvc_poll_seq, NULL, NULL, hvc_readable };
     c->vport = p;
 }
 
@@ -392,7 +394,7 @@ static int console_probe(virtio_device_t *d) {
 
     strcpy(c->name, "hvc0");
     c->name[3] = (char)('0' + g_ncons);
-    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq, NULL, NULL };
+    c->ops = (devfs_char_ops_t){ hvc_read, hvc_write, hvc_ioctl, c, (HVC_MAJOR << 8) | g_ncons, hvc_poll, hvc_poll_seq, NULL, NULL, hvc_readable };
     if (devfs_register_char(c->name, &c->ops) != 0) return -1;
     if (virtio_has(d, F_MULTIPORT)) multiport_setup(c, g_ncons);
     g_cons[g_ncons++] = c;

@@ -234,6 +234,6 @@ static void ctx_close(void *priv) {
     reset_write();
 }
 
-static const devfs_char_ops_t ctx_ops = { ctx_read, ctx_write, NULL, NULL, (10 << 8) | 251, ctx_poll, ctx_poll_seq, ctx_open, ctx_close };
+static const devfs_char_ops_t ctx_ops = { ctx_read, ctx_write, NULL, NULL, (10 << 8) | 251, ctx_poll, ctx_poll_seq, ctx_open, ctx_close, NULL };
 
 int ctxfs_init(void) { ensure(); return devfs_register_char("ctxfs", &ctx_ops); }
