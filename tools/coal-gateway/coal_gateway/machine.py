@@ -103,6 +103,38 @@ def accel_args(recording=False):
     return ["-accel", "tcg"]
 
 
+MACHINES = ("pc", "microvm")
+# QEMU's microvm: no PCI, VGA, IDE, floppy, USB or PS/2; virtio devices on MMIO, their interrupts on the 8259 (IRQ 5 to 12,
+# which needs acpi=off: with ACPI they start at 16, and Coal polls such a line once a millisecond instead of sleeping).
+MICROVM = "microvm,acpi=off,pic=on,pit=on,rtc=on"
+
+
+def machine_kind():
+    """The QEMU machine $COAL_MACHINE asks for: "pc" (the default) or "microvm"."""
+    kind = os.environ.get("COAL_MACHINE", "pc") or "pc"
+    if kind not in MACHINES:
+        raise ToolError("COAL_MACHINE must be one of %s, got %r" % (", ".join(MACHINES), kind))
+    return kind
+
+
+def why_not_microvm(virtio):
+    """Why this configuration needs the PC machine although microvm was asked for; "" when it does not."""
+    if "blk" not in virtio:
+        return "the disk is not virtio (--virtio blk)"
+    if "vsock" in virtio or "rng" in virtio:
+        return "vsock and rng are PCI devices here"
+    if os.environ.get("COAL_NIC") or (os.environ.get("COAL_NET") or "restricted") != "restricted":
+        return "the guest's network card (e1000) is a PCI device"
+    return ""
+
+
+def qemu_binary(microvm=False, kvm=False):
+    """The QEMU program: for a microvm under KVM Ubuntu's small qemu-system-x86_64-microvm when it is installed (the same
+    source, a quarter of the size, a dozen libraries instead of fifty; it has no TCG), else qemu-system-x86_64."""
+    names = (["qemu-system-x86_64-microvm"] if microvm and kvm else []) + ["qemu-system-x86_64"]
+    return next((p for p in map(shutil.which, names) if p), None)
+
+
 def nic_arg():
     """The -nic value: $COAL_NIC as given, else the mode named by $COAL_NET (default restricted)."""
     nic = os.environ.get("COAL_NIC")
@@ -146,6 +178,11 @@ class Machine:
     # paths inside the work directory
     def _p(self, name):
         return os.path.join(self.workdir, name)
+
+    @property
+    def microvm(self):
+        """True when this VM is (or is being started as) a QEMU microvm. It follows qemu_cmd, which forks and restores copy."""
+        return MICROVM in " ".join(self.qemu_cmd)
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -202,28 +239,33 @@ class Machine:
         socket of its own (self.fallback_link): agentd uses it when the device it was told to use does not exist.
         """
         v, args, cmdline = self.virtio, [], ["root=vda" if "blk" in self.virtio else "root=hda"]
+        bus = "device" if self.microvm else "pci"
+        modern = "" if self.microvm else ",disable-legacy=on"             # microvm: -global virtio-mmio.force-legacy=false
         self.fallback_link = None
         self.link_kind = "vsock" if "vsock" in v else "port" if "port" in v else "console" if "console" in v else "com2"
         if "blk" in v:
             args += ["-drive", "file=%s,if=none,id=root,format=%s" % (disk, disk_format),
-                     "-device", "virtio-blk-pci,drive=root,disable-legacy=on"]
+                     "-device", "virtio-blk-%s,drive=root%s" % (bus, modern)]
         else:
             args += ["-hda", disk]
         if "port" in v:
-            args += ["-device", "virtio-serial-pci,max_ports=2,disable-legacy=on",
+            args += ["-device", "virtio-serial-%s,max_ports=2%s" % (bus, modern),
                      "-chardev", "socket,id=agent0,path=%s,server=on,wait=off" % com2,
                      "-device", "virtserialport,chardev=agent0,nr=1,name=coal.agent"]
             if "console" in v:                                       # /dev/hvc0 exists too; nothing listens on it
                 args += ["-chardev", "null,id=hvc0", "-device", "virtconsole,chardev=hvc0,nr=0"]
         elif "console" in v:
-            args += ["-device", "virtio-serial-pci,disable-legacy=on",
+            args += ["-device", "virtio-serial-%s%s" % (bus, modern),
                      "-chardev", "socket,id=hvc0,path=%s,server=on,wait=off" % com2,
                      "-device", "virtconsole,chardev=hvc0"]
         else:
             args += ["-serial", "unix:%s,server=on,wait=off" % com2]
         if self.link_kind in ("port", "console"):
             serial = os.path.join(os.path.dirname(com2), SERIAL_FILE)
-            args += ["-serial", "unix:%s,server=on,wait=off" % serial]
+            if self.microvm:                                         # the machine makes COM1 only
+                args += ["-chardev", "socket,id=com2,path=%s,server=on,wait=off" % serial, "-device", "isa-serial,chardev=com2,index=1"]
+            else:
+                args += ["-serial", "unix:%s,server=on,wait=off" % serial]
             self.fallback_link = "unix:" + serial
         if "rng" in v:
             args += ["-device", "virtio-rng-pci,disable-legacy=on"]
@@ -241,21 +283,25 @@ class Machine:
                 return "attached to an existing Coal instance; nothing to boot"
             if self.running():
                 return "already running (pid %d)" % self.proc.pid
-            qemu = shutil.which("qemu-system-x86_64")
+            accel = accel_args()
+            micro = machine_kind() == "microvm"
+            why_pc = why_not_microvm(self.virtio) if micro else ""
+            micro = micro and not why_pc
+            qemu = qemu_binary(micro, "kvm" in accel)
             if qemu is None:
                 raise ToolError("qemu-system-x86_64 is not installed")
             iso, disk = self.images()
-            note = ""
+            note = "on the pc machine, not microvm: %s; " % why_pc if why_pc else ""
             if prebuilt():
                 if rebuild:
                     self.build()                                     # raises: nothing is built with COAL_PREBUILT
                 self.check_prebuilt()
-                note = "prebuilt images; "
+                note += "prebuilt images; "
             elif rebuild or not (os.path.exists(iso) and os.path.exists(disk)):
                 ok, text = self.build()
                 if not ok:
                     raise ToolError("build failed:\n" + summarize_build(text))
-                note = "built OS; "
+                note += "built OS; "
             else:
                 # Pick up kernel source changes; the disk image keeps its files.
                 ok, text = self.build(target="iso")
@@ -279,14 +325,19 @@ class Machine:
                    "-pidfile", self._p("qemu.pid"),
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
-                   "-nic", nic_arg()] + accel_args()
+                   "-nic", "none" if micro else nic_arg()] + accel
+            if micro:
+                cmd += ["-nodefaults", "-no-user-config", "-global", "virtio-mmio.force-legacy=false"]
             link = "unix:" + com2
             self.fallback_link, self.link_file, self.link_kind = None, LINK_FILE, "com2"
             disk_format = "raw"
             if forkable:                                            # RAM in a file, disk as an overlay: see vmfork.py
                 disk = vmfork.make_overlay(disk, self._p("top0.qcow2"))
                 disk_format = "qcow2"
-                cmd += vmfork.parent_args(self.workdir, self.memory_mb)
+                cmd += vmfork.parent_args(self.workdir, self.memory_mb, MICROVM if micro else "pc")
+            elif micro:
+                cmd += ["-machine", MICROVM]
+            self.qemu_cmd = cmd
             if self.virtio:
                 args, cmdline, link = self._virtio_setup(disk, com2, disk_format)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
@@ -437,7 +488,12 @@ class Machine:
             s.close()
         return out.decode("utf-8", "replace").rsplit("(qemu)", 1)[0]
 
+    def need_console(self):
+        if self.microvm:
+            raise ToolError("this VM has no screen and no keyboard (COAL_MACHINE=microvm); use coal_kernel_log and coal_run")
+
     def screen(self):
+        self.need_console()
         raw = self._monitor("xp /4000bx 0xb8000")
         dump = [l.split(":", 1)[1] for l in raw.splitlines() if re.match(r"^[0-9a-fA-F]+:", l)]
         bytes_ = [int(x, 16) for l in dump for x in re.findall(r"0x([0-9a-fA-F]{2})", l)]

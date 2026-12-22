@@ -51,6 +51,12 @@ on a `port`, COM2 or vsock link the gateway set up itself, not on a `console` li
 `virtconsole`): replies that queue up there can be lost.
 `COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
+`COAL_MACHINE=microvm` (default `pc`) boots the VM on QEMU's `microvm` machine: virtio devices on MMIO, two serial ports, a clock,
+and nothing else. It costs the host less memory and starts faster ([memory.md](memory.md)). There is no VGA screen, no keyboard
+(`coal_screen` and `coal_keys` say so) and no network card, so a VM with `COAL_NET=open`, `COAL_NIC`, vsock, rng or an ATA disk
+still boots on `pc`, and `coal_boot` says why. Under KVM the gateway then runs `qemu-system-x86_64-microvm` when that is
+installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a quarter of the size, without TCG).
+
 ### Streamable HTTP
 
 ```sh

@@ -994,6 +994,7 @@ def coal_keys(call, a):
         seq.append(k)
     if len(seq) > 500:
         raise ToolError("at most 500 keys per call")
+    call.machine.need_console()
     delay = _int(a, "delay_ms", 30, 0, 2000) / 1000.0
     for k in seq:
         call.machine._monitor("sendkey " + k)

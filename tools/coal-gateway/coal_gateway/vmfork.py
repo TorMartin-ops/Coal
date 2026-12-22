@@ -161,10 +161,10 @@ def make_overlay(base, top, base_format="raw"):
     return top
 
 
-def parent_args(workdir, mem_mb):
+def parent_args(workdir, mem_mb, machine="pc"):
     """QEMU arguments that make a VM freezable: RAM in a file, and a QMP socket."""
     return ["-object", "memory-backend-file,id=ram0,size=%dM,mem-path=%s,share=on" % (mem_mb, os.path.join(workdir, "ram")),
-            "-machine", "pc,memory-backend=ram0", "-qmp", "unix:%s,server=on,wait=off" % os.path.join(workdir, "qmp.sock")]
+            "-machine", machine + ",memory-backend=ram0", "-qmp", "unix:%s,server=on,wait=off" % os.path.join(workdir, "qmp.sock")]
 
 
 class Qmp:
