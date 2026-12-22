@@ -21,6 +21,7 @@
 #include <kernel/lib/string.h>
 #include <kernel/drivers/timer/timer.h>
 #include <kernel/memory/paging.h>
+#include <kernel/sync/bkl.h>
 
 #define FUTEX_WAIT          0
 #define FUTEX_WAKE          1
@@ -129,8 +130,10 @@ static uint32_t *futex_word(mm_struct_t *mm, uintptr_t addr, bool priv, bool wri
  * the big kernel lock not given away. futex_word() resolved w earlier, with interrupts on: a clock event could switch tasks there,
  * and a thread on another CPU could then break copy-on-write on the page (a sibling forked) and store to the new frame, while w
  * still points into the old one. A waiter that read the old value went to sleep after the wake-up had come and gone (a lost
- * wake-up: dump_live hung at --smp 2 with a musl condition variable waiter whose node is on its stack). */
+ * wake-up: dump_live hung at --smp 2 with a musl condition variable waiter whose node is on its stack). The page table is read without
+ * mm->lock: the big kernel lock keeps the other CPUs from changing it. */
 static bool word_current(mm_struct_t *mm, uintptr_t addr, const uint32_t *w, bool write) {
+    BKL_ASSERT("futex word_current");
     pte_t *pte = paging_pte(mm->pgd_phys, addr, false);
 
     return pte && (*pte & PAGE_PRESENT) && (!write || (*pte & PAGE_RW)) &&
@@ -330,16 +333,31 @@ long do_futex(uintptr_t uaddr, int op, uint32_t val, uintptr_t utime, uintptr_t 
 
 /* ---- thread exit ------------------------------------------------------------------ */
 
-/* A robust futex whose owner died: mark it so the next locker learns, and wake one waiter. */
+/* A robust futex whose owner died: mark it so the next locker learns, and wake one waiter. The word is changed like every other futex
+ * word, with the bucket locked and after a look that the page is still the one the process sees. The swap was made on the pointer
+ * alone, with interrupts on: a sibling that forked and wrote to the page in between, or unmapped it, left the mark in a frame that
+ * nobody of this process reads any more, or that belonged to somebody else by then. */
 static void robust_death(pcb_t *me, uintptr_t addr) {
-    uint32_t *w = mm_user_word(me->mm, addr, true), v;
+    for (int i = 0; i < RESOLVE_TRIES; i++) {
+        struct futex_key key;
+        uint32_t *w = futex_word(me->mm, addr, false, true, &key), v;
 
-    if (!w) return;
-    do {
-        v = __atomic_load_n(w, __ATOMIC_ACQUIRE);
-        if ((v & FUTEX_TID_MASK) != me->pid) return;
-    } while (!__atomic_compare_exchange_n(w, &v, (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
-    if (v & FUTEX_WAITERS) futex_wake(me->mm, addr, 1, FUTEX_BITSET_MATCH_ANY, false);
+        if (!w) return;
+        struct bucket *b = bucket_of(&key);
+        uintptr_t f = spinlock_acquire_irqsave(&b->lock);
+        bool current = word_current(me->mm, addr, w, true);
+
+        if (current) {
+            v = __atomic_load_n(w, __ATOMIC_ACQUIRE);
+            while ((v & FUTEX_TID_MASK) == me->pid) {
+                if (!__atomic_compare_exchange_n(w, &v, (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+                if (v & FUTEX_WAITERS) wake_locked(b, &key, 1, FUTEX_BITSET_MATCH_ANY);
+                break;
+            }
+        }
+        spinlock_release_irqrestore(&b->lock, f);
+        if (current) return;
+    }
 }
 
 static void exit_robust_list(pcb_t *me) {
