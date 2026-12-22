@@ -1,4 +1,4 @@
-"""Frames of the agent protocol: a u32 little-endian length, then that many bytes of JSON.
+"""Frames of the agent protocol: a u32 little-endian length, then that many bytes of JSON (a request may carry raw bytes behind it).
 
 Pure functions and one incremental decoder; no I/O. See docs/agent-vm/protocol.md.
 """
@@ -18,7 +18,19 @@ class Base64(bytes):
     escaping, and json.dumps scanning 128 KiB of it for characters to escape was most of the host's cost of an upload."""
 
 
+class Raw(bytes):
+    """A `data` field that travels as it is, behind the JSON object and a NUL; "raw" gives its length. Only for an agentd that
+    announces it for the operation (fs_write_raw)."""
+
+
 def encode(msg, max_frame=MAX_FRAME):
+    if isinstance(msg.get("data"), Raw):
+        data = msg["data"]
+        head = json.dumps(dict({k: v for k, v in msg.items() if k != "data"}, raw=len(data)), separators=(",", ":")).encode("ascii")
+        length = len(head) + 1 + len(data)
+        if length > max_frame:
+            raise FrameError("frame of %d bytes exceeds the limit of %d" % (length, max_frame))
+        return b"".join((_HEADER.pack(length), head, b"\0", data))
     raw = [k for k, v in msg.items() if isinstance(v, Base64)]
     body = json.dumps({k: v for k, v in msg.items() if k not in raw} if raw else msg,
                       separators=(",", ":")).encode("ascii")     # ASCII keeps lone surrogates harmless

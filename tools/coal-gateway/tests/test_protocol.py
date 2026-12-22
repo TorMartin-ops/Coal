@@ -5,7 +5,9 @@ Each case runs twice: against agentd built as a 32-bit Linux binary on a pty (fa
 real kernel and agentd in QEMU (TCG, headless). Set COAL_TEST_NO_QEMU=1 to skip the QEMU run.
 """
 import base64
+import json
 import re
+import struct
 import os
 import sys
 import threading
@@ -15,6 +17,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from support import HostAgent, QemuAgent, VirtioQemuAgent, VsockQemuAgent  # noqa: E402
+from coal_gateway import agent, frames  # noqa: E402
 from coal_gateway.errors import AgentError, ToolError  # noqa: E402
 
 
@@ -360,6 +363,31 @@ class ProtocolCases:
             self.assertTrue(pending.done.wait(30))
             self.assertTrue(pending.response["ok"], pending.response)
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=65536)["data"]), data)
+
+    def test_raw_data(self):
+        p = self.dir + "/raw"
+        self.assertTrue(self.c.request("hello").get("fs_write_raw"))
+        for data in (b"", b"\0", b'"}\0{"x":1}\\' * 50, bytes(range(256)) * 300):
+            r = self.c.request("fs.write", path=p, data=frames.Raw(data), more=False, offset=0)
+            self.assertEqual((r["written"], r["committed"]), (len(data), True))
+            self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=98304)["data"]), data)
+        self.c.request("fs.write", path=p, data=frames.Raw(b"tail"), append=True)
+        self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=98304)["data"]), bytes(range(256)) * 300 + b"tail")
+
+    def test_raw_data_that_does_not_match_its_frame_is_refused(self):
+        p = self.dir + "/raw-bad"
+        for n, tail in ((3, b"\0ab"), (3, b"\0abcd"), (3, b"abc"), (3, b""), (0, b""), (2147483647, b"\0abc"), (3, b"xabc")):
+            body = json.dumps({"id": 1 << 20, "op": "fs.write", "path": p, "raw": n}).encode() + tail
+            with self.c.lock:
+                pending = self.c.pending[1 << 20] = agent._Pending()
+            self.c.transport.send(struct.pack("<I", len(body)) + body)
+            self.assertTrue(pending.done.wait(10), (n, tail))
+            self.assertEqual(pending.response["error"]["code"], "bad_request", (n, tail))
+        with self.assertRaises(AgentError):                               # both forms at once
+            self.c.request("fs.write", path=p, raw=4, data="YWJj")
+        with self.assertRaises(AgentError):
+            self.c.request("fs.stat", path=p)
+        self.c.request("ping")
 
     def test_write_without_offset_appends_as_before(self):
         p = self.dir + "/no-offset"

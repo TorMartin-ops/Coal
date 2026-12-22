@@ -31,6 +31,16 @@ class Codec(unittest.TestCase):
         with self.assertRaises(frames.FrameError):
             frames.encode({"id": 1, "data": frames.Base64(b"A" * 300)}, max_frame=256)
 
+    def test_raw_data_follows_the_object(self):
+        data = b'\0"}{\n\xff' * 3
+        frame = frames.encode({"id": 7, "op": "fs.write", "data": frames.Raw(data), "more": False})
+        head, _, tail = frame[4:].partition(b"\0")
+        self.assertEqual(json.loads(head), {"id": 7, "op": "fs.write", "more": False, "raw": len(data)})
+        self.assertEqual(tail, data)
+        self.assertEqual(struct.unpack("<I", frame[:4])[0], len(frame) - 4)
+        with self.assertRaises(frames.FrameError):
+            frames.encode({"id": 1, "data": frames.Raw(b"A" * 250)}, max_frame=256)
+
     def test_encode_refuses_oversize(self):
         with self.assertRaises(frames.FrameError):
             frames.encode({"d": "x" * 100}, max_frame=50)

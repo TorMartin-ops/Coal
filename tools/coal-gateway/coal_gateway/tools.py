@@ -13,7 +13,7 @@ import threading
 import time
 
 from .errors import ToolError
-from .frames import Base64
+from .frames import Base64, Raw
 from .guide import GUIDE
 from . import hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
@@ -792,11 +792,12 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
     # "offset" lets agentd refuse a chunk that does not continue the upload, so chunks may go out before the replies to
     # the earlier ones are in; an agentd that does not check it (or an append, which has no such check) gets one at a time
     window = WINDOW if agent.hello.get("fs_write_offset") and not append else 1
+    raw = agent.hello.get("fs_write_raw")
 
     def requests():
         for i in starts:
             fields = dict(path=path, mode=mode, append=append, more=i + step < len(data),
-                          data=Base64(binascii.b2a_base64(data[i:i + step], newline=False)))
+                          data=Raw(data[i:i + step]) if raw else Base64(binascii.b2a_base64(data[i:i + step], newline=False)))
             if not append:
                 fields["offset"] = i
             yield "fs.write", fields

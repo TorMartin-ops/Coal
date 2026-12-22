@@ -527,7 +527,7 @@ struct req {
     const char *op, *cmd, *cwd, *path, *stream, *data;
     size_t data_len;
     long offset, limit, timeout_ms, mode, head, tail, spill_max, job_id, target, sig,
-         mem_mb, nproc, cpu_s;
+         mem_mb, nproc, cpu_s, raw;
     int append, more, parents, recursive;
     const char *env_k[MAX_ENV], *env_v[MAX_ENV];
     int nenv;
@@ -543,7 +543,7 @@ static const struct { const char *key; int kind; size_t off; } fields[] = {
     F("mode", K_INT, mode), F("head", K_INT, head), F("tail", K_INT, tail),
     F("spill_max", K_INT, spill_max), F("job_id", K_INT, job_id), F("target", K_INT, target),
     F("sig", K_INT, sig), F("mem_mb", K_INT, mem_mb), F("nproc", K_INT, nproc),
-    F("cpu_s", K_INT, cpu_s),
+    F("cpu_s", K_INT, cpu_s), F("raw", K_INT, raw),
     F("append", K_BOOL, append), F("more", K_BOOL, more), F("parents", K_BOOL, parents),
     F("recursive", K_BOOL, recursive),
 };
@@ -759,7 +759,8 @@ static int parse_env(char **p, struct req *r) {
 
 static const char *parse_err = "malformed JSON";
 
-static int parse_req(char *line, struct req *r) {
+/* line: a frame's body of len bytes, a NUL behind it. */
+static int parse_req(char *line, size_t len, struct req *r) {
     char *p = line;
     mzero(r, sizeof *r);
     mcopy(r->id, "null", 5);
@@ -823,7 +824,14 @@ static int parse_req(char *line, struct req *r) {
 
         skip_ws(&p);
         if (*p == ',') { p++; continue; }
-        return *p == '}' ? 0 : -1;
+        if (*p != '}') return -1;
+        if (r->raw < 0) return 0;
+        /* "raw": n - the data are the n bytes behind the object and a NUL, as they are: no base64 to make, carry and undo */
+        size_t at = (size_t)(p + 2 - line);
+        if (r->data || at > len || p[1] || len - at != (size_t)r->raw) { parse_err = "raw does not match the frame"; return -1; }
+        r->data = p + 2;
+        r->data_len = (size_t)r->raw;
+        return 0;
     }
 }
 
@@ -1894,7 +1902,7 @@ static int rename_needs_sync(int fd) {
 
 static void op_fs_write(const struct req *r) {
     if (!r->path || !r->data) return bad(r, "missing path or data");
-    long n = b64_decode((char *)r->data, r->data_len);
+    long n = r->raw >= 0 ? r->raw : b64_decode((char *)r->data, r->data_len);
     if (n < 0) return bad(r, "data is not base64");
     long mode = r->mode < 0 ? 0644 : r->mode;
     size_t plen = slen(r->path);
@@ -2159,6 +2167,7 @@ static void put_hello(void) {
     put_kv_num("max_jobs", MAX_JOBS); put_kv_num("max_exec", MAX_EXEC);
     put_kv_num("fs_chunk", FS_CHUNK);
     put_kv_bool("fs_write_offset", 1);                  /* fs.write checks "offset": chunks may be sent ahead of their replies */
+    if (!rx_credit) put_kv_bool("fs_write_raw", 1);     /* fs.write takes its data unencoded; a recording's digests are of base64 */
     put_kv_str("spill_dir", spill_dir, slen(spill_dir));
     puts_(",\"rlimits\":[\"cpu_s\",\"mem_mb\",\"nproc\"]");
     put_kv_num("up_ms", now_ms());
@@ -2605,9 +2614,9 @@ static void audit_done(const struct req *r) {
     audit_x(kind, r->id, "ok", (unsigned long long)last_ok, NULL, 0, NULL);
 }
 
-static void dispatch(char *payload) {
+static void dispatch(char *payload, size_t len) {
     struct req r;
-    if (parse_req(payload, &r) < 0) { fail(&r, "bad_request", parse_err, 0); return; }
+    if (parse_req(payload, len, &r) < 0) { fail(&r, "bad_request", parse_err, 0); return; }
     if (!r.op) { bad(&r, "missing op"); return; }
     if (audit_on && !seq(r.op, "ping")) audit_request(&r);
     if (seq(r.op, "ping")) { ok_begin(&r); puts_(",\"pong\":true}"); send_out(); return; }
@@ -2691,7 +2700,7 @@ static void link_input(void) {
         if (rx_len < 4 + (size_t)len) { missing = 4 + (size_t)len - rx_len; break; }
         u8 next = rx[4 + len];
         rx[4 + len] = 0;                       /* the parser wants a terminated string */
-        if (len) dispatch((char *)rx + 4);
+        if (len) dispatch((char *)rx + 4, len);
         rx[4 + len] = next;
         mcopy(rx, rx + 4 + len, rx_len - 4 - len);
         rx_len -= 4 + len;
