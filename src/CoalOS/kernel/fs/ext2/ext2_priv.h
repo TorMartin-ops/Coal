@@ -221,6 +221,7 @@ void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n); /* the block
 void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* write block `earlier` before block `later` */
 void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* the first to be given up when orderings form a cycle */
 void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
+void eb_order_keep(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* worth as much; only an entry after an inode, so no two of them form a cycle */
 int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
 int  eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind);     /* a new block that something will point at: its empty form reaches the disk first */
 void eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until);   /* these bytes change on the disk after block `until` */

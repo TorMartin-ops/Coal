@@ -380,7 +380,7 @@ void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n) {
     }
 }
 
-static void order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier, uint32_t prio) {
+static void order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier, uint32_t prio, bool settle_next) {
     struct ebuf *l, *e;
     uint32_t *bigger = NULL;
     uint16_t bcap = 0;
@@ -396,10 +396,10 @@ static void order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier, ui
         fl = spinlock_acquire_irqsave(&sbi->bc_lock);
         for (uint16_t k = 0; k < l->ndep; k++) {
             if ((l->dep[k] & EB_BLK) != (earlier & EB_BLK)) continue;
-            if (EB_PRIO(earlier) > EB_PRIO(l->dep[k])) { l->dep[k] = earlier; if (prio == 2) sbi->bc_strong++; }   /* the stronger reason stays */
+            if (EB_PRIO(earlier) > EB_PRIO(l->dep[k])) { l->dep[k] = earlier; if (settle_next) sbi->bc_strong++; }   /* the stronger reason stays */
             goto done;
         }
-        if (l->ndep < l->dep_cap) { l->dep[l->ndep++] = earlier; if (prio == 2) sbi->bc_strong++; goto done; }
+        if (l->ndep < l->dep_cap) { l->dep[l->ndep++] = earlier; if (settle_next) sbi->bc_strong++; goto done; }
         if (bigger && bcap > l->dep_cap) {                      /* the new array is ready: swap it in */
             if (l->ndep) memcpy(bigger, l->dep, l->ndep * sizeof(bigger[0]));
             kfree(l->dep);
@@ -421,9 +421,10 @@ done:
     eb_put(sbi, l);
 }
 
-void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 1); }
-void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 0); }
-void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 2); }
+void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 1, false); }
+void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 0, false); }
+void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 2, true); }
+void eb_order_keep(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier) { order(sbi, later, earlier, 2, false); }
 
 int eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b) {
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);

@@ -196,7 +196,9 @@ int ext2_dir_retarget(struct inode *dir, const char *name, size_t len, uint32_t 
     de->inode = ino;
     if (EI(dir)->sbi->incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) de->file_type = ext2_ft_of(mode);
     eb_dirty(EI(dir)->sbi, b);
-    eb_order(EI(dir)->sbi, b->blk, ext2_itable_blk(EI(dir)->sbi, ino));
+    /* The entry let go of a file for this inode: when other names tie the two blocks into a cycle (one removed whose inode is
+     * in the same block of the table), this order is not the one to give up. */
+    eb_order_keep(EI(dir)->sbi, b->blk, ext2_itable_blk(EI(dir)->sbi, ino));
     eb_put(EI(dir)->sbi, b);
     return 0;
 }
