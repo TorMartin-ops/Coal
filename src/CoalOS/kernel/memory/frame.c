@@ -6,6 +6,7 @@
 #include <kernel/memory/frame.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/paging.h>
+#include <kernel/memory/reclaim.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 #include <kernel/lib/assert.h>
@@ -137,12 +138,16 @@ static uintptr_t with_ref(uintptr_t phys) {
 
 uintptr_t frame_alloc(void) {
     uintptr_t phys = buddy_alloc_pages(0);
-    return with_ref(phys ? phys : pool_pop(true));
+    if (!phys) phys = pool_pop(true);
+    if (!phys && cache_reclaim(RECLAIM_BATCH)) phys = buddy_alloc_pages(0);
+    return with_ref(phys);
 }
 
 uintptr_t frame_alloc_user(void) {
     uintptr_t phys = buddy_alloc_page_user();
-    return with_ref(phys ? phys : pool_pop(false));
+    if (!phys) phys = pool_pop(false);
+    if (!phys && cache_reclaim(RECLAIM_BATCH)) phys = buddy_alloc_page_user();
+    return with_ref(phys);
 }
 
 uintptr_t frame_alloc_zeroed(void) {

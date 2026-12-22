@@ -84,6 +84,8 @@ int host_disk_flush(void) {
 void spinlock_init(void *l) { (void)l; }
 void spinlock_acquire(void *l) { (void)l; }
 void spinlock_release(void *l) { (void)l; }
+bool spinlock_try_acquire(void *l) { (void)l; return true; }
+bool spinlock_try_acquire_irqsave(void *l, unsigned long *f) { (void)l; *f = 0; return true; }
 unsigned long spinlock_acquire_irqsave(void *l) { (void)l; return 0; }
 void spinlock_release_irqrestore(void *l, unsigned long f) { (void)l; (void)f; }
 void mutex_lock(void *m) { (void)m; }
@@ -99,12 +101,18 @@ void yield(void) { no_block("yield"); }
 
 void *kmalloc(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
-/* The harness has the low memory of a small guest, 256 MiB: the page cache then stops at 128 MiB and writes back at
- * 32 MiB of dirty pages, as it does in the guests the driver really runs in. With 4 GiB a fuzz case that reads a
+/* The harness has the low memory of a small guest, 256 MiB, and what the two caches hold is not free: they are made to
+ * give memory back, and to write at 32 MiB of dirty pages, as in the guests the driver really runs in. With 4 GiB a fuzz case that reads a
  * sparse file of a few GiB kept 2 GiB of zero pages and, under ASAN, grew to 3.4 GiB, which the kernel's
  * out-of-memory killer ended on a loaded 8 GiB host (ext2/fuzz_host then failed without a message). */
 size_t buddy_total_pages(unsigned z) { (void)z; return 1u << 16; }
-size_t buddy_free_pages_count(unsigned z) { (void)z; return 1u << 16; }
+size_t buddy_free_pages_count(unsigned z) {
+    extern struct { uint64_t hits, misses, evicted, count, dirty; } g_cs_page, g_cs_buffer;     /* cachestat.h */
+    uint64_t held = g_cs_page.count + g_cs_buffer.count;
+
+    (void)z;
+    return held < 1u << 16 ? (1u << 16) - (size_t)held : 0;
+}
 
 /* The kernel command line of the harness: only the length of the unused-name list (coal.dcache), 1024 unless the
  * environment's EXT2HOST_DCACHE says otherwise (a short list makes inodes leave memory while their pages stay). */

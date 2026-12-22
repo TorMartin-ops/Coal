@@ -7,6 +7,7 @@
 #include <kernel/memory/slab.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/paging.h>
+#include <kernel/memory/reclaim.h>
 
 #define MIN_CLASS_SHIFT 4                       /* 16 bytes */
 #define NUM_CLASSES     7                       /* 16 .. 1024 */
@@ -34,6 +35,22 @@ static inline unsigned class_of(size_t n) {
     return 32 - __builtin_clz((unsigned)n - 1) - MIN_CLASS_SHIFT;
 }
 
+/* When there is no page for the heap, the caches give some back (cache_reclaim). A slab holds its lock while it asks for a
+ * page, so that happens in this file, where no lock of the heap is held, and not in the page allocator.
+ *
+ * 2^order pages. A block needs neighbours that are all free, so a larger one takes more reclaiming; it gives up after 32
+ * times its size rather than empty the caches for a caller that can do without. */
+static uintptr_t big_pages(unsigned order) {
+    uintptr_t phys = buddy_alloc_pages(order);
+
+    for (size_t freed = 0, got; !phys && freed < (size_t)32 << order; freed += got) {
+        got = cache_reclaim((size_t)RECLAIM_BATCH << (order > 3 ? order - 3 : 0));
+        if (!got) break;
+        phys = buddy_alloc_pages(order);
+    }
+    return phys;
+}
+
 #ifdef COAL_DEBUG_KERNEL
 /* Debug kernel: slab objects get red zones and poison (slab.c); blocks of pages carry the same trailer at the end of
  * the block; a sample of small allocations lives in the KFENCE pool. Blocks up to 256 KiB wait in a quarantine. */
@@ -54,7 +71,7 @@ static void *big_alloc(size_t size, const uintptr_t *bt, unsigned n) {
         return NULL;
     size_t pages = (need + PAGE_SIZE - 1) >> PAGE_SHIFT;
     unsigned order = pages > 1 ? 32 - __builtin_clz((unsigned)pages - 1) : 0;
-    uintptr_t phys = buddy_alloc_pages(order);
+    uintptr_t phys = big_pages(order);
     if (!phys)
         return NULL;
     void *p = phys_to_virt(phys);
@@ -114,8 +131,10 @@ void *kmalloc(size_t size) {
         if (p)
             return p;
     }
-    if (size <= MAX_SLAB_SIZE)
-        return slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
+    if (size <= MAX_SLAB_SIZE) {
+        void *p = slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
+        return p || !cache_reclaim(RECLAIM_BATCH) ? p : slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
+    }
     return big_alloc(size, bt, n);
 }
 
@@ -141,14 +160,16 @@ void *kmalloc(size_t size) {
     if (size == 0)
         return NULL;
 
-    if (size <= MAX_SLAB_SIZE)
-        return slab_alloc(&g_caches[class_of(size)]);
+    if (size <= MAX_SLAB_SIZE) {
+        void *p = slab_alloc(&g_caches[class_of(size)]);
+        return p || !cache_reclaim(RECLAIM_BATCH) ? p : slab_alloc(&g_caches[class_of(size)]);
+    }
 
     if (size > ((size_t)PAGE_SIZE << BUDDY_MAX_ORDER))
         return NULL;
     size_t pages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
     unsigned order = pages > 1 ? 32 - __builtin_clz((unsigned)pages - 1) : 0;
-    uintptr_t phys = buddy_alloc_pages(order);
+    uintptr_t phys = big_pages(order);
     return phys ? phys_to_virt(phys) : NULL;
 }
 

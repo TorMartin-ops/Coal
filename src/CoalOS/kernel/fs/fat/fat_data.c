@@ -95,7 +95,6 @@ static pc_page_t *page_new(fat_fs_t *fs, uint32_t key, uint32_t idx) {
     pc_page_t *p = pc_add(fs, key, idx);
     if (!p) {
         fat_writeback(fs);
-        pc_shrink(RA_MAX);
         p = pc_add(fs, key, idx);
     }
     return p;

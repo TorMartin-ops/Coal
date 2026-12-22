@@ -50,3 +50,18 @@ void spinlock_release(spinlock_t *lock) {
 #endif
     __atomic_clear(&lock->locked, __ATOMIC_RELEASE);
 }
+
+bool spinlock_try_acquire(spinlock_t *lock) {
+    if (__atomic_test_and_set(&lock->locked, __ATOMIC_ACQUIRE)) return false;
+#ifdef COAL_DEBUG_KERNEL
+    lockdep_acquired_try(lock, &lock->cls, (uintptr_t)__builtin_return_address(0));
+#endif
+    return true;
+}
+
+bool spinlock_try_acquire_irqsave(spinlock_t *lock, uintptr_t *flags) {
+    *flags = local_irq_save();
+    if (spinlock_try_acquire(lock)) return true;
+    local_irq_restore(*flags);
+    return false;
+}

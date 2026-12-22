@@ -31,6 +31,8 @@ void lockdep_switch(struct lockdep_state *prev, const struct lockdep_state *next
 
 void lockdep_class_init(void *lock, uint16_t *cls, const char *site);
 void lockdep_acquire(void *lock, uint16_t *cls, uintptr_t ip);
+/** The lock was taken by a try that succeeded: held from here on, but no wait, so no order between it and the locks held before. */
+void lockdep_acquired_try(void *lock, uint16_t *cls, uintptr_t ip);
 void lockdep_release(void *lock, uint16_t cls);
 
 /** Interrupt handlers bracket themselves with these. */

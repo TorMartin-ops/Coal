@@ -97,7 +97,6 @@ static pc_page_t *page_new(struct inode *i, uint32_t idx) {
 
     if (!p) {
         ext2_writeback(ei->sbi, i);
-        pc_shrink(RA_MAX);
         p = pc_add(ei->sbi, (uint32_t)i->ino, idx);
     }
     if (p) note_page(ei, idx);

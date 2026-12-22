@@ -6,8 +6,8 @@
  * (FAT: the first cluster). The cache only stores pages; the file system does
  * the I/O, under its own lock: it fills new pages, writes back dirty ones
  * (pc_first_dirty) and drops the pages of files that disappear. Clean, unpinned
- * pages are evicted in LRU order when the cache is full and when the OOM path
- * needs frames (pc_shrink); dirty pages never are.
+ * pages are evicted in LRU order when the cache is full and when low memory runs
+ * short (reclaim.h); dirty pages never are.
  */
 #ifndef PAGE_CACHE_H
 #define PAGE_CACHE_H
@@ -21,6 +21,7 @@ typedef struct pc_page {
     const void *owner;
     uint32_t key, idx;
     uint32_t pins;
+    uint64_t used;                  /* stamp of the last use (reclaim.h) */
     bool     dirty;
     struct pc_page *hnext;          /* hash chain */
     struct pc_page *lprev, *lnext;  /* LRU, most recent first */
@@ -49,7 +50,7 @@ pc_page_t *pc_first_dirty(const void *owner);
 /** True when so many pages are dirty that the writer should flush before adding more. */
 bool pc_too_dirty(void);
 
-/** Frees up to n clean, unpinned pages (least recently used first); returns how many. Safe from the OOM path. */
-size_t pc_shrink(size_t n);
+/** Boot: from now on the cache gives memory back when it is asked to. */
+void pc_init(void);
 
 #endif

@@ -10,13 +10,12 @@
 #include <kernel/fs/vfs/cachestat.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/reclaim.h>
 #include <kernel/sync/spinlock.h>
 
 #define HASH_BITS 12
-#define PC_PAGE_SHRINK 32
-#define LOW_FREE_DIV   16   /* stop growing when less than 1/16 of lowmem is free */
-#define MAX_DIV        2    /* at most half of lowmem */
-#define MAX_DIRTY_DIV  8    /* at most 1/8 of lowmem dirty */
+#define MAX_DIV       2     /* at most half of lowmem */
+#define MAX_DIRTY_DIV 8     /* at most 1/8 of lowmem dirty */
 
 static spinlock_t g_lock;           /* zero-initialised: unlocked */
 static pc_page_t *g_hash[1u << HASH_BITS];
@@ -69,11 +68,25 @@ static pc_page_t *find_locked(const void *owner, uint32_t key, uint32_t idx) {
     return NULL;
 }
 
+/* The least recently used page that can go, at the tail of the list. Pages in use or dirty go back to the head on the
+ * way, as if they were used now: the next look does not walk over them again. */
+static pc_page_t *victim_locked(void) {
+    for (size_t left = g_count; left; left--) {
+        pc_page_t *p = g_lru_tail;
+
+        if (!p->pins && !p->dirty) return p;
+        p->used = cache_use_stamp();
+        lru_unlink(p);
+        lru_push(p);
+    }
+    return NULL;
+}
+
 static size_t shrink_locked(size_t n) {
     size_t freed = 0;
-    for (pc_page_t *p = g_lru_tail, *prev; p && freed < n; p = prev) {
-        prev = p->lprev;
-        if (p->pins || p->dirty) continue;
+    pc_page_t *p;
+
+    while (freed < n && (p = victim_locked()) != NULL) {
         destroy_locked(p);
         freed++;
     }
@@ -81,12 +94,41 @@ static size_t shrink_locked(size_t n) {
     return freed;
 }
 
+static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
+    uint64_t age = RECLAIM_NONE;
+    pc_page_t *p;
+
+    (void)r;
+    (void)all;
+    if (!spinlock_try_acquire(&g_lock)) return age;
+    p = victim_locked();
+    if (p) age = p->used;
+    spinlock_release(&g_lock);
+    return age;
+}
+
+static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
+    size_t freed;
+
+    (void)r;
+    (void)all;
+    if (!spinlock_try_acquire(&g_lock)) return 0;
+    freed = shrink_locked(n);
+    spinlock_release(&g_lock);
+    return freed;
+}
+
+static struct reclaimer g_reclaimer = { .oldest = reclaim_oldest, .shrink = reclaim_shrink };
+
+void pc_init(void) { reclaimer_register(&g_reclaimer); }
+
 pc_page_t *pc_find(const void *owner, uint32_t key, uint32_t idx) {
     uintptr_t fl = LOCK();
     pc_page_t *p = find_locked(owner, key, idx);
     if (p) g_cs_page.hits++; else g_cs_page.misses++;
     if (p) {
         p->pins++;
+        p->used = cache_use_stamp();
         if (p != g_lru_head) { lru_unlink(p); lru_push(p); }
     }
     UNLOCK(fl);
@@ -94,22 +136,20 @@ pc_page_t *pc_find(const void *owner, uint32_t key, uint32_t idx) {
 }
 
 pc_page_t *pc_add(const void *owner, uint32_t key, uint32_t idx) {
+    cache_make_room();
     pc_page_t *p = kmalloc(sizeof(*p));
     uint8_t *data = p ? kmalloc(PC_PAGE_SIZE) : NULL;
-    if (p && !data) {                       /* lowmem is gone: give clean pages back and try once more */
-        pc_shrink(PC_PAGE_SHRINK);
-        data = kmalloc(PC_PAGE_SIZE);
-    }
     if (!data) { kfree(p); return NULL; }
 
     size_t low = buddy_total_pages(ZONE_LOW);
     uintptr_t fl = LOCK();
-    if (g_count >= low / MAX_DIV || buddy_free_pages_count(ZONE_LOW) < low / LOW_FREE_DIV) shrink_locked(1);
+    if (g_count >= low / MAX_DIV) shrink_locked(1);
     p->data = data;
     p->owner = owner;
     p->key = key;
     p->idx = idx;
     p->pins = 1;
+    p->used = cache_use_stamp();
     p->dirty = false;
     uint32_t h = hash_of(owner, key, idx);
     p->hnext = g_hash[h];
@@ -173,10 +213,3 @@ pc_page_t *pc_first_dirty(const void *owner) {
 }
 
 bool pc_too_dirty(void) { return g_ndirty > buddy_total_pages(ZONE_LOW) / MAX_DIRTY_DIV; }
-
-size_t pc_shrink(size_t n) {
-    uintptr_t fl = LOCK();
-    size_t freed = shrink_locked(n);
-    UNLOCK(fl);
-    return freed;
-}

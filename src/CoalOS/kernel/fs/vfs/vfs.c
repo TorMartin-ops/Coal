@@ -15,6 +15,7 @@
 #include <kernel/process/process.h>
 #include <kernel/process/signal.h>
 #include <kernel/lib/string.h>
+#include <kernel/fs/vfs/page_cache.h>
 #include <kernel/fs/vfs/flock.h>
 #include <kernel/memory/mm.h>
 
@@ -33,6 +34,7 @@ mutex_t vfs_rename_lock;
 uint32_t vfs_time(void) { return wall_seconds(); }
 
 void vfs_init(void) {
+    pc_init();
     dcache_init();
 }
 

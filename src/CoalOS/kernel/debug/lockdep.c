@@ -90,6 +90,15 @@ static const char *name_of(uintptr_t ip, uintptr_t *off) {
     return n ? n : "?";
 }
 
+static void hold(void *lock, uint16_t c, uintptr_t ip) {
+    if (g_nheld < MAX_HELD) {
+        g_held[g_nheld].lock = lock;
+        g_held[g_nheld].cls = c;
+        g_held[g_nheld].ip = ip;
+    }
+    g_nheld++;
+}
+
 void lockdep_acquire(void *lock, uint16_t *cls, uintptr_t ip) {
     if (cpu_in_nmi()) return;
     uint16_t c = class_of(lock, cls);
@@ -119,12 +128,11 @@ void lockdep_acquire(void *lock, uint16_t *cls, uintptr_t ip) {
             g_class[h].after |= 1ull << c;
         }
     }
-    if (g_nheld < MAX_HELD) {
-        g_held[g_nheld].lock = lock;
-        g_held[g_nheld].cls = c;
-        g_held[g_nheld].ip = ip;
-    }
-    g_nheld++;
+    hold(lock, c, ip);
+}
+
+void lockdep_acquired_try(void *lock, uint16_t *cls, uintptr_t ip) {
+    if (!cpu_in_nmi()) hold(lock, class_of(lock, cls), ip);
 }
 
 void lockdep_release(void *lock, uint16_t cls) {

@@ -32,6 +32,10 @@ void spinlock_release_irqrestore(spinlock_t *lock, uintptr_t flags);
 
 /** Takes and drops the lock without touching the interrupt flag (the caller has interrupts off already). */
 void spinlock_acquire(spinlock_t *lock);
+/** Takes the lock if it is free; never waits, so it may be tried with any other lock held. Interrupts are off already. */
+bool spinlock_try_acquire(spinlock_t *lock);
+/** The same from any context: on success *flags is for spinlock_release_irqrestore(), else interrupts are as they were. */
+bool spinlock_try_acquire_irqsave(spinlock_t *lock, uintptr_t *flags);
 void spinlock_release(spinlock_t *lock);
 
 #ifdef COAL_DEBUG_KERNEL

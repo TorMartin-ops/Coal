@@ -17,6 +17,7 @@
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/paging.h>
+#include <kernel/memory/reclaim.h>
 #include <kernel/lib/string.h>
 #include "ext2_priv.h"
 
@@ -28,9 +29,7 @@
 #define BF_READY   32u      /* ... and its dependencies are on the disk: this round writes it */
 #define EB_BLK     0x3fffffffu  /* a dependency holds a block number and, in its top bits, how much it is worth: */
 #define EB_PRIO(d) ((d) >> 30)  /* 0 keeps the bitmaps tidy, 1 an ordinary ordering, 2 protects data from being lost */
-#define BC_MIN     2048u        /* the soft limit's floor; dirty or referenced buffers are never dropped */
-#define BC_SHARE   16u          /* the cache may take 1/16 of low memory before it drops clean buffers */
-#define BC_CAP     32768u
+#define BC_KEEP_SHARE 16u       /* buffers for 1/16 of low memory go only when no file page is left to go */
 #define EB_AHEAD   16u          /* blocks that one miss in an inode table reads (64 KiB with 4 KiB blocks) */
 #define EB_RUN     32u          /* neighbouring blocks that a flush writes with one command */
 
@@ -52,16 +51,6 @@ static int block_io(struct ext2_sb_info *sbi, struct ebuf *b, bool write) {
     blk_seg_t seg = { b->data, sbi->bs / sbi->disk->blk_dev.sector_size };
 
     return ext2_dev_rw(sbi, b->blk, &seg, 1, write);
-}
-
-/* The soft limit of the buffer cache by the machine's memory. The metadata of a tree is read again on every pass over
- * it when it does not fit: a walk visits the blocks in the same order each time, which is the order an LRU list drops
- * them in, so 2048 buffers (8 MiB) made every git status over a 10,000-entry tree (3,192 directory blocks and 620 of
- * inode tables) a cold one, about 3,300 disk reads, and cp -a of it read the source's metadata a second time. */
-void eb_size_cache(struct ext2_sb_info *sbi) {
-    uint64_t want = (uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_SHARE / sbi->bs;
-
-    sbi->bc_max = (uint32_t)MIN(MAX(want, (uint64_t)BC_MIN), (uint64_t)BC_CAP);
 }
 
 static uint32_t hash_of(uint32_t blk) { return blk * 2654435761u >> (32 - EXT2_BC_HASH_BITS); }
@@ -134,18 +123,66 @@ static void wait_locked(struct ext2_sb_info *sbi) {
     spinlock_acquire(&sbi->bc_lock);
 }
 
-static void evict_one_locked(struct ext2_sb_info *sbi) {
-    for (struct ebuf *b = sbi->bc_lru_tail; b; b = b->lprev) {
-        if (b->refs || (b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING))) continue;
+/* ---- giving memory back ------------------------------------------------------------------------------------------------
+ * The cache has no size of its own. A fixed limit made one of two sandboxes with the same tree many times slower than the
+ * other: dirty buffers are never dropped, so a tree whose metadata was still dirty stayed cached above the limit, while
+ * a flush at the wrong moment made the same buffers clean, the limit applied, and from then on a walk (which visits the
+ * blocks in the same order each time, the order an LRU list drops them in) missed on every single one, for good. Now the
+ * buffers stay until low memory is short, and then the ones used longest ago go, compared with the file pages (reclaim.h).
+ * What the cache keeps to the end is the metadata of a modest tree: it costs one waited-for request per block to read
+ * again, and reading one large file should not push it out. */
+
+/* The least recently used buffer that can go, at the tail of the list. Busy and dirty ones go back to the head on the
+ * way, as if they were used now: the next look does not walk over them again. */
+static struct ebuf *victim_locked(struct ext2_sb_info *sbi) {
+    for (uint32_t left = sbi->bc_count; left; left--) {
+        struct ebuf *b = sbi->bc_lru_tail;
+
+        if (!b->refs && !(b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING))) return b;
+        b->used = cache_use_stamp();
+        lru_unlink(sbi, b);
+        lru_push(sbi, b);
+    }
+    return NULL;
+}
+
+static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
+    struct ext2_sb_info *sbi = r->ctx;
+    uint64_t age = RECLAIM_NONE;
+    struct ebuf *b;
+
+    if (!spinlock_try_acquire(&sbi->bc_lock)) return age;
+    if ((all || sbi->bc_count > sbi->bc_keep) && (b = victim_locked(sbi)) != NULL) age = b->used;
+    spinlock_release(&sbi->bc_lock);
+    return age;
+}
+
+static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
+    struct ext2_sb_info *sbi = r->ctx;
+    size_t freed = 0, per = PAGE_SIZE / sbi->bs;             /* blocks to a page */
+    struct ebuf *b;
+
+    if (!spinlock_try_acquire(&sbi->bc_lock)) return 0;
+    while (freed < n * per && (all || sbi->bc_count > sbi->bc_keep) && (b = victim_locked(sbi)) != NULL) {
         destroy_locked(sbi, b);
         g_cs_buffer.evicted++;
-        return;
+        freed++;
     }
+    spinlock_release(&sbi->bc_lock);
+    return (freed + per - 1) / per;
+}
+
+void eb_cache_start(struct ext2_sb_info *sbi) {
+    sbi->bc_keep = (uint32_t)((uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_KEEP_SHARE / sbi->bs);
+    sbi->bc_reclaim = (struct reclaimer){ .oldest = reclaim_oldest, .shrink = reclaim_shrink, .ctx = sbi };
+    reclaimer_register(&sbi->bc_reclaim);
 }
 
 static struct ebuf *alloc_buf(struct ext2_sb_info *sbi, uint32_t blk) {
-    struct ebuf *b = kmalloc(sizeof(*b));
+    struct ebuf *b;
 
+    cache_make_room();
+    b = kmalloc(sizeof(*b));
     if (!b) return NULL;
     memset(b, 0, sizeof(*b));
     b->data = kmalloc(sbi->bs);
@@ -159,6 +196,7 @@ static void insert_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
 
     b->hnext = sbi->bc_hash[h];
     sbi->bc_hash[h] = b;
+    b->used = cache_use_stamp();
     lru_push(sbi, b);
     sbi->bc_count++;
     g_cs_buffer.count++;
@@ -175,6 +213,7 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
         b = find_locked(sbi, blk);
         if (b) {
             b->refs++;
+            b->used = cache_use_stamp();
             g_cs_buffer.hits++;
             if (b != sbi->bc_lru_head) { lru_unlink(sbi, b); lru_push(sbi, b); }
             while (b->flags & BF_LOADING) wait_locked(sbi);
@@ -190,7 +229,6 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
             }
             return b;
         }
-        if (sbi->bc_count >= sbi->bc_max) evict_one_locked(sbi);
         if (!spare) {
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
             spare = alloc_buf(sbi, blk);
@@ -248,7 +286,6 @@ struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end) 
     if (!have) return NULL;
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     while (n < have && !find_locked(sbi, blk + n)) {
-        if (sbi->bc_count >= sbi->bc_max) evict_one_locked(sbi);
         run[n]->refs = 1;
         run[n]->flags = BF_LOADING;
         insert_locked(sbi, run[n]);
@@ -587,6 +624,7 @@ int eb_flush_strong(struct ext2_sb_info *sbi) {
 }
 
 void eb_free_all(struct ext2_sb_info *sbi) {
+    reclaimer_unregister(&sbi->bc_reclaim);
     while (sbi->bc_lru_head) {
         struct ebuf *b = sbi->bc_lru_head;
 
