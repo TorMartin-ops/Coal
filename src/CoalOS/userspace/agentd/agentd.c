@@ -1883,6 +1883,15 @@ static void upload_abort(void) {
     upload.fd = -1;
 }
 
+/* Whether a rename over a file needs the new file synced first to be all or nothing after a power cut. ext2 writes the data
+ * of every file before any name, and keeps the old file until the new name is out (tested: tools/ext2crash/replace.py), and
+ * tmpfs has nothing to lose. A sync here never made the answer durable: the rename that follows it is not synced. It cost
+ * an upload of 1 KiB three flushes of the disk and more waits than everything else together. */
+static int rename_needs_sync(int fd) {
+    long st[16] = { 0 };                        /* struct statfs: f_type comes first */
+    return SYS2(SYS_FSTATFS, fd, st) < 0 || (st[0] != 0xEF53 && st[0] != 0x01021994);
+}
+
 static void op_fs_write(const struct req *r) {
     if (!r->path || !r->data) return bad(r, "missing path or data");
     long n = b64_decode((char *)r->data, r->data_len);
@@ -1915,7 +1924,7 @@ static void op_fs_write(const struct req *r) {
     if (rc < 0) { upload_abort(); return fail(r, NULL, "write failed", rc); }
     upload.size += n;
     if (!r->more) {
-        SYS1(SYS_FSYNC, upload.fd);
+        if (rename_needs_sync((int)upload.fd)) SYS1(SYS_FSYNC, upload.fd);
         long crc = SYS1(SYS_CLOSE, upload.fd);
         upload.fd = -1;
         if (crc >= 0) crc = SYS2(SYS_RENAME, upload.tmp, upload.path);

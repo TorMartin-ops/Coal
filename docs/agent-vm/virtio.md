@@ -99,8 +99,7 @@ shared with other guests, so emulated and noisy; `tools/bench/results/link-basel
 | `coal_read_file` 1 KiB | 5.43 | 5.33 | 0.74 | 0.91 |
 | large file, write / read MiB/s | 0.12 / 0.37 | 0.16 / 0.44 | 20.2 / 21.9 | 20.8 / 23.7 |
 
-On the virtio links the write to ext2 is the tmpfs figure plus the `fsync` of `fs.write` (the whole file system, one
-block request at a time). Under KVM every port access of the 16550 is an exit to QEMU, so COM2 is slower there than
+These figures are from before `fs.write` stopped syncing ext2 at every write (protocol.md, Atomic write). Under KVM every port access of the 16550 is an exit to QEMU, so COM2 is slower there than
 under TCG while the virtio rows shrink; run the benchmark on the machine in question.
 
 | coalbench (8 MiB, 64 KiB chunks) | ATA DMA | virtio-blk |

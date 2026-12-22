@@ -202,6 +202,10 @@ behaviour before the field existed, which a retry can corrupt). With `append:tru
 `O_NOFOLLOW`: a symbolic link at the path is refused), one request at a time, which is not atomic. The reply's `written` must equal the chunk length; the
 gateway treats a mismatch as a link error.
 
+The reply does not mean that the file is on the disk: it gets there with the next flush (every 5 s) or a `sync`, as for any
+other program's writes. After a power cut before that, the path shows the old file or the new one, whole. On ext2 and
+tmpfs the kernel gives that guarantee itself; on another file system agentd syncs the temporary file before the rename.
+
 
 ### Context mounts (`ctx.*`, see [context.md](context.md))
 
