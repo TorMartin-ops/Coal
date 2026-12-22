@@ -55,6 +55,7 @@ static inline void racecheck_init(void) {}
 static inline void racecheck_start(void) {}
 static inline void racecheck_summary(void) {}
 static inline void racecheck_percpu_array(const void *base, size_t elem_size, unsigned n) { (void)base; (void)elem_size; (void)n; }
+static inline void racecheck_range(const void *addr, size_t size, bool write, uintptr_t pc) { (void)addr; (void)size; (void)write; (void)pc; }
 static inline void racecheck_forget(const void *addr, size_t size) { (void)addr; (void)size; }
 static inline void racecheck_mutex(int delta) { (void)delta; }
 static inline void racecheck_freed(const void *addr, size_t size, uintptr_t pc) { (void)addr; (void)size; (void)pc; }

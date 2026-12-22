@@ -2,6 +2,7 @@
 #include <kernel/core/log.h>
 #include <kernel/lib/assert.h>
 #include <kernel/cpu/ipi.h>
+#include <kernel/cpu/syscall_fast.h>
 #include <kernel/debug/lockdep.h>
 #include <kernel/drivers/timer/lapic.h>
 
@@ -44,6 +45,7 @@ void bkl_go_smp(uint32_t ncpus) {
     g_bkl_stat[this_cpu()->id].since = g_bkl_t0 = tsc();
     g_bkl_next = g_bkl_first_ticket + 1;
     g_bkl_serving = g_bkl_first_ticket;
+    g_syscall_smp = 1;                          /* the system call entry no longer takes the lock with a plain store */
     __atomic_store_n(&g_ncpus, ncpus, __ATOMIC_RELEASE);
 }
 

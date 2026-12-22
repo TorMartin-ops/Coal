@@ -12,7 +12,10 @@
 #define LOG_MODULE "ext2"
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
+#include <kernel/debug/racecheck.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/mapcache.h>
+#include <kernel/memory/uaccess.h>
 #include <kernel/lib/string.h>
 #include "ext2_priv.h"
 
@@ -20,6 +23,7 @@
 #define RA_INIT  4u
 #define RA_MAX   32u                    /* pages: 128 KiB */
 #define IO_SEGS  40u
+#define FAST_READ_MAX 65536           /* the most ext2_read_fast copies with interrupts off */
 
 static uint32_t blocks_per_page(const struct ext2_sb_info *sbi) { return PG / sbi->bs; }
 
@@ -414,6 +418,42 @@ int ext2_writeback_some(struct ext2_sb_info *sbi, size_t pages) { return writeba
 
 /* ---- read and write -------------------------------------------------------------------------------------------------- */
 
+/* relatime: a read sets the access time only when that is behind the last change. */
+static bool atime_due(const struct inode *i) {
+    return !EI(i)->sbi->rdonly && (i->atime.sec < i->mtime.sec || i->atime.sec < i->ctime.sec ||
+                                   (i->atime.sec == i->mtime.sec && i->atime.nsec <= i->mtime.nsec));
+}
+
+/* ext2_read() of pages that are all cached, without the big kernel lock (syscall_fast.h). The inode's mutex keeps the pages, the size
+ * and the read-ahead state still, as in ext2_read(); a miss, a disk write for the access time or a large read is left to that. */
+long ext2_read_fast(vnode_t *v, off_t pos, void *ubuf, size_t len) {
+    struct inode *i = v->inode;
+    size_t done = 0;
+    long rc = FAST_BACK;
+
+    if (mc_has_dirty(i) || !mutex_fast_lock(&i->lock)) return FAST_BACK;     /* pages written through a mapping go to the file first */
+    if (pos >= i->size) { rc = 0; goto out; }
+    if ((int64_t)len > i->size - pos) len = (size_t)(i->size - pos);
+    if (len > FAST_READ_MAX || atime_due(i)) goto out;
+    while (done < len) {
+        uint32_t idx = (uint32_t)((uint64_t)(pos + (off_t)done) / PG), in = (uint32_t)((uint64_t)(pos + (off_t)done) % PG);
+        size_t n = MIN(len - done, (size_t)(PG - in)), left;
+        pc_page_t *p = pc_find(EI(i)->sbi, (uint32_t)i->ino, idx);
+
+        if (!p) goto out;
+        racecheck_range(p->data + in, n, false, (uintptr_t)__builtin_return_address(0));       /* the copy below is assembly */
+        left = _raw_copy_to_user((uint8_t *)ubuf + done, p->data + in, n);
+        pc_put(p);
+        if (left) goto out;                                 /* the page of the buffer must be made first */
+        done += n;
+    }
+    EI(i)->ra_next = (uint32_t)((uint64_t)(pos + (off_t)done - 1) / PG) + 1;
+    rc = (long)done;
+out:
+    mutex_fast_unlock(&i->lock);
+    return rc;
+}
+
 ssize_t ext2_read(vnode_t *v, off_t pos, void *buf, size_t len) {
     struct inode *i = v->inode;
     struct ext2_inode_info *ei = EI(i);
@@ -434,9 +474,8 @@ ssize_t ext2_read(vnode_t *v, off_t pos, void *buf, size_t len) {
         ei->ra_next = idx + 1;
         done += n;
     }
-    if (done && !ei->sbi->rdonly && (i->atime.sec < i->mtime.sec || i->atime.sec < i->ctime.sec ||
-                                     (i->atime.sec == i->mtime.sec && i->atime.nsec <= i->mtime.nsec))) {
-        ktime_now(&i->atime);                               /* relatime: only when the access time is behind the last change */
+    if (done && atime_due(i)) {
+        ktime_now(&i->atime);
         ext2_write_inode(i);
     }
     mutex_unlock(&i->lock);

@@ -368,6 +368,7 @@ static vfs_driver_t ext2_driver = {
     .sync = ext2_sync,
     .shutdown = ext2_shutdown,
     .read = ext2_read,
+    .read_fast = ext2_read_fast,
     .write = ext2_write,
     .truncate = ext2_truncate,
     .fsync = ext2_fsync,

@@ -93,6 +93,7 @@ void spinlock_release_irqrestore(void *l, unsigned long f) { (void)l; (void)f; }
 void mutex_lock(void *m) { (void)m; }
 bool mutex_trylock(void *m) { (void)m; return true; }
 void mutex_unlock(void *m) { (void)m; }
+size_t _raw_copy_to_user(void *u, const void *k, size_t n) { memcpy(u, k, n); return 0; }
 
 static void no_block(const char *what) { fprintf(stderr, "harness: unexpected blocking in %s\n", what); abort(); }
 void drv_wait_uninterruptible(void *q) { (void)q; no_block("wait"); }

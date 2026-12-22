@@ -295,6 +295,7 @@ uint8_t ext2_ft_of(uint32_t mode);
 
 /* ---- ext2_file.c ----------------------------------------------------------------------------------------- */
 ssize_t ext2_read(vnode_t *v, off_t pos, void *buf, size_t len);
+long ext2_read_fast(vnode_t *v, off_t pos, void *ubuf, size_t len);
 ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len);
 int  ext2_truncate(vnode_t *v, off_t len);
 int  ext2_fsync(vnode_t *v);

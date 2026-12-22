@@ -49,6 +49,8 @@ void mc_flush_all(void);
 void mc_close_idle(void);
 /** The file is about to be read or written through the file system: its dirty mapped pages go first. */
 void mc_before_io(struct file *f);
+/** Whether mc_before_io() would have anything to write. */
+bool mc_has_dirty(const struct inode *ino);
 /** The file system has written [pos, pos+n): cached pages that overlap take the new contents. */
 void mc_after_write(struct file *f, uint64_t pos, int64_t n);
 /** The file is now `size` bytes long: pages beyond are dropped, the tail of the last one is zeroed. */

@@ -389,11 +389,14 @@ void mc_flush_all(void) {
     }
 }
 
-void mc_before_io(struct file *f) {
-    struct inode *ino = f->vnode->inode;
+bool mc_has_dirty(const struct inode *ino) {
     struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
 
-    if (pc && __atomic_load_n(&pc->ndirty, __ATOMIC_ACQUIRE)) mc_flush(ino);
+    return pc && __atomic_load_n(&pc->ndirty, __ATOMIC_ACQUIRE);
+}
+
+void mc_before_io(struct file *f) {
+    if (mc_has_dirty(f->vnode->inode)) mc_flush(f->vnode->inode);
 }
 
 /* ---- coherence with read, write and truncate ----------------------------------------------------------------------- */

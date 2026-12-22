@@ -19,6 +19,7 @@
 #include <kernel/debug/lockdep.h>
 #include <kernel/sync/bkl.h>
 #include <kernel/cpu/ipi.h>
+#include <kernel/cpu/syscall_fast.h>
 #include <kernel/debug/schedlat.h>
 #include <kernel/drivers/timer/lapic.h>
 #ifdef COAL_DEBUG_KERNEL
@@ -171,7 +172,11 @@ void isr_common_handler(isr_frame_t *frame) {
         ipi_dispatch(frame->int_no);
         if (!(frame->cs & 3) || !need_resched()) return;     /* from user mode with a reschedule pending: go on, with the lock */
     }
-    if (!bkl_held()) { bkl_lock(); took = true; }       /* interrupts are off in every gate */
+    if (!bkl_held()) {                  /* interrupts are off in every gate */
+        if (__builtin_expect(percpu_read(fast), 0) && syscall_fast_fault(frame)) return;
+        bkl_lock();
+        took = true;
+    }
     if (!ipi) irq_counts[frame->int_no]++;
     if (ipi) {
         /* served above: only the reschedule is left */

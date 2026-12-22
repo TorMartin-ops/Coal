@@ -9,6 +9,7 @@
 #include <kernel/core/acpi.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/cpu/smp.h>
+#include <kernel/cpu/syscall_fast.h>
 #include <kernel/process/stalldump.h>
 #include <kernel/lib/random.h>
 #include <kernel/drivers/virtio/virtio.h>
@@ -130,6 +131,7 @@ void kernel_main_init(uint32_t magic, uintptr_t boot_info) {
     fs_start_flusher();
 
     smp_init();
+    syscall_fast_init();
     configure_keyboard_controller();
     LOG_INFO("starting %s", INIT_PATH);
     klog_console_quiet();

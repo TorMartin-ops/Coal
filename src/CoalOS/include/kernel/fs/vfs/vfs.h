@@ -333,6 +333,8 @@ struct nameidata {
  * Data operations take an explicit position; the VFS owns file->offset. Paths handed to a legacy driver are
  * relative to its mount point and start with '/'.
  */
+#define FAST_BACK (-4096L)      /* a call without the big kernel lock gives up: do it under the lock (syscall_fast.h); no errno value */
+
 struct vfs_driver {
     const char *fs_name;
     uint32_t magic;                                 /* statfs f_type */
@@ -345,6 +347,8 @@ struct vfs_driver {
     int   (*open)(void *fs, const char *path, int flags, mode_t mode, vnode_t *v);
     int   (*close)(vnode_t *v);
     ssize_t (*read)(vnode_t *v, off_t pos, void *buf, size_t len);
+    /** Optional: the same read to a user buffer without the big kernel lock (syscall_fast.h), or FAST_BACK. */
+    long  (*read_fast)(vnode_t *v, off_t pos, void *ubuf, size_t len);
     ssize_t (*write)(vnode_t *v, off_t pos, const void *buf, size_t len);
     /** Returns 1 and advances *pos for each entry, 0 at the end. */
     int   (*readdir)(vnode_t *dir, off_t *pos, struct vfs_dirent *out);

@@ -14,6 +14,7 @@
 #include <kernel/drivers/timer/lapic.h>
 #include <kernel/cpu/idt.h>
 #include <kernel/sync/bkl.h>
+#include <kernel/cpu/syscall_fast.h>
 #include <kernel/cpu/ipi.h>
 #include <kernel/memory/buddy.h>
 #include <kernel/memory/frame.h>
@@ -135,12 +136,14 @@ static size_t render(const struct node *n, char *out) {
     case K_BKLSTAT:
     {
         struct bkl_totals t;
+        uint64_t done, back;
 
         bkl_stat_get(&t);
-        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\ntlb_shootdowns %lu\ntlb_ipis %lu\nresched_ipis %lu\nhalts %lu\ntlb_wait_tsc %lu\ntlb_lazy %lu\nnext_ticket %u\npingpong_wait_rounds %lu\n",
+        syscall_fast_stat(&done, &back);
+        return (size_t)pf(out, SNAPSHOT_MAX, "cpus %u\nwall_tsc %lu\nheld_tsc %lu\nwait_tsc %lu\nacquires %lu\ntlb_shootdowns %lu\ntlb_ipis %lu\nresched_ipis %lu\nhalts %lu\ntlb_wait_tsc %lu\ntlb_lazy %lu\nnext_ticket %u\npingpong_wait_rounds %lu\nfast_done %lu\nfast_back %lu\n",
                           g_ncpus, (unsigned long)t.wall, (unsigned long)t.held, (unsigned long)t.wait, (unsigned long)t.acquires,
                           (unsigned long)g_ipi_tlb_requests, (unsigned long)g_ipi_tlb_sent, (unsigned long)g_ipi_resched_sent, (unsigned long)g_bkl_halts, (unsigned long)g_ipi_tlb_wait_tsc, (unsigned long)g_ipi_tlb_lazy,
-                          (unsigned)__atomic_load_n(&g_bkl_next, __ATOMIC_RELAXED), (unsigned long)g_bkl_wait_rounds_max);
+                          (unsigned)__atomic_load_n(&g_bkl_next, __ATOMIC_RELAXED), (unsigned long)g_bkl_wait_rounds_max, (unsigned long)done, (unsigned long)back);
     }
     case K_CACHESTAT: {                             /* the file system caches, and the disk commands of what they missed */
         const struct { const char *name; const struct cachestat *c; } row[] = {

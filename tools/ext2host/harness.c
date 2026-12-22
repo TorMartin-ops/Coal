@@ -32,6 +32,7 @@ void fs_flush_soon(void) {}
 void mc_before_io(struct file *f) { (void)f; }
 void mc_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (void)pos; (void)n; }
 void mc_truncate(struct inode *ino, uint64_t size) { (void)ino; (void)size; }
+bool mc_has_dirty(const struct inode *ino) { (void)ino; return false; }
 void mc_close_inode(struct inode *ino) { (void)ino; }
 void mc_free(struct inode *ino) { (void)ino; }
 void xattr_free(struct inode *i) { (void)i; }
