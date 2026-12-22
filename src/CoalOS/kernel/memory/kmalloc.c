@@ -40,15 +40,22 @@ static inline unsigned class_of(size_t n) {
  *
  * 2^order pages. A block needs neighbours that are all free, so a larger one takes more reclaiming; it gives up after 32
  * times its size rather than empty the caches for a caller that can do without. */
-static uintptr_t big_pages(unsigned order) {
-    uintptr_t phys = buddy_alloc_pages(order);
+static __attribute__((noinline, cold)) uintptr_t big_pages_reclaimed(unsigned order) {
+    uintptr_t phys = 0;
 
     for (size_t freed = 0, got; !phys && freed < (size_t)32 << order; freed += got) {
         got = cache_reclaim((size_t)RECLAIM_BATCH << (order > 3 ? order - 3 : 0));
         if (!got) break;
+        if (got == RECLAIM_BUSY) got = (size_t)8 << order;     /* a try like any other: it counts, so that this ends */
         phys = buddy_alloc_pages(order);
     }
     return phys;
+}
+
+static inline uintptr_t big_pages(unsigned order) {
+    uintptr_t phys = buddy_alloc_pages(order);
+
+    return phys ? phys : big_pages_reclaimed(order);
 }
 
 #ifdef COAL_DEBUG_KERNEL
@@ -133,7 +140,10 @@ void *kmalloc(size_t size) {
     }
     if (size <= MAX_SLAB_SIZE) {
         void *p = slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
-        return p || !cache_reclaim(RECLAIM_BATCH) ? p : slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
+
+        for (int i = 0; !p && i < RECLAIM_TRIES && cache_reclaim(RECLAIM_BATCH); i++)
+            p = slab_alloc_req(&g_caches[class_of(size)], size, bt, n);
+        return p;
     }
     return big_alloc(size, bt, n);
 }
@@ -156,13 +166,21 @@ void kfree(void *ptr) {
 }
 
 #else
+static __attribute__((noinline, cold)) void *slab_reclaimed(slab_cache_t *c) {
+    void *p = NULL;
+
+    for (int i = 0; !p && i < RECLAIM_TRIES && cache_reclaim(RECLAIM_BATCH); i++) p = slab_alloc(c);
+    return p;
+}
+
 void *kmalloc(size_t size) {
     if (size == 0)
         return NULL;
 
     if (size <= MAX_SLAB_SIZE) {
         void *p = slab_alloc(&g_caches[class_of(size)]);
-        return p || !cache_reclaim(RECLAIM_BATCH) ? p : slab_alloc(&g_caches[class_of(size)]);
+
+        return p ? p : slab_reclaimed(&g_caches[class_of(size)]);
     }
 
     if (size > ((size_t)PAGE_SIZE << BUDDY_MAX_ORDER))

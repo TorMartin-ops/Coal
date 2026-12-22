@@ -75,7 +75,7 @@ bool oom_make_room(void) {
     size_t most = 0;
     bool dying = false;
 
-    if (cache_reclaim(OOM_CACHE_PAGES) || mc_shrink(OOM_CACHE_PAGES)) return true;   /* clean cache goes before any process does */
+    if (cache_reclaim(OOM_CACHE_PAGES) || mc_shrink(OOM_CACHE_PAGES)) return true;   /* clean cache goes before any process does (RECLAIM_BUSY: there may be some, so try again) */
 
     if (!me || going_away(me->tg)) return false;       /* nothing to wait for if we are doomed */
     uintptr_t irq = tasklist_lock();                    /* choose, mark and wait as one step: no lost wake-up, no second pick */

@@ -136,17 +136,27 @@ static uintptr_t with_ref(uintptr_t phys) {
     return phys;
 }
 
+/* The buddy allocator and the pool are empty: the caches give pages back. */
+static __attribute__((noinline, cold)) uintptr_t alloc_reclaimed(uintptr_t (*alloc)(void)) {
+    uintptr_t phys = 0;
+
+    for (int i = 0; !phys && i < RECLAIM_TRIES && cache_reclaim(RECLAIM_BATCH); i++) phys = alloc();
+    return phys;
+}
+
+static uintptr_t low_page(void) { return buddy_alloc_pages(0); }
+
 uintptr_t frame_alloc(void) {
     uintptr_t phys = buddy_alloc_pages(0);
     if (!phys) phys = pool_pop(true);
-    if (!phys && cache_reclaim(RECLAIM_BATCH)) phys = buddy_alloc_pages(0);
+    if (!phys) phys = alloc_reclaimed(low_page);
     return with_ref(phys);
 }
 
 uintptr_t frame_alloc_user(void) {
     uintptr_t phys = buddy_alloc_page_user();
     if (!phys) phys = pool_pop(false);
-    if (!phys && cache_reclaim(RECLAIM_BATCH)) phys = buddy_alloc_page_user();
+    if (!phys) phys = alloc_reclaimed(buddy_alloc_page_user);
     return with_ref(phys);
 }
 

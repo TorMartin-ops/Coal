@@ -153,7 +153,7 @@ static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
     uint64_t age = RECLAIM_NONE;
     struct ebuf *b;
 
-    if (!spinlock_try_acquire(&sbi->bc_lock)) return age;
+    if (!spinlock_try_acquire(&sbi->bc_lock)) return RECLAIM_LOCKED;
     if ((all || sbi->bc_count > sbi->bc_keep) && (b = sbi->bc_lru_tail) != NULL) age = b->used;
     spinlock_release(&sbi->bc_lock);
     return age;

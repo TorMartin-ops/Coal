@@ -13,14 +13,17 @@
 
 #include <kernel/core/types.h>
 
-#define RECLAIM_NONE  UINT64_MAX
+#define RECLAIM_NONE  UINT64_MAX            /* oldest(): nothing can go */
+#define RECLAIM_LOCKED (UINT64_MAX - 1)     /* oldest(): not known, somebody holds the cache's lock */
+#define RECLAIM_BUSY  SIZE_MAX              /* cache_reclaim(): the same, after waiting a while. Not 0, so "try again" */
 #define RECLAIM_BATCH 32u
+#define RECLAIM_TRIES 4                     /* allocations after a reclaim, before the caller is told that memory is out */
 
 struct reclaimer {
-    /** Stamp of the oldest entry that can be freed, RECLAIM_NONE without one. A cache may keep a part of itself back
-     *  unless `all` is set (nothing else is left). Interrupts are off. Must not wait for a lock. */
+    /** Stamp of the oldest entry that can be freed, or RECLAIM_NONE or RECLAIM_LOCKED. A cache may keep a part of itself
+     *  back unless `all` is set (nothing else is left). Interrupts are off. Must not wait for a lock. */
     uint64_t (*oldest)(struct reclaimer *r, bool all);
-    /** Frees up to n entries of a page each, oldest first; returns how many. Same rules. */
+    /** Frees up to n entries of a page each, oldest first; returns how many, 0 also when the lock is taken. Same rules. */
     size_t (*shrink)(struct reclaimer *r, size_t n, bool all);
     void *ctx;
     struct reclaimer *next;
@@ -40,7 +43,9 @@ void reclaimer_register(struct reclaimer *r);
 /** When it returns no reclaim uses r any more. Harmless for one that is not registered. */
 void reclaimer_unregister(struct reclaimer *r);
 
-/** Frees about n pages of clean cache; returns how many (0: nothing can go, or another CPU is at it). */
+/** Frees about n pages of clean cache; returns how many. 0 means that nothing can go. A lock that another CPU holds is
+ *  waited for, up to 100 ms, then the answer is RECLAIM_BUSY: the caller tries again and must not conclude that memory is
+ *  out. */
 size_t cache_reclaim(size_t n);
 
 /** Called by a cache before it adds a page: keeps a sixteenth of low memory free for everybody else. */

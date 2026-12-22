@@ -101,6 +101,9 @@ void yield(void) { no_block("yield"); }
 
 void *kmalloc(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
+unsigned long timer_uptime_ms(void) { return 0; }      /* reclaim waits for other CPUs with these two: there are none */
+void ipi_poll(void) { }
+
 /* The harness has the low memory of a small guest, 256 MiB, and what the two caches hold is not free: they are made to
  * give memory back, and to write at 32 MiB of dirty pages, as in the guests the driver really runs in. With 4 GiB a fuzz case that reads a
  * sparse file of a few GiB kept 2 GiB of zero pages and, under ASAN, grew to 3.4 GiB, which the kernel's

@@ -103,7 +103,7 @@ static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
 
     (void)r;
     (void)all;
-    if (!spinlock_try_acquire(&g_lock)) return age;
+    if (!spinlock_try_acquire(&g_lock)) return RECLAIM_LOCKED;
     p = g_lru_tail;
     if (p) age = g_count > buddy_total_pages(ZONE_LOW) / FIRST_DIV ? 0 : p->used;
     spinlock_release(&g_lock);
