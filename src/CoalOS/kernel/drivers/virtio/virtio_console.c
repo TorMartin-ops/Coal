@@ -59,6 +59,10 @@ struct ctl_msg {
 #define RX_BUFS      8                  /* a console is typed at; */
 #define VPORT_RX_BUFS 32                /* a port carries files: 128 KiB, of which a wake-up can bring half */
 #define TX_BUFS      8
+#define BIG_SIZE     65536u             /* a large write goes in buffers of this size, made for it and freed when sent, */
+#define BIG_MIN      (2 * BUF_SIZE)     /* if it is larger than this */
+#define BIG_BUFS     2                  /* so many at a time */
+#define BIG_TAG      1u                 /* in the cookie of a big buffer */
 #define HVC_MAJOR    229
 
 typedef struct hvc {
@@ -72,6 +76,7 @@ typedef struct hvc {
     size_t lowat;                       /* poll() reports input when this many bytes wait (HVC_IOC_RCVLOWAT) */
     uint8_t *tx_free[TX_BUFS];
     unsigned ntx_free;
+    unsigned nbig;                      /* big buffers with the device */
     drv_waitq_t rx_wait, tx_wait;
     devfs_char_ops_t ops;
     char name[12];
@@ -134,7 +139,26 @@ static void rx_done(virtqueue_t *vq) {
 static void tx_collect(hvc_t *c) {
     uint8_t *b;
 
-    while ((b = vq_get_buf(c->txq, NULL))) c->tx_free[c->ntx_free++] = b;
+    while ((b = vq_get_buf(c->txq, NULL))) {
+        if ((uintptr_t)b & BIG_TAG) {
+            kfree(b - BIG_TAG);
+            c->nbig--;
+        } else c->tx_free[c->ntx_free++] = b;
+    }
+}
+
+/* Queues up to BIG_SIZE bytes as one buffer. The host writes every buffer to its socket with a system call of its own, and
+ * a queue of small ones holds a third of a file chunk: each reply cost four notifications and two waits. 0 when memory is
+ * short or enough of them are out: the small buffers do. IRQs off. */
+static size_t tx_big(hvc_t *c, const uint8_t *p, size_t len) {
+    uint8_t *b;
+
+    len = MIN(len, (size_t)BIG_SIZE);
+    if (len <= BIG_MIN || c->nbig == BIG_BUFS || vq_free(c->txq) <= c->ntx_free || !(b = kmalloc_spare(len))) return 0;
+    memcpy(b, p, len);
+    if (vq_add(c->txq, &(vq_sg_t){ b, (uint32_t)len }, 1, 0, b + BIG_TAG) != 0) { kfree(b); return 0; }
+    c->nbig++;
+    return len;
 }
 
 static void tx_done(virtqueue_t *vq) {
@@ -197,6 +221,7 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
     while (done < len && !rc) {
         if (vq_broken(c->txq)) { rc = -EIO; break; }
         tx_collect(c);
+        for (size_t n; done < len && (n = tx_big(c, (const uint8_t *)buf + done, len - done)); ) done += n;
         while (done < len && c->ntx_free) {                    /* queue as much as there are buffers, then notify once */
             uint8_t *b = c->tx_free[--c->ntx_free];
             size_t n = MIN(len - done, (size_t)BUF_SIZE);
@@ -215,7 +240,7 @@ static ssize_t hvc_write(void *priv, const void *buf, size_t len) {
         }
     }
     /* Nobody waits for the rest: the next write collects them. Only without a free buffer may somebody poll for one. */
-    if (c->ntx_free) vq_delay_cb(c->txq, TX_BUFS + 1);
+    if (c->ntx_free) vq_delay_cb(c->txq, 2 * TX_BUFS + 1);
     else if (vq_delay_cb(c->txq, 1)) tx_collect(c);
     local_irq_restore(fl);
     return done ? (ssize_t)done : rc;
@@ -268,7 +293,7 @@ static hvc_t *port_create(virtio_device_t *d, unsigned rx_index, unsigned nrx) {
     c->vdev = d;
     c->lowat = 1;
     c->rxq = virtio_queue_create(d, rx_index, nrx, rx_done);
-    c->txq = virtio_queue_create(d, rx_index + 1, TX_BUFS, tx_done);
+    c->txq = virtio_queue_create(d, rx_index + 1, 2 * TX_BUFS, tx_done);
     if (!c->rxq || !c->txq) return NULL;
     c->nrx = MIN(nrx, vq_free(c->rxq));                        /* the device may offer a shorter queue */
     vq_set_priv(c->rxq, c);
