@@ -5,6 +5,7 @@ notification). It keeps no per-connection state: everything a call needs arrives
 which is what the stateless 2026-07-28 revision asks for. The initialize handshake of older
 revisions is still answered so existing clients keep working.
 """
+import os
 import threading
 import time
 
@@ -62,7 +63,7 @@ class Gateway:
         self.server_info = server_info
         self.log = log
         self.tasks = tasks_ext.TaskStore()
-        self.default_run = "run-" + time.strftime("%Y%m%d-%H%M%S") + "-%04x" % (id(self) & 0xFFFF)
+        self.default_run = "run-" + time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
         self.caps = {"tools": {"listChanged": False}, "resources": {"listChanged": False},
                      "extensions": {tasks_ext.EXTENSION: {}}}
 

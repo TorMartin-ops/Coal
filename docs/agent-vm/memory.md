@@ -13,5 +13,7 @@ Measured here under TCG (2 CPUs, QEMU 8.2.2, 512 MiB guest, the distro image), M
 | --- | ---: | ---: |
 | default (`pc`) | 63.3 | 37.4 |
 | `COAL_MACHINE=microvm` | 46.8 | 27.8 |
+| `COAL_GATEWAY_SHARED=1` | 68.4 | 33.5 |
+| both | 52.2 | 23.8 |
 
 On `pc` the screen's memory alone is 4 MiB of huge pages, and the machine loads the libraries of devices it never uses.

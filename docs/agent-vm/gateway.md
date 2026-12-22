@@ -57,6 +57,14 @@ and nothing else. It costs the host less memory and starts faster ([memory.md](m
 still boots on `pc`, and `coal_boot` says why. Under KVM the gateway then runs `qemu-system-x86_64-microvm` when that is
 installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a quarter of the size, without TCG).
 
+`COAL_GATEWAY_SHARED=1` makes `tools/coal-mcp/server.py` hand itself over to one server per user that has the gateway's Python
+code loaded and forks a process for every client: 3 to 4 MiB each instead of 9. The client notices nothing: the same pipes, the same
+exit status, a process and an environment of its own, and the VM ends when the client's process does. But QEMU is then no
+descendant of the process the client started, so tools that follow the process tree (or its cgroup, for processes the client
+moves later) do not find it. The server keeps its socket in `/tmp/coal-gateway-UID` (`COAL_GATEWAY_SHARED_DIR`), serves only
+callers with its own user, namespaces, cgroup, capabilities and limits, and ends after 300 s without a client
+(`COAL_GATEWAY_SHARED_IDLE_S`). With one sandbox it costs memory (the server itself, 5 MiB); it pays from two on.
+
 ### Streamable HTTP
 
 ```sh
