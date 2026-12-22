@@ -17,6 +17,7 @@
 #include <kernel/fs/vfs/flock.h>
 
 #define IO_CHUNK    PAGE_SIZE
+#define IO_BIG      65536u              /* bounce buffer of a large transfer, while memory is not short (io_buf) */
 #define IOV_MAX     1024
 #define F_DUPFD_CLOEXEC 1030
 #define MAX_RW_COUNT    0x7ffff000ul    /* what Linux clamps a single read or write to */
@@ -265,6 +266,24 @@ static bool regular_file(uint32_t fd) {
     return reg;
 }
 
+/* The bounce buffer for a transfer of count bytes; *chunk is its size. A transfer costs the file system some thousand
+ * instructions per call besides the copy (locks, times, the inode's table entry), and a device a wake-up of its reader, so
+ * a large one goes in pieces of IO_BIG. f: the file it reads or writes; reads: a regular file's buffer is no larger than
+ * what is left of it. Files that are neither regular nor a device see pages, as before. */
+static char *io_buf(const file_t *f, int64_t pos, size_t count, bool reads, size_t *chunk) {
+    const vnode_t *v = f ? f->vnode : NULL;
+    char *buf;
+
+    if (count > IO_CHUNK && v && (S_ISREG(v->type) || S_ISCHR(v->type))) {
+        if (reads && S_ISREG(v->type) && v->inode && v->inode->size - pos < (int64_t)count)
+            count = v->inode->size - pos > (int64_t)IO_CHUNK ? (size_t)(v->inode->size - pos) : IO_CHUNK;
+        *chunk = MIN(count, (size_t)IO_BIG);
+        if (*chunk > IO_CHUNK && (buf = kmalloc_spare(*chunk)) != NULL) return buf;
+    }
+    *chunk = MIN(count, (size_t)IO_CHUNK);
+    return kmalloc(*chunk);
+}
+
 /* One read or write of up to count bytes through a bounce buffer. */
 static long transfer(uint32_t fd, uintptr_t ubuf, size_t count, bool is_write) {
     long total = 0;
@@ -276,8 +295,10 @@ static long transfer(uint32_t fd, uintptr_t ubuf, size_t count, bool is_write) {
     }
 
     if (ubuf + count < ubuf || ubuf + count > USER_SPACE_MAX) return -EFAULT;      /* Linux: access_ok() on the whole buffer first */
-    size_t chunk = count < IO_CHUNK ? count : IO_CHUNK;
-    char *kbuf = kmalloc(chunk);
+    size_t chunk;
+    sys_file_t *sf = count > IO_CHUNK ? sys_file_get((int)fd) : NULL;
+    char *kbuf = io_buf(sf ? sf->vfs_file : NULL, sf ? sf->vfs_file->offset : 0, count, !is_write, &chunk);
+    if (sf) sys_file_put(sf);
     if (!kbuf) return -ENOMEM;
 
     while ((size_t)total < count) {
@@ -334,8 +355,8 @@ static long positional(uint32_t fd, uintptr_t ubuf, size_t count, int64_t pos, b
     if (count > MAX_RW_COUNT) count = MAX_RW_COUNT;
     if (count && (ubuf + count < ubuf || ubuf + count > USER_SPACE_MAX)) { sys_file_put(sf); return -EFAULT; }
     if (count) {
-        size_t chunk = count < IO_CHUNK ? count : IO_CHUNK;
-        kbuf = kmalloc(chunk);
+        size_t chunk;
+        kbuf = io_buf(f, pos, count, !is_write, &chunk);
         if (!kbuf) { sys_file_put(sf); return -ENOMEM; }
         while ((size_t)total < count) {
             size_t n = count - total < chunk ? count - total : chunk;
@@ -400,6 +421,7 @@ long sc_sendfile(uint32_t out_fd, uint32_t in_fd, uintptr_t uoff, size_t count) 
     sys_file_t *in = sys_file_get((int)in_fd), *out = sys_file_get((int)out_fd);
     int64_t off = 0;
     long total = 0, r = 0;
+    size_t chunk;
     char *kbuf;
 
     if (!in || !out) { r = -EBADF; goto done; }
@@ -409,10 +431,10 @@ long sc_sendfile(uint32_t out_fd, uint32_t in_fd, uintptr_t uoff, size_t count) 
         if (off < 0) { r = -EINVAL; goto done; }
     }
     if (count > MAX_RW_COUNT) count = MAX_RW_COUNT;
-    kbuf = kmalloc(IO_CHUNK);
+    kbuf = io_buf(S_ISREG(out->vfs_file->vnode->type) ? in->vfs_file : NULL, uoff ? off : in->vfs_file->offset, count ? count : 1, true, &chunk);
     if (!kbuf) { r = -ENOMEM; goto done; }
     while ((size_t)total < count) {
-        size_t n = count - total < IO_CHUNK ? count - total : IO_CHUNK;
+        size_t n = count - total < chunk ? count - total : chunk;
         long got = uoff ? vfs_pread(in->vfs_file, kbuf, n, off + total) : vfs_read(in->vfs_file, kbuf, n);
         long put;
 
@@ -437,6 +459,7 @@ long sc_copy_file_range(uint32_t fd_in, uintptr_t uoff_in, uint32_t fd_out, uint
     sys_file_t *in = NULL, *out = NULL;
     int64_t oin = 0, oout = 0;
     long total = 0, r = 0;
+    size_t chunk;
     char *kbuf = NULL;
 
     if (flags) return -EINVAL;
@@ -456,10 +479,10 @@ long sc_copy_file_range(uint32_t fd_in, uintptr_t uoff_in, uint32_t fd_out, uint
     if (len > MAX_RW_COUNT) len = MAX_RW_COUNT;
     if (in->vfs_file->vnode->inode && in->vfs_file->vnode->inode == out->vfs_file->vnode->inode &&
         oin < oout + (int64_t)len && oout < oin + (int64_t)len) { r = -EINVAL; goto done; }
-    kbuf = kmalloc(IO_CHUNK);
+    kbuf = io_buf(in->vfs_file, oin, len ? len : 1, true, &chunk);
     if (!kbuf) { r = -ENOMEM; goto done; }
     while ((size_t)total < len) {
-        size_t n = len - total < IO_CHUNK ? len - total : IO_CHUNK;
+        size_t n = len - total < chunk ? len - total : chunk;
         long got = vfs_pread(in->vfs_file, kbuf, n, oin + total), put;
 
         if (got < 0) { r = got; break; }

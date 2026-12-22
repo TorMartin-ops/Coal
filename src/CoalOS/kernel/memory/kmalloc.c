@@ -200,3 +200,16 @@ void kfree(void *ptr) {
         buddy_free_pages(virt_to_phys(ptr));
 }
 #endif
+
+void *kmalloc_spare(size_t size) {
+    size_t pages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
+    uintptr_t phys = pages ? buddy_alloc_pages(pages > 1 ? 32 - __builtin_clz((unsigned)pages - 1) : 0) : 0;
+
+    if (!phys) return NULL;
+#ifdef COAL_DEBUG_KERNEL
+    buddy_free_pages(phys);             /* the debug heap adds its red zones: it was only a look at what is free */
+    return kmalloc(size);
+#else
+    return phys_to_virt(phys);
+#endif
+}

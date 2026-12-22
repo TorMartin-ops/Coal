@@ -18,6 +18,10 @@ void kmalloc_init(void);
 /** Allocate at least size bytes, 8-byte aligned (page aligned above 1 KiB). NULL for size 0 or on failure. */
 void *kmalloc(size_t size);
 
+/** Like kmalloc() for a caller that can do with less: NULL at once when no free block is large enough, instead of taking
+ *  memory back from the caches. For sizes above a page. */
+void *kmalloc_spare(size_t size);
+
 /** Free a pointer from kmalloc(); NULL is ignored. */
 void kfree(void *ptr);
 
