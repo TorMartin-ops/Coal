@@ -2,6 +2,7 @@
  * or mounts an image and checks it against a manifest.
  *   ext2crash run IMG LOG SEED ROUNDS [MIDSYNC]   events on stdout, the write log in blklogwrites format in LOG;
  *                                         MIDSYNC = N: a sync after about one write in N (ext2_crash_workload.h)
+ *   ext2crash waits IMG   how often a few workloads wait for the disk (waits_run)
  *   ext2crash verify IMG MANIFEST ROOT    exit status 0 when the image matches */
 #include <errno.h>
 #include <stdarg.h>
@@ -73,7 +74,68 @@ static int vf_lstat(const char *p, struct vf_stat *o) {
     return 0;
 }
 
+/* How often a program would have slept for the disk, for the test waits.py: one "name before-the-sync by-the-sync" line each. */
+extern unsigned long g_waits;
+
+static void small_file(const char *path) {
+    static const unsigned char data[1500] = { 1 };
+    int fd = wl_open(path, WL_O_WRONLY | WL_O_CREAT, 0644);
+
+    if (fd < 0 || wl_pwrite(fd, data, sizeof data, 0) != (long)sizeof data) printf("error %s\n", path);
+    if (fd >= 0) wl_close(fd);
+}
+
+static void waits_tell(const char *name, unsigned long t0) {
+    unsigned long t1 = g_waits;
+
+    k_sync();
+    printf("%s %lu %lu\n", name, t1 - t0, g_waits - t1);
+}
+
+static void waits_run(void) {
+    char p[96], q[96];
+    unsigned long t;
+    int fd;
+
+    k_mkdir("/w", 0755);
+    small_file("/w/warm");
+    k_sync();
+    t = g_waits;                                            /* a tree: 300 directories with a file in each */
+    for (int i = 0; i < 300; i++) {
+        wl_fmt(p, sizeof p, "/w/d%d", i);
+        if (k_mkdir(p, 0755)) printf("error %s\n", p);
+        wl_fmt(p, sizeof p, "/w/d%d/f", i);
+        small_file(p);
+    }
+    waits_tell("mkdir", t);
+    t = g_waits;                                            /* files with an indirect block */
+    for (int i = 0; i < 20; i++) {
+        wl_fmt(p, sizeof p, "/w/big%d", i);
+        fd = wl_open(p, WL_O_WRONLY | WL_O_CREAT, 0644);
+        wl_pwrite(fd, "x", 1, 60000);
+        wl_close(fd);
+    }
+    waits_tell("indirect", t);
+    t = g_waits;                                            /* files on the disk, replaced by a rename */
+    for (int i = 0; i < 300; i++) {
+        wl_fmt(q, sizeof q, "/w/d%d/f", i);
+        wl_fmt(p, sizeof p, "/w/d%d/f.new", i);
+        small_file(p);
+        if (k_rename(p, q)) printf("error %s\n", q);
+    }
+    waits_tell("replace", t);
+    t = g_waits;                                            /* one small new file, synced */
+    small_file("/w/one");
+    waits_tell("fsync", t);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "waits")) {
+        if (k_mount(argv[2], NULL)) { fprintf(stderr, "mount failed\n"); return 1; }
+        waits_run();
+        k_shutdown();
+        return 0;
+    }
     if ((argc == 6 || argc == 7) && !strcmp(argv[1], "run")) {
         if (argc == 7) wl_midsync = (unsigned)atoi(argv[6]);
         host_log_open(argv[3]);

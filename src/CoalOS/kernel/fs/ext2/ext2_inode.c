@@ -344,7 +344,7 @@ int ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out) {
             ei->i_blocks += sbi->bs / 512;
             if (d < depth - 1) {
                 next = eb_new(sbi, blk);                    /* a new indirect block starts empty */
-                if (!next || eb_write_now(sbi, next)) { eb_put(sbi, next); ext2_free_blocks(sbi, blk, 1); ei->i_blocks -= sbi->bs / 512; rc = -EIO; break; }
+                if (!next || eb_first(sbi, next, EB_FIRST_ZERO)) { eb_put(sbi, next); ext2_free_blocks(sbi, blk, 1); ei->i_blocks -= sbi->bs / 512; rc = -EIO; break; }
             } else next = NULL;
             *slot = blk;
             if (parent) {
@@ -580,7 +580,14 @@ void ext2_evict(struct inode *i) {
         ext2_drop_pages(i);
         i->size = 0;
         if (has_blocks(i)) ext2_truncate_blocks(i, 0);
-        if (ei->file_acl) { ext2_free_blocks(sbi, ei->file_acl, 1); ei->file_acl = 0; }
+        if (ei->file_acl) {
+            uint32_t acl = ei->file_acl;
+
+            ei->file_acl = 0;
+            ext2_write_inode(i);
+            eb_order_weak(sbi, ext2_bbitmap_blk(sbi, acl), ext2_itable_blk(sbi, (uint32_t)i->ino));     /* the pointer goes first */
+            ext2_free_blocks(sbi, acl, 1);
+        }
         ktime_now(&now);
         orphan_del(i);
         ei->dtime = (uint32_t)now.sec;

@@ -126,7 +126,14 @@ struct ebuf {
     uint32_t *dep;                      /* blocks that must reach the disk before this one (see eb_order) */
     uint16_t ndep, dep_cap, dep_claimed;   /* dependencies that the running flush has seen */
     uint32_t slot;                      /* its place in the set of the running flush */
+    uint8_t  first;                     /* EB_FIRST_*: nothing valid is on the disk in this block yet (see eb_first) */
+    struct ebuf *fprev, *fnext;         /* the list of those, oldest first */
 };
+
+/* What a newly allocated metadata block holds on the disk before anything points at it (eb_first). */
+#define EB_FIRST_ZERO 1u                /* zeros: an indirect block without pointers */
+#define EB_FIRST_DIR  2u                /* a directory block without entries */
+#define EB_FIRST_DOTS 3u                /* the first block of a directory: "." and ".." */
 
 struct ext2_group {
     mutex_t  lock;                      /* bitmaps and counters of this group */
@@ -164,6 +171,8 @@ struct ext2_sb_info {
     struct ebuf *bc_lru_head, *bc_lru_tail, *bc_dirty_head, *bc_dirty_tail;
     uint32_t    bc_count, bc_keep;              /* buffers in the cache, and how many reclaim leaves to the end (eb_cache_start) */
     struct reclaimer bc_reclaim;
+    struct ebuf *bc_first_head, *bc_first_tail; /* new blocks whose first version is not on the disk yet (eb_first) */
+    uint8_t    *bc_image;                       /* one block for eb_write_first when there is no memory for more */
     uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
     bool        bc_flushing;                    /* one flush at a time */
     uint32_t    wr_active;                      /* data writes between eb_writers_enter and eb_writers_leave */
@@ -208,12 +217,14 @@ void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* 
 void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* the first to be given up when orderings form a cycle */
 void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
 int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
+int  eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind);     /* a new block that something will point at: its empty form reaches the disk first */
 void ext2_debug_start(struct ext2_sb_info *sbi);                   /* coal.ext2wd=SECONDS: log the lock state periodically */
-int  eb_flush_strong(struct ext2_sb_info *sbi);                     /* write only the blocks tied together by eb_order_strong, and what they wait for */
 void eb_writers_enter(struct ext2_sb_info *sbi);                    /* a data write is a unit: a sync never sees half of one */
 void eb_writers_leave(struct ext2_sb_info *sbi);
 void eb_writers_stop(struct ext2_sb_info *sbi);                     /* waits for the writes in flight and holds new ones back */
 void eb_writers_go(struct ext2_sb_info *sbi);
+int  eb_flush_begin(struct ext2_sb_info *sbi);                      /* the half of a flush that may share a disk flush with file data; */
+int  eb_flush_end(struct ext2_sb_info *sbi, int begun, bool strong);   /* ... and the rest (strong: only the blocks tied by eb_order_strong) */
 int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, dependencies first, else oldest change first */
 void eb_free_all(struct ext2_sb_info *sbi);
 void eb_cache_start(struct ext2_sb_info *sbi);                      /* mount: from now on the cache gives memory back when asked */

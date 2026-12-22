@@ -8,6 +8,9 @@
  * entry that names it, a new directory block before the inode that points at it, the inode before the bitmap that
  * frees its blocks) the code states it with eb_order(), and eb_flush() writes the earlier block first. A cycle
  * between buffers (two operations that want opposite orders) is broken where it closes.
+ * A new directory or indirect block would be such a cycle every time (it goes before the inode that points at it, and
+ * its entries go after the inodes they name, often in the same block of the inode table), so it is written twice:
+ * empty, ahead of everything else in the flush, and with its contents in its turn (eb_first).
  * The cache lock is never held across I/O: a buffer being read or written is marked and other users wait for it.
  */
 #define LOG_MODULE "ext2"
@@ -78,7 +81,7 @@ static void lru_push(struct ext2_sb_info *sbi, struct ebuf *b) {
  * they stayed on the list, a search walked over all of them with interrupts off (6,889 dirty buffers in a small guest),
  * and so did the next allocation. */
 static void settle(struct ext2_sb_info *sbi, struct ebuf *b) {
-    bool idle = !b->refs && !(b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING));
+    bool idle = !b->refs && !b->first && !(b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING));
 
     if (idle == b->on_lru) return;
     b->on_lru = idle;
@@ -108,6 +111,21 @@ static void dirty_remove(struct ext2_sb_info *sbi, struct ebuf *b) {
     g_cs_buffer.dirty--;
 }
 
+static void first_add(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind) {
+    b->first = kind;
+    b->fnext = NULL;
+    b->fprev = sbi->bc_first_tail;
+    if (sbi->bc_first_tail) sbi->bc_first_tail->fnext = b; else sbi->bc_first_head = b;
+    sbi->bc_first_tail = b;
+}
+
+static void first_remove(struct ext2_sb_info *sbi, struct ebuf *b) {
+    if (!b->first) return;
+    if (b->fprev) b->fprev->fnext = b->fnext; else sbi->bc_first_head = b->fnext;
+    if (b->fnext) b->fnext->fprev = b->fprev; else sbi->bc_first_tail = b->fprev;
+    b->first = 0;
+}
+
 /* Takes b out of the cache and frees it. Unreferenced, not being read or written. */
 static void destroy_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     struct ebuf **pp = &sbi->bc_hash[hash_of(b->blk)];
@@ -116,6 +134,7 @@ static void destroy_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     *pp = b->hnext;
     if (b->on_lru) lru_unlink(sbi, b);
     dirty_remove(sbi, b);
+    first_remove(sbi, b);
     sbi->bc_count--;
     g_cs_buffer.count--;
     kfree(b->dep);
@@ -176,6 +195,7 @@ static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
 
 void eb_cache_start(struct ext2_sb_info *sbi) {
     sbi->bc_keep = (uint32_t)((uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_KEEP_SHARE / sbi->bs);
+    if (!sbi->bc_image) sbi->bc_image = kmalloc(sbi->bs);   /* without it new blocks are written at once (eb_first) */
     sbi->bc_reclaim = (struct reclaimer){ .oldest = reclaim_oldest, .shrink = reclaim_shrink, .ctx = sbi };
     reclaimer_register(&sbi->bc_reclaim);
 }
@@ -353,7 +373,7 @@ void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n) {
             b = find_locked(sbi, blk + k);
         }
         if (b && b->refs == 0) destroy_locked(sbi, b);
-        else if (b) dirty_remove(sbi, b);                   /* still held (a bug elsewhere): at least never write it */
+        else if (b) { dirty_remove(sbi, b); first_remove(sbi, b); }     /* still held (a bug elsewhere): at least never write it */
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
     }
 }
@@ -420,6 +440,93 @@ int eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b) {
     return rc;
 }
 
+/* ---- the first version of new blocks -------------------------------------------------------------------------------------
+ * A pointer to a directory or indirect block must not reach the disk before the block holds something valid: after a power
+ * cut the old content of the block would be read as names or as block numbers. Writing every new block at once and waiting
+ * for it made each mkdir a disk request of its own (3,192 of the 3,369 that a cp -a of a source tree waited for). Instead
+ * the block is put on a list, and a flush writes the empty form of all of them, in batches, before any other metadata.
+ * What the cache holds by then (names of inodes that are not on the disk yet) is not what is written: the image is made
+ * here. A flush that is already on its way took the list when it started, and may be about to write the block that gets the
+ * pointer, so while one runs a new block is written at once, as before. */
+
+int eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    bool later = !sbi->bc_flushing && sbi->bc_image;
+
+    if (later) {
+        dirty_remove(sbi, b);                               /* the empty form is all there is to write until it changes again */
+        if (!b->first) first_add(sbi, b, kind);
+    }
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    return later ? 0 : eb_write_now(sbi, b);
+}
+
+static void first_image(const struct ext2_sb_info *sbi, const struct ebuf *b, uint8_t *to) {
+    struct ext2_dirent *de = (struct ext2_dirent *)to;
+
+    memset(to, 0, sbi->bs);
+    if (b->first == EB_FIRST_DIR) de->rec_len = (uint16_t)sbi->bs;
+    if (b->first != EB_FIRST_DOTS) return;
+    memcpy(to, b->data, EXT2_DIR_REC_LEN(1) + EXT2_DIR_REC_LEN(2));     /* these two entries never move */
+    de = (struct ext2_dirent *)(to + EXT2_DIR_REC_LEN(1));
+    de->rec_len = (uint16_t)(sbi->bs - EXT2_DIR_REC_LEN(1));
+}
+
+/* Writes the first version of the blocks on the list. The caller has set bc_flushing, so the list does not grow; a block
+ * that is freed meanwhile leaves it. Not yet on the disk when this returns: the caller flushes the disk. */
+static int write_first(struct ext2_sb_info *sbi) {
+    struct ebuf **set = kmalloc(BLK_BATCH_MAX * sizeof(*set)), *one;
+    uint8_t **img = kmalloc(BLK_BATCH_MAX * sizeof(*img)), *spare = sbi->bc_image;
+    uint32_t sectors = sbi->bs / sbi->disk->blk_dev.sector_size, have = 0;
+    int result = 0;
+
+    if (set && img)
+        while (have < BLK_BATCH_MAX && (img[have] = kmalloc(sbi->bs)) != NULL) have++;
+    if (!have) { kfree(set); kfree(img); set = NULL; img = NULL; }
+    for (;;) {
+        struct ebuf **s = set ? set : &one;
+        uint8_t **im = img ? img : &spare;
+        uint32_t cap = have ? have : 1, n = 0;
+        blk_batch_t batch = { 0 };
+        blk_seg_t seg[EB_RUN];
+        uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+        int rc;
+
+        for (struct ebuf *b = sbi->bc_first_head; b && n < cap; b = b->fnext) {
+            b->refs++;
+            b->flags |= BF_WRITING;
+            first_image(sbi, b, im[n]);
+            s[n++] = b;
+        }
+        spinlock_release_irqrestore(&sbi->bc_lock, fl);
+        if (!n) break;
+        for (uint32_t k = 0, nr; k < n; k += nr) {          /* directories made one after the other are often neighbours */
+            for (nr = 0; nr < EB_RUN && k + nr < n && s[k + nr]->blk == s[k]->blk + nr; nr++) seg[nr] = (blk_seg_t){ im[k + nr], sectors };
+            ext2_dev_start(sbi, &batch, s[k]->blk, seg, nr, true);
+        }
+        rc = disk_batch_wait(sbi->disk, &batch);
+        for (uint32_t k = 0; rc && k < n; k++) {            /* one bad block must not cost the others: each on its own */
+            seg[0] = (blk_seg_t){ im[k], sectors };
+            if (!ext2_dev_rw(sbi, s[k]->blk, seg, 1, true)) continue;
+            LOG_ERROR("new block %u could not be written", s[k]->blk);
+            result = -EIO;                                  /* given up, like file data that cannot be written */
+        }
+        fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+        for (uint32_t k = 0; k < n; k++) {
+            s[k]->flags &= ~BF_WRITING;
+            first_remove(sbi, s[k]);
+            s[k]->refs--;
+            settle(sbi, s[k]);
+        }
+        drv_wake_queue(&sbi->bc_wq);
+        spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    }
+    for (uint32_t k = 0; k < have; k++) kfree(img[k]);
+    kfree(img);
+    kfree(set);
+    return result;
+}
+
 void eb_writers_enter(struct ext2_sb_info *sbi) {
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
@@ -451,10 +558,30 @@ void eb_writers_go(struct ext2_sb_info *sbi) {
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
 }
 
-/* Writes dirty buffers: all of them, or (`strong`) those holding a top-value ordering plus what they wait for. They are
+/* Writes dirty buffers: all of them, those of the allocator that wait for nothing (EARLY, see eb_flush_begin), or (STRONG) those holding a top-value ordering plus what they wait for. They are
  * written in rounds: the buffers whose dependencies are not waiting any more go out together, then the disk is
  * flushed, so that a drive that reorders its cache never lands a dependent block before the block it depends on.
  * Buffers that nothing orders go out in the first round, oldest change first. */
+enum which { ALL, STRONG, EARLY };
+
+/* A bitmap or a block of group descriptors. */
+static bool is_alloc_block(const struct ext2_sb_info *sbi, uint32_t blk) {
+    const struct ext2_group *grp = &sbi->grp[(blk - sbi->first_data_block) / sbi->blocks_per_group];
+
+    return blk == grp->block_bitmap || blk == grp->inode_bitmap ||
+           (blk > sbi->first_data_block && blk <= sbi->first_data_block + sbi->gdt_blocks);
+}
+
+/* Whether nothing that b waits for is still to be written. */
+static bool waits_for_none(struct ext2_sb_info *sbi, const struct ebuf *b) {
+    for (uint16_t d = 0; d < b->ndep; d++) {
+        struct ebuf *dep = find_locked(sbi, b->dep[d] & EB_BLK);
+
+        if (dep && dep != b && (dep->flags & BF_DIRTY)) return false;
+    }
+    return true;
+}
+
 /* A command of a flush round: the buffers it writes. */
 struct fcmd {
     struct ebuf *run[EB_RUN];
@@ -485,7 +612,8 @@ static void round_done(struct ext2_sb_info *sbi, struct ebuf **set, struct fcmd 
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
 }
 
-static int flush_set(struct ext2_sb_info *sbi, bool strong) {
+static int flush_set(struct ext2_sb_info *sbi, enum which which) {
+    bool strong = which == STRONG;
     struct ebuf **set;
     uint32_t n = 0, left, cap;
     int result = 0;
@@ -494,26 +622,18 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
     blk_batch_t batch = { 0 };
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
-    while (sbi->bc_flushing) wait_locked(sbi);
     for (struct ebuf *b = sbi->bc_dirty_head; b; b = b->dnext) n++;
-    if (!n) { spinlock_release_irqrestore(&sbi->bc_lock, fl); return 0; }
-    sbi->bc_flushing = true;
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    if (!n) return 0;
     cap = n + 16;                                           /* buffers dirtied meanwhile wait for the next flush */
     set = kmalloc(cap * sizeof(*set));
-    if (!set) {
-        fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-        sbi->bc_flushing = false;
-        drv_wake_queue(&sbi->bc_wq);
-        spinlock_release_irqrestore(&sbi->bc_lock, fl);
-        return -ENOMEM;
-    }
+    if (!set) return -ENOMEM;
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     n = 0;
-    if (!strong) sbi->bc_strong = 0;
+    if (which == ALL) sbi->bc_strong = 0;
     for (struct ebuf *b = sbi->bc_dirty_head; b && n < cap; ) {
         struct ebuf *next = b->dnext;
-        bool take = !strong;
+        bool take = which == ALL || (which == EARLY && is_alloc_block(sbi, b->blk) && waits_for_none(sbi, b));
 
         for (uint16_t d = 0; strong && d < b->ndep; d++) if (EB_PRIO(b->dep[d]) == 2) take = true;
         if (take) {
@@ -607,25 +727,50 @@ static int flush_set(struct ext2_sb_info *sbi, bool strong) {
     }
     kfree(set);
     if (cmds != &one) kfree(cmds);
-    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-    sbi->bc_flushing = false;
-    drv_wake_queue(&sbi->bc_wq);
-    spinlock_release_irqrestore(&sbi->bc_lock, fl);
     if (result) LOG_ERROR("write error on block device");
     return result;
 }
 
-int eb_flush(struct ext2_sb_info *sbi) { return flush_set(sbi, false); }
+/* A flush has two halves with a flush of the disk between them, which the caller makes. The first half writes what must be
+ * on the disk before any pointer to it and itself points at nothing that is new: the first version of new blocks, and the
+ * bitmaps and descriptors that wait for nothing (a bit is set before the pointer to its block; bits that were cleared
+ * wait for the inode that gave the block up and go in the second half). A sync writes the file data before the same
+ * flush of the disk, so that small files cost one wait less. */
+int eb_flush_begin(struct ext2_sb_info *sbi) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    int rc, early;
 
-int eb_flush_strong(struct ext2_sb_info *sbi) {
-    int rc = flush_set(sbi, true);
+    while (sbi->bc_flushing) wait_locked(sbi);
+    sbi->bc_flushing = true;
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    rc = write_first(sbi);
+    early = flush_set(sbi, EARLY);
+    return rc ? rc : early;
+}
 
-    if (rc == 0 && disk_flush(sbi->disk)) rc = -EIO;        /* the last round must be on the disk before the caller goes on */
-    return rc;
+/* The second half: everything else, or only what eb_order_strong ties together. Returns the first error, `begun` (of the
+ * first half and the disk flush) before its own. */
+int eb_flush_end(struct ext2_sb_info *sbi, int begun, bool strong) {
+    int rc = flush_set(sbi, strong ? STRONG : ALL);
+    uintptr_t fl;
+
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    sbi->bc_flushing = false;
+    drv_wake_queue(&sbi->bc_wq);
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    return begun ? begun : rc;
+}
+
+int eb_flush(struct ext2_sb_info *sbi) {
+    int rc = eb_flush_begin(sbi);
+
+    if (disk_flush(sbi->disk) && !rc) rc = -EIO;
+    return eb_flush_end(sbi, rc, false);
 }
 
 void eb_free_all(struct ext2_sb_info *sbi) {
     reclaimer_unregister(&sbi->bc_reclaim);
     for (unsigned h = 0; h < 1u << EXT2_BC_HASH_BITS; h++)
         while (sbi->bc_hash[h]) destroy_locked(sbi, sbi->bc_hash[h]);
+    kfree(sbi->bc_image);
 }

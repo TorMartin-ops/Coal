@@ -279,6 +279,8 @@ def ext2_tests():
                  count=re.compile(r"ext2 readahead: (\d+) checks, 0 failed")),
             host("ext2", "enospc_host", ["tools/ext2host/enospc.py"], 30, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
                  count=re.compile(r"ext2 enospc: (\d+) checks, 0 failed")),
+            host("ext2", "waits_host", ["tools/ext2host/waits.py", "--image", img], 30, tags=t, deterministic=True, needs=("gcc", "e2fsprogs"),
+                 count=re.compile(r"ext2 waits: (\d+) checks, 0 failed")),
             host("ext2", "crash_host", ["tools/ext2crash/crash.py", "--image", img, "--seeds", "3", "--cuts", "24"], 60, tags=t,
                  deterministic=True, needs=("gcc", "e2fsprogs"), count=re.compile(r"crash: (\d+) cuts, 0 problems")),
             host("ext2", "crash_host_midsync", ["tools/ext2crash/crash.py", "--image", img, "--seeds", "4", "--cuts", "24", "--midsync", "6"],

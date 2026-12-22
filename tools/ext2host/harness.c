@@ -42,12 +42,12 @@ int devfs_open_rdev(uint32_t rdev, vnode_t *v) { (void)rdev; (void)v; return -EN
 struct inode *legacy_root_inode(struct super_block *sb) { (void)sb; return NULL; }
 struct disk *fs_disk(const char *name) { (void)name; return &g_disk; }
 
-int disk_flush(disk_t *d) { (void)d; return host_disk_flush(); }
+unsigned long g_waits;                  /* times the kernel would have slept for the disk: a command, a batch, a flush */
+int disk_flush(disk_t *d) { (void)d; g_waits++; return host_disk_flush(); }
 int disk_read_raw_sectors(disk_t *d, uint64_t lba, void *buf, size_t n) { (void)d; return host_disk_rw(lba, buf, n, 0); }
 unsigned long g_commands;               /* disk_rw_sg calls: what the kernel sends to the disk as one command each */
 
-int disk_rw_sg(disk_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
-    (void)d;
+static int rw_sg(uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
     g_commands++;
     for (unsigned i = 0; i < nseg; i++) {
         if (host_disk_rw(lba, segs[i].buf, segs[i].sectors, write)) return BLOCK_ERR_IO;
@@ -56,11 +56,21 @@ int disk_rw_sg(disk_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bo
     return 0;
 }
 
+int disk_rw_sg(disk_t *d, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
+    (void)d;
+    g_waits++;
+    return rw_sg(lba, segs, nseg, write);
+}
+
 /* A batch is done at once, command by command, in the order it was started: the crash checker cuts that sequence and
  * also tries the writes between two flushes in other orders, which is all a batch allows a disk to do. */
 int disk_batch_add(disk_t *d, blk_batch_t *b, uint64_t lba, const blk_seg_t *segs, unsigned nseg, bool write) {
-    int rc = disk_rw_sg(d, lba, segs, nseg, write);
+    int rc;
 
+    (void)d;
+    if (b->n == BLK_BATCH_MAX) { g_waits++; b->n = 0; }
+    b->n++;
+    rc = rw_sg(lba, segs, nseg, write);
     if (rc && !b->rc) b->rc = rc;
     return rc;
 }
@@ -69,6 +79,7 @@ int disk_batch_wait(disk_t *d, blk_batch_t *b) {
     int rc = b->rc;
 
     (void)d;
+    if (b->n) g_waits++;
     b->rc = 0;
     b->n = 0;
     return rc;

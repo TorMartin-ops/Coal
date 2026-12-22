@@ -146,7 +146,7 @@ int ext2_dir_add(struct inode *dir, const char *name, size_t len, uint32_t ino, 
     b = eb_new(sbi, pb);
     if (!b) return -EIO;
     ((struct ext2_dirent *)b->data)->rec_len = (uint16_t)sbi->bs;
-    rc = eb_write_now(sbi, b);                              /* the empty block is on the disk before the inode that points at it */
+    rc = eb_first(sbi, b, EB_FIRST_DIR);                    /* the empty block is on the disk before the inode that points at it */
     if (rc) { eb_put(sbi, b); return rc; }
     fill_entry(sbi, (struct ext2_dirent *)b->data, name, len, ino, mode);
     eb_dirty(sbi, b);
@@ -237,7 +237,7 @@ int ext2_dir_init(struct inode *dir, uint32_t parent_ino) {
     dotdot = (struct ext2_dirent *)(b->data + dot->rec_len);
     fill_entry(sbi, dotdot, "..", 2, parent_ino, S_IFDIR);
     dotdot->rec_len = (uint16_t)(sbi->bs - dot->rec_len);
-    rc = eb_write_now(sbi, b);                              /* the block is on the disk before the inode that points at it */
+    rc = eb_first(sbi, b, EB_FIRST_DOTS);                   /* the block is on the disk before the inode that points at it */
     eb_put(sbi, b);
     if (rc) return rc;
     dir->size = sbi->bs;
