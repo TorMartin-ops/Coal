@@ -18,7 +18,7 @@ uint32_t fs_uid(void) { pcb_t *p = get_current_process(); return p ? p->uid[1] :
 uint32_t fs_gid(void) { pcb_t *p = get_current_process(); return p ? p->gid[1] : 0; }
 bool fs_is_root(void) { return fs_uid() == 0; }
 
-static int permission(const struct inode *i, int mask, uint32_t uid, uint32_t gid) {
+int inode_permission_as(const struct inode *i, int mask, uint32_t uid, uint32_t gid) {
     uint32_t mode = i->mode;
 
     if (i->sb->flags & SB_PERMISSIVE) return 0;
@@ -31,12 +31,12 @@ static int permission(const struct inode *i, int mask, uint32_t uid, uint32_t gi
     return (mask & ~(int)bits & 7) ? -EACCES : 0;
 }
 
-int inode_permission(const struct inode *i, int mask) { return permission(i, mask, fs_uid(), fs_gid()); }
+int inode_permission(const struct inode *i, int mask) { return inode_permission_as(i, mask, fs_uid(), fs_gid()); }
 
 int inode_permission_real(const struct inode *i, int mask) {
     pcb_t *p = get_current_process();
 
-    return permission(i, mask, p ? p->uid[0] : 0, p ? p->gid[0] : 0);
+    return inode_permission_as(i, mask, p ? p->uid[0] : 0, p ? p->gid[0] : 0);
 }
 
 /* ---- mounts ------------------------------------------------------------------ */
@@ -183,6 +183,12 @@ int vfs_walk(const struct path *start, const char *name, unsigned flags, struct 
         }
         const char *comp = p;
         while (*p && *p != '/') p++;
+        struct dentry *far = *p ? d_walk_cached(cur.dentry, &comp) : NULL;
+        if (far) {                                      /* past directories of the same mount: only the dentry changes */
+            dput(cur.dentry);
+            cur.dentry = far;
+            for (p = comp; *p && *p != '/'; ) p++;
+        }
         size_t len = (size_t)(p - comp);
         if (len > VFS_NAME_MAX) { err = -ENAMETOOLONG; goto fail; }
         bool last = rest_empty(st, depth, p);

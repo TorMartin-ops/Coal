@@ -20,6 +20,7 @@
 #define LRU_MIN     1024u
 #define LRU_CAP     (1u << 20)
 #define LRU_SHARE   32u         /* the unused dentries and their inodes may take about this fraction of low memory */
+#define WALK_MAX    64u         /* components that d_walk_cached passes with the lock held */
 #define ENTRY_BYTES 768u        /* one of them on ext2 (dentry, name, inode, the driver's part): 650 measured */
 
 spinlock_t dcache_lock;
@@ -265,6 +266,45 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len) {
     if (d) g_cs_dentry.hits++; else g_cs_dentry.misses++;
     spinlock_release_irqrestore(&dcache_lock, fl);
     return d;
+}
+
+/* The part of a path that needs nothing but this table: from *pp on, every component with another one behind it that is a
+ * cached directory the caller may search, without a mount on it. *pp moves behind them, and the result is the directory
+ * they lead to, with a reference, or NULL when there is no such component. The directories passed on the way are not
+ * referenced: the lock is held from the first to the last. Looked up one at a time, with three rounds of the lock and four
+ * counts each, they were a third of the instructions of a cp -a, whose paths are five to ten directories deep. */
+struct dentry *d_walk_cached(struct dentry *from, const char **pp) {
+    uint32_t uid = fs_uid(), gid = fs_gid();
+    struct dentry *d = from;
+    const char *p = *pp;
+    uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
+
+    for (unsigned n = 0; n < WALK_MAX; n++) {               /* interrupts are off: a path of thousands goes in pieces */
+        uint32_t h = (uint32_t)((uintptr_t)d >> 4) * 2654435761u;       /* name_hash() of a name that ends at a slash */
+        const char *q = p, *next;
+        struct dentry *c;
+        size_t len;
+
+        for (; *q && *q != '/'; q++) h = (h ^ (uint8_t)*q) * 16777619u;
+        for (next = q; *next == '/'; next++) { }
+        if (!*next) break;                                  /* the last component has rules of its own */
+        len = (size_t)(q - p);
+        if (len > VFS_NAME_MAX || (p[0] == '.' && (len == 1 || (len == 2 && p[1] == '.')))) break;
+        if (!d_is_dir(d) || inode_permission_as(d->inode, MAY_EXEC, uid, gid)) break;
+        for (c = hash_tab[h & (hash_size - 1)]; c; c = c->hnext)
+            if (c->hash == h && c->parent == d && !memcmp(c->name, p, len) && !c->name[len]) break;
+        if (!c || c->mounted || !d_is_dir(c)) break;
+        d = c;
+        p = next;
+        g_cs_dentry.hits++;
+    }
+    if (d != from) {
+        if (d->flags & D_LRU) lru_remove(d);
+        d->refs++;
+    }
+    spinlock_release_irqrestore(&dcache_lock, fl);
+    *pp = p;
+    return d != from ? d : NULL;
 }
 
 /* Re-parents d under np with the given name. name may be NULL to keep it. Caller holds the rename lock. */
