@@ -288,6 +288,13 @@ class GuestLink(unittest.TestCase):
         m = Machine()
         self.boot(m)
         data, errors, done = os.urandom(24 << 20), [], threading.Event()
+        real_send, sent, under_way = m.agent.send, [0], threading.Event()
+
+        def send(op, **fields):
+            sent[0] += 1
+            if sent[0] == 20:
+                under_way.set()
+            return real_send(op, **fields)
 
         def upload():
             try:
@@ -296,10 +303,10 @@ class GuestLink(unittest.TestCase):
                 errors.append(str(e))
             done.set()
 
+        m.agent.send = send
         t = threading.Thread(target=upload, daemon=True)
         t.start()
-        time.sleep(0.5)                                      # some chunks are through, several are in flight
-        self.assertFalse(done.is_set(), "the upload finished before the guest could be killed")
+        self.assertTrue(under_way.wait(60))                  # chunk 20 of 256: some are through, several are in flight
         m.proc.kill()
         self.assertTrue(done.wait(10), "the upload did not notice the dead guest")
         self.assertEqual(len(errors), 1)
