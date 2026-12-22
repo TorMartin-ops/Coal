@@ -196,7 +196,7 @@ static int ext2_rename(struct inode *odir, struct dentry *od, struct inode *ndir
         if (cross && moved_dir) { ext2_nlink_add(odir, -1); ext2_nlink_add(ndir, 1); }
         if (ni) {
             if (S_ISDIR(ni->mode)) ext2_nlink_add(ndir, -1);
-            if (nb && (ni->nlink == 1 || S_ISDIR(ni->mode))) ext2_hold_inode(ni, nb);
+            if (nb) ext2_hold_inode(ni, nb);
             drop_link(ni, S_ISDIR(ni->mode));
         }
         ext2_touch(oi, false);

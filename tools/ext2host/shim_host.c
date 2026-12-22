@@ -101,7 +101,18 @@ void drv_wake_all(void *q) { (void)q; }
 void drv_wake_queue(void *q) { (void)q; }
 void yield(void) { no_block("yield"); }
 
-void *kmalloc(size_t n) { return malloc(n); }
+/* A guest without memory: with host_fail_every = N about one allocation in N fails, the same ones on every run. */
+unsigned host_fail_every;
+unsigned long host_failed;
+void *kmalloc(size_t n) {
+    static unsigned long long s = 88172645463325252ull;
+
+    if (host_fail_every) {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        if (s % host_fail_every == 0) { host_failed++; return NULL; }
+    }
+    return malloc(n);
+}
 void *kmalloc_spare(size_t n) { return kmalloc(n); }
 void kfree(void *p) { free(p); }
 unsigned long timer_uptime_ms(void) { return 0; }      /* reclaim waits for other CPUs with these two: there are none */

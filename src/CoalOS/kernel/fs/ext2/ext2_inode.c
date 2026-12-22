@@ -221,9 +221,11 @@ int ext2_write_inode(struct inode *i) {
     return 0;
 }
 
-/* i is about to lose its last name, which block `until` gives to another inode. Its data goes to the disk first if some of it
- * is not there yet: the blocks would show what they held before if the power went while the disk still has the old inode.
- * An inode that no flush has seen is not on the disk, and needs none of this. */
+/* i is about to lose a name, which block `until` gives to another inode. On the disk it stays as it is until that block is
+ * out, also when it has other names: they can go before the next flush, and then it would be dead while the disk still has
+ * this one. Its data goes to the disk first if some of it is not there yet: the blocks would show what they held before if
+ * the power went while the disk still has the old inode. An inode that no flush has seen is not on the disk, and needs
+ * none of this. */
 void ext2_hold_inode(struct inode *i, uint32_t until) {
     struct ext2_sb_info *sbi = EI(i)->sbi;
 
