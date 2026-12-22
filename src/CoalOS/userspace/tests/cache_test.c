@@ -117,11 +117,58 @@ static int hog(long mb) {
     return st;
 }
 
-int main(void) {
+/* Pressure from several processes at once (made for coaltest --smp 4): each round four of them touch memory that is only
+ * there if the caches give it back, while two others read a file that is cached and put it back into the cache. Nobody may
+ * be killed, no read may fail. */
+#define HOGS    4
+#define HOG_MB  21L
+#define READERS 2
+#define ROUNDS  6
+
+static int pressure(void) {
+    long before;
+    int fd = open(ROOT "/big", O_WRONLY | O_CREAT, 0644);
+
+    for (long n = 0; n < BIG; n += (long)sizeof g_buf) if (write(fd, g_buf, sizeof g_buf) != (long)sizeof g_buf) break;
+    close(fd);
+    sync();
+    CHECK(read_big() == BIG);
+    before = stat_of("page", 2);
+    for (int round = 0; round < ROUNDS; round++) {
+        pid_t kid[HOGS + READERS];
+
+        for (int k = 0; k < HOGS + READERS; k++) {
+            kid[k] = fork();
+            if (kid[k]) continue;
+            if (k >= HOGS) _exit(read_big() == BIG && walk() == DIRS ? 0 : 4);
+            char *m = malloc((size_t)HOG_MB << 20);
+
+            if (!m) _exit(2);
+            for (int pass = 0; pass < 3; pass++)
+                for (long i = 0; i < HOG_MB << 20; i += 4096) {
+                    if (pass && m[i] != (char)(i >> 12 ^ k)) _exit(3);
+                    m[i] = (char)(i >> 12 ^ k);
+                }
+            _exit(0);
+        }
+        for (int k = 0; k < HOGS + READERS; k++) {
+            int st = -1;
+
+            CHECK(kid[k] > 0 && waitpid(kid[k], &st, 0) == kid[k] && st == 0);
+            if (st) printf("round %d: %s %d ended with status %#x\n", round, k < HOGS ? "hog" : "reader", k, (unsigned)st);
+        }
+    }
+    CHECK(stat_of("page", 2) > before + (BIG >> 12) / 2);       /* the memory did come from the cache */
+    CHECK(walk() == DIRS && read_big() == BIG);
+    return check_report("cache_test pressure");
+}
+
+int main(int argc, char **argv) {
     long r, held;
     int fd;
 
     memset(g_buf, 'x', sizeof g_buf);
+    if (argc > 1 && !strcmp(argv[1], "pressure")) { make_tree(); return pressure(); }
     CHECK(disk_reads() >= 0);
     make_tree();
     walk();

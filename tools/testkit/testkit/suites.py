@@ -32,6 +32,12 @@ def oom_rounds(text):
     return None if n == 20 else "the OOM killer logged %d lines, expected 20" % n
 
 
+def nobody_killed(text):
+    """All of it fits once the caches give their memory back, so the OOM killer has no business here."""
+    n = text.count("killing pid")
+    return None if n == 0 else "the OOM killer killed %d processes" % n
+
+
 def _small_image(base):
     """The base disk's files on an 8 MiB volume with 1 KiB blocks and few inodes, so that it fills quickly."""
     from . import ext2img
@@ -80,6 +86,9 @@ def guest_tests():
         # No flush thread: whether the metadata is dirty or clean is the test's own doing (its sync)
         guest("cache_test", ["/usr/bin/cache_test"], expect=r"cache_test: \d+ checks, 0 failed", cost=6, budget=600,
               tags=("ext2",), cmdline=("coal.flush=0",)),
+        # several processes that need the memory the caches hold, while others read: made for --smp 4
+        guest("cache_pressure", ["/usr/bin/cache_test", "pressure"], expect=r"cache_test pressure: \d+ checks, 0 failed", cost=10,
+              budget=600, tags=("ext2",), check=nobody_killed, deterministic=False),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),
         guest("kernel_test_oom", ["/usr/bin/kernel_test", "oom"], expect=r"kernel_test: \d+ checks, 0 failed",
               cost=5, budget=600, check=oom_rounds,
