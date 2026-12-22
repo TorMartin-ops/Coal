@@ -9,8 +9,8 @@ runs one command in each, lets them settle, and reads /proc/PID/smaps of every p
 library only. Needs the images of a Coal build (kernel.bin, kernel.iso, disk.img): --images, else $COAL_BUILD_DIR, else what the
 agentbench kit unpacked in /tmp, else build/coal-mcp of this repository.
 
-Which processes belong: every process started below this one carries a marker in its environment, so a helper that outlives or is
-shared by the gateways is found too (a process tree would miss it).
+Which processes belong: those that carry this run's marker in their environment or command line, and their descendants. So the
+server of a shared gateway (COAL_GATEWAY_SHARED=1), which is not a child of any client, and the QEMUs below it are counted.
 
 What is counted, so that nothing is counted twice:
   process memory  Pss without tmpfs pages (Pss_Shmem), summed over the processes. A page shared by n processes counts 1/n in each.
@@ -139,16 +139,24 @@ def parse_rollup(text):
 
 
 def marked_processes(token):
-    want = ("%s=%s" % (MARK, token)).encode()
-    out = []
+    """The processes with the token in their environment or arguments, and everything below them."""
+    want, parent, out = token.encode(), {}, set()
     for name in os.listdir("/proc"):
         if name.isdigit() and int(name) != os.getpid():
             try:
-                with open("/proc/%s/environ" % name, "rb") as f:
-                    if want in f.read().split(b"\0"):
-                        out.append(int(name))
-            except OSError:
+                with open("/proc/%s/stat" % name) as f:
+                    parent[int(name)] = int(f.read().rsplit(")", 1)[1].split()[1])
+                for what in ("environ", "cmdline"):
+                    with open("/proc/%s/%s" % (name, what), "rb") as f:
+                        if want in f.read():
+                            out.add(int(name))
+            except (OSError, IndexError):
                 pass
+    grew = True
+    while grew:
+        more = {p for p, up in parent.items() if up in out} - out
+        out |= more
+        grew = bool(more)
     return sorted(out)
 
 
@@ -239,6 +247,7 @@ class Sandbox:
             self.env.pop(k, None)
         if o.accel:
             self.env["COAL_ACCEL"] = o.accel
+        self.env.update(COAL_GATEWAY_SHARED_DIR=os.path.join(o.scratch, "coal-memprobe-shared-" + token), COAL_GATEWAY_SHARED_IDLE_S="3")
         self.env.update(kv.split("=", 1) for kv in o.env)
 
     def start(self):
@@ -292,19 +301,29 @@ def in_threads(items, fn):
 
 
 def hold(o):
-    """Wait while the pause file exists: nothing of ours runs then."""
+    """Wait while the pause file exists; the admission slot (on a host with the test kit) is given back meanwhile."""
+    if o.slot is not None and o.pause_file and os.path.exists(o.pause_file):
+        o.slot.release()
+        o.slot = None
     while o.pause_file and os.path.exists(o.pause_file):
         time.sleep(3)
+    if o.slot is None and o.slots:
+        o.slot = o.slots.acquire("memory_per_sandbox")
 
 
 # --- measuring ----------------------------------------------------------------------------------------------------------
 def measure(o, n, token):
     hold(o)
     before = mem_available_kb()
-    sbs = [Sandbox(o, token) for _ in range(n)]
+    sbs = [Sandbox(o, token) for _ in range(1 if o.as_forks else n)]
     try:
-        for i in range(0, n, o.parallel):
-            in_threads(sbs[i:i + o.parallel], Sandbox.start)
+        if o.as_forks:                              # one more VM is the template: it stays, and counts for all of them
+            sbs[0].start()
+            for k in sbs[0].mcp.tool("coal_fork", timeout=300, n=n)[1]["children"]:
+                sbs[0].check(workspace_id=k)
+        else:
+            for i in range(0, n, o.parallel):
+                in_threads(sbs[i:i + o.parallel], Sandbox.start)
         time.sleep(o.settle)
         pids = marked_processes(token)
         procs = [p for p in map(process_memory, pids) if p]
@@ -317,6 +336,7 @@ def measure(o, n, token):
         end = time.monotonic() + 15                 # a helper shared by the gateways may take a moment to go
         while marked_processes(token) and time.monotonic() < end:
             time.sleep(0.2)
+        shutil.rmtree(os.path.join(o.scratch, "coal-memprobe-shared-" + token), ignore_errors=True)
 
 
 def summarise(r):
@@ -338,7 +358,7 @@ def summarise(r):
 
 
 def timing(o, runs, token):
-    """Medians in ms of start, first fork, ten forks one after the other's end, one command and stop."""
+    """Median, min and max in ms of start, one command, fork, discard and stop."""
     out = collections.defaultdict(list)
 
     def clock(name, fn):
@@ -361,6 +381,9 @@ def timing(o, runs, token):
             if o.fork:
                 clock("fork until the copy answered", lambda: fork(1))
                 clock("discard the copy", lambda: sb.mcp.tool("coal_branch_abort"))
+            if o.fork and o.fork_many:
+                clock("%d forks until all answered" % o.fork_many, lambda: fork(o.fork_many))
+                sb.mcp.tool("coal_branch_abort")
         finally:
             clock("stop", sb.stop)
         if i == 0:
@@ -438,7 +461,9 @@ def main(argv=None):
     ap.add_argument("--settle", type=float, default=5.0, help="seconds between the last start and the reading (default 5)")
     ap.add_argument("--parallel", type=int, default=os.cpu_count() or 1, help="how many to start at the same time (default: CPUs)")
     ap.add_argument("--timing", type=int, default=0, metavar="RUNS", help="also time start, command, fork and stop RUNS times")
+    ap.add_argument("--as-forks", action="store_true", help="the sandboxes are coal_fork copies of one more VM instead of booted one by one")
     ap.add_argument("--no-fork", dest="fork", action="store_false", help="leave the fork out of --timing")
+    ap.add_argument("--fork-many", type=int, default=0, metavar="N", help="with --timing: also N forks at once (agentbench uses 10)")
     ap.add_argument("--processes", action="store_true", help="also print one line per process")
     ap.add_argument("--label", default="", help="a name for this run in the JSON file")
     ap.add_argument("--json", help="write everything measured to this file")
@@ -448,11 +473,11 @@ def main(argv=None):
     o.images = find_images(o.images)
     if shutil.which("qemu-system-x86_64") is None:
         raise SystemExit("qemu-system-x86_64 is not installed")
-    slot = None
-    try:                                            # on a host with the test kit: one admission slot for the whole run
+    o.slot = o.slots = None
+    try:                                            # on a host with the test kit: one admission slot for all of the sandboxes
         sys.path.insert(0, os.path.join(ROOT, "tools", "testkit"))
         from testkit import slots
-        slot = slots.acquire("memory_per_sandbox")
+        o.slots = slots
     except ImportError:
         pass
     print("host: " + host_line())
@@ -467,8 +492,8 @@ def main(argv=None):
         if o.timing:
             times = timing(o, o.timing, "%d-t" % os.getpid())
     finally:
-        if slot:
-            slot.release()
+        if o.slot:
+            o.slot.release()
     if raw:
         print("QEMU: " + raw[0]["qemu_command"])
     report(results, times, o)
