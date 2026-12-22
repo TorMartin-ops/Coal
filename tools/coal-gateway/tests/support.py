@@ -54,12 +54,18 @@ class HostAgent:
 
     reports_rlimits = False      # the Linux kernel has no RlimitHits line in /proc/<pid>/status
 
-    def __init__(self):
+    def __init__(self, cmdline=None):
+        """cmdline: what agentd is to take for the kernel's command line."""
         if not shutil.which("gcc"):
             raise unittest.SkipTest("gcc not available")
         self.tmp = tempfile.mkdtemp(prefix="agentd-test-")
         binary = os.path.join(self.tmp, "agentd")
-        if subprocess.call(["sh", AGENTD_BUILD, binary], stderr=subprocess.DEVNULL) != 0:
+        env = dict(os.environ)
+        if cmdline is not None:
+            with open(os.path.join(self.tmp, "cmdline"), "w") as f:
+                f.write(cmdline + "\n")
+            env["COAL_AGENTD_SAN"] = '-fno-stack-protector -DCMDLINE_PATH="%s/cmdline"' % self.tmp
+        if subprocess.call(["sh", AGENTD_BUILD, binary], stderr=subprocess.DEVNULL, env=env) != 0:
             shutil.rmtree(self.tmp, ignore_errors=True)
             raise unittest.SkipTest("cannot build 32-bit agentd on this host")
         master, slave = pty.openpty()

@@ -264,6 +264,10 @@ static void make_raw(int fd) {
 #define VMADDR_CID_ANY 0xFFFFFFFFu
 #define EINTR_        4
 
+#ifndef CMDLINE_PATH
+#define CMDLINE_PATH  "/proc/cmdline"      /* a test on the host names a file of its own */
+#endif
+
 static int vsock_lfd = -1;
 
 static void link_use(long fd) {
@@ -297,7 +301,7 @@ static int vsock_listen(const char *spec) {
 /* "agentd.link=" from the kernel command line, or NULL. */
 static const char *cmdline_link(char *buf, size_t cap) {
     static const char key[] = "agentd.link=";
-    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    long fd = SYS2(SYS_OPEN, CMDLINE_PATH, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
     long n = SYS3(SYS_READ, fd, buf, cap - 1);
     SYS1(SYS_CLOSE, fd);
@@ -323,7 +327,7 @@ static int rx_credit;
 
 static int cmdline_has(const char *word) {
     char buf[512];
-    long fd = SYS2(SYS_OPEN, "/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    long fd = SYS2(SYS_OPEN, CMDLINE_PATH, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     long n = SYS3(SYS_READ, fd, buf, sizeof buf - 1);
     SYS1(SYS_CLOSE, fd);
@@ -522,16 +526,20 @@ static void put_kv_bool(const char *k, int v) {
     puts_(",\""); puts_(k); puts_("\":"); put_bool(v);
 }
 
-/* Fills in the length and writes the frame. */
+/* Fills in the length of the frame at f (n bytes with the four of the length) and writes it. */
+static void send_frame(char *f, size_t n) {
+    u32 len = (u32)(n - 4);
+    f[0] = (char)len; f[1] = (char)(len >> 8); f[2] = (char)(len >> 16); f[3] = (char)(len >> 24);
+    write_all(1, f, n);
+}
+
 static void send_out(void) {
     if (ofull) {
         static const char big[] =
             "{\"id\":null,\"ok\":false,\"error\":{\"code\":\"too_large\",\"message\":\"response too large\"}}";
         olen = 4; mcopy(out + 4, big, sizeof big - 1); olen += sizeof big - 1; ofull = 0;
     }
-    u32 n = (u32)(olen - 4);
-    out[0] = (char)n; out[1] = (char)(n >> 8); out[2] = (char)(n >> 16); out[3] = (char)(n >> 24);
-    write_all(1, out, olen);
+    send_frame(out, olen);
 }
 
 /* --- JSON request parser --------------------------------------------------- */
@@ -545,7 +553,7 @@ struct req {
     size_t data_len;
     long offset, limit, timeout_ms, mode, head, tail, spill_max, job_id, target, sig,
          mem_mb, nproc, cpu_s, raw;
-    int append, more, parents, recursive;
+    int append, more, parents, recursive, raw_reply;
     const char *env_k[MAX_ENV], *env_v[MAX_ENV];
     int nenv;
 };
@@ -562,7 +570,7 @@ static const struct { const char *key; int kind; size_t off; } fields[] = {
     F("sig", K_INT, sig), F("mem_mb", K_INT, mem_mb), F("nproc", K_INT, nproc),
     F("cpu_s", K_INT, cpu_s), F("raw", K_INT, raw),
     F("append", K_BOOL, append), F("more", K_BOOL, more), F("parents", K_BOOL, parents),
-    F("recursive", K_BOOL, recursive),
+    F("recursive", K_BOOL, recursive), F("raw_reply", K_BOOL, raw_reply),
 };
 #undef F
 
@@ -1691,11 +1699,11 @@ static void op_job_release(const struct req *r) {
     send_out();
 }
 
-/* Reads up to limit bytes of path at offset into file_buf; returns the count, or -errno. size gets the file size. */
+/* Reads up to limit bytes of path at offset into buf; returns the count, or -errno. size gets the file size. */
 #define FILE_CAP FS_CHUNK
 static u8 file_buf[FILE_CAP];
 
-static long read_at(const char *path, long offset, long limit, long *size) {
+static long read_at(const char *path, long offset, long limit, long *size, u8 *buf) {
     struct kstat st;
     long fd = open_regular(path, 0, &st);
     if (fd < 0) return fd;
@@ -1706,10 +1714,11 @@ static long read_at(const char *path, long offset, long limit, long *size) {
     }
     long got = 0;
     while (got < limit) {
-        long n = SYS3(SYS_READ, fd, file_buf + got, limit - got);
+        long n = SYS3(SYS_READ, fd, buf + got, limit - got);
         if (n < 0 && got == 0) { SYS1(SYS_CLOSE, fd); return n; }
         if (n <= 0) break;
         got += n;
+        if (*size > 0 && offset + got >= *size) break;     /* all of it; a file in /proc says 0 and is read to its end */
     }
     SYS1(SYS_CLOSE, fd);
     return got;
@@ -1723,7 +1732,7 @@ static void op_job_tail(const struct req *r) {
     if (r->stream && !err && !seq(r->stream, "stdout")) return bad(r, "stream must be stdout or stderr");
     long offset = r->offset < 0 ? 0 : r->offset, size = -1;
     long want = clamp(r->limit, 8000, 0, 32 * 1024);   /* escaping can grow text sixfold: stay inside one frame */
-    long got = read_at(j->paths[err], offset, want, &size);
+    long got = read_at(j->paths[err], offset, want, &size, file_buf);
     if (got < 0) return fail(r, NULL, "read failed", got);
     ok_begin(r);
     put_kv_num("offset", offset); put_kv_num("len", got); put_kv_num("next_offset", offset + got);
@@ -1779,16 +1788,28 @@ static void op_fs_stat(const struct req *r) {
     send_out();
 }
 
+/* Where a raw reply has its data in out[]. The object in front of it is made at the start of out[] once the length is known:
+ * an id of at most 23 bytes and seven short fields, less than half of this. */
+#define RAW_AT 512
+
 static void op_fs_read(const struct req *r) {
     long size = -1;
     if (!r->path) return bad(r, "missing path");
     long want = clamp(r->limit, 64 * 1024, 0, FILE_CAP);
     long offset = r->offset < 0 ? 0 : r->offset;
-    long got = read_at(r->path, offset, want, &size);
+    int raw = r->raw_reply && !rx_credit;
+    long got = read_at(r->path, offset, want, &size, raw ? (u8 *)out + RAW_AT : file_buf);
     if (got < 0) return fail(r, NULL, "read failed", got);
     ok_begin(r);
     put_kv_num("size", size); put_kv_num("offset", offset); put_kv_num("len", got);
     put_kv_bool("eof", size >= 0 && offset + got >= size);
+    if (raw) {
+        /* the bytes as they are behind the object and a NUL, as in a raw fs.write; the object is moved up to them */
+        put_kv_num("raw", got); put('}'); put(0);
+        char *f = out + RAW_AT - olen;
+        mcopy(f, out, olen);
+        return send_frame(f, olen + (size_t)got);
+    }
     puts_(",\"data\":\""); put_b64(file_buf, (size_t)got); puts_("\"}");
     send_out();
 }
@@ -2190,6 +2211,7 @@ static void put_hello(void) {
     put_kv_num("fs_chunk", FS_CHUNK);
     put_kv_bool("fs_write_offset", 1);                  /* fs.write checks "offset": chunks may be sent ahead of their replies */
     if (!rx_credit) put_kv_bool("fs_write_raw", 1);     /* fs.write takes its data unencoded; a recording's digests are of base64 */
+    if (!rx_credit) put_kv_bool("fs_read_raw", 1);      /* and fs.read sends it so when asked with "raw_reply" */
     put_kv_str("spill_dir", spill_dir, slen(spill_dir));
     puts_(",\"rlimits\":[\"cpu_s\",\"mem_mb\",\"nproc\"]");
     put_kv_num("up_ms", now_ms());

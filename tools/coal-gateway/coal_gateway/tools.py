@@ -13,7 +13,7 @@ import threading
 import time
 
 from .errors import ToolError
-from .frames import Base64, Raw
+from .frames import Base64, Raw, data_of, read_fields
 from .guide import GUIDE
 from . import hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
@@ -709,16 +709,17 @@ def _read_chunks(agent, path, offset, limit):
     """Yields (raw bytes, file size) pieces of path from offset, at most limit bytes (None: to the end)."""
     chunk = agent.hello.get("fs_chunk", READ_CHUNK)
     end = None if limit is None else offset + limit
+    form = read_fields(agent)
 
     def piece_of(r, at):
-        piece = base64.b64decode(r["data"])
+        piece = data_of(r)
         if len(piece) != r["len"] or r.get("offset", at) != at:
             raise ToolError("fs.read: agentd sent %d bytes of offset %s but announced %d, asked at offset %d (link error)"
                             % (len(piece), r.get("offset"), r["len"], at))
         return piece
 
     # the first chunk alone: most files end in it, and its reply says how much there is to ask for
-    first = agent.request("fs.read", path=path, offset=offset, limit=chunk if end is None else min(chunk, end - offset))
+    first = agent.request("fs.read", path=path, offset=offset, limit=chunk if end is None else min(chunk, end - offset), **form)
     piece = piece_of(first, offset)
     if not piece:
         return
@@ -729,7 +730,7 @@ def _read_chunks(agent, path, offset, limit):
         return
     starts = range(pos, stop, chunk)
     window = WINDOW if getattr(agent, "read_ahead", False) else 1    # replies queue up on the link: only where it holds them back
-    replies = _in_flight(agent, (("fs.read", dict(path=path, offset=at, limit=min(chunk, stop - at))) for at in starts), window)
+    replies = _in_flight(agent, (("fs.read", dict(path=path, offset=at, limit=min(chunk, stop - at), **form)) for at in starts), window)
     r = first
     for at, r in zip(starts, replies):
         piece = piece_of(r, at)
@@ -739,7 +740,7 @@ def _read_chunks(agent, path, offset, limit):
             replies.close()
             return
     while not r.get("eof") and (end is None or stop < end):      # the file grew under the read: follow it chunk by chunk
-        r = agent.request("fs.read", path=path, offset=stop, limit=chunk if end is None else min(chunk, end - stop))
+        r = agent.request("fs.read", path=path, offset=stop, limit=chunk if end is None else min(chunk, end - stop), **form)
         piece = piece_of(r, stop)
         if not piece:
             return

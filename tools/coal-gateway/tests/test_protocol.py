@@ -374,6 +374,25 @@ class ProtocolCases:
         self.c.request("fs.write", path=p, data=frames.Raw(b"tail"), append=True)
         self.assertEqual(base64.b64decode(self.c.request("fs.read", path=p, limit=98304)["data"]), bytes(range(256)) * 300 + b"tail")
 
+    def test_raw_reply(self):
+        p = self.dir + "/raw-reply"
+        self.assertTrue(self.c.request("hello").get("fs_read_raw"))
+        for data in (b"", b"\0", b'"}\0{"x":1}\\' * 50, bytes(range(256)) * 384):            # the last is a whole chunk
+            self.c.request("fs.write", path=p, data=frames.Raw(data), more=False, offset=0)
+            r = self.c.request("fs.read", path=p, limit=98304, raw_reply=True)
+            self.assertEqual((bytes(r["data"]), r["raw"], r["len"], r["size"], r["eof"]), (data, len(data), len(data), len(data), True))
+            old = self.c.request("fs.read", path=p, limit=98304)                 # a host that does not ask gets base64
+            self.assertEqual((old["data"], "raw" in old), (base64.b64encode(data).decode(), False))
+        r = self.c.request("fs.read", path=p, offset=98300, limit=2, raw_reply=True)
+        self.assertEqual((bytes(r["data"]), r["offset"], r["eof"]), (b"\xfc\xfd", 98300, False))
+        r = self.c.request("fs.read", path=p, offset=1 << 20, raw_reply=True)
+        self.assertEqual((bytes(r["data"]), r["len"], r["eof"]), (b"", 0, True))
+        r = self.c.request("fs.read", path="/proc/self/stat", raw_reply=True)    # a size of 0 and data all the same
+        self.assertGreater(len(r["data"]), 10)
+        with self.assertRaises(AgentError) as e:
+            self.c.request("fs.read", path=self.dir + "/none", raw_reply=True)
+        self.assertEqual(e.exception.code, "ENOENT")
+
     def test_command_output_is_escaped_byte_for_byte(self):
         words = [b"plain", b'a"b', b"back\\slash", b"tab\there", b"\x01\x1f\x7f", "\u00e5\u20ac\U0001f600".encode(), b"\r\n", b"12345678", b"",
                  b"\xff\xfe", b"1234567\"", b"\x8012345678"]

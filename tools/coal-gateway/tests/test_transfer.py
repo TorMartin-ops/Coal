@@ -121,6 +121,37 @@ class Transfer(unittest.TestCase):
         self.assertEqual(most[0], 1)
         self.assertEqual(read_all(self.c, path), data)
 
+    def test_downloads_are_raw_only_from_an_agentd_that_offers_it(self):
+        path = os.path.join(self.dir, "raw-or-not")
+        data = os.urandom(2 * CHUNK + 5)
+        tools.write_bytes(self.c, path, data)
+        old = {k: v for k, v in self.c.hello.items() if k != "fs_read_raw"}
+        for hello, raw in ((self.c.hello, True), (old, False)):
+            forms = []
+            real = self.c.result
+
+            def result(sent, *a, **kw):
+                r = real(sent, *a, **kw)
+                forms.append("raw" in r)
+                return r
+
+            with mock.patch.object(self.c, "hello", hello), mock.patch.object(self.c, "result", result):
+                self.assertEqual(read_all(self.c, path), data)
+            self.assertEqual(forms, [raw] * 3)
+
+    def test_a_reply_cut_short_fails_the_read(self):
+        path = os.path.join(self.dir, "cut")
+        tools.write_bytes(self.c, path, b"0123456789")
+        real = self.c.result
+
+        def result(sent, *a, **kw):
+            r = real(sent, *a, **kw)
+            r["data"] = r["data"][:-1]
+            return r
+
+        with mock.patch.object(self.c, "result", result), self.assertRaises(ToolError):
+            read_all(self.c, path)
+
     def test_reads_wait_for_each_reply_on_a_link_that_may_drop(self):
         path = os.path.join(self.dir, "no-read-ahead")
         data = os.urandom(5 * CHUNK)
@@ -171,6 +202,23 @@ class Transfer(unittest.TestCase):
         for path, data in blobs.items():
             self.assertEqual(read_all(self.c, path), data, path)
         self.assertEqual(self.leftovers(), [])
+
+
+class RecordedLink(unittest.TestCase):
+    def test_a_recorded_link_carries_base64_whatever_is_asked(self):
+        fx = HostAgent(cmdline="root=vda agentd.credit=1")
+        self.addCleanup(fx.close)
+        c = fx.client()
+        c.transport.credit = 12
+        self.addCleanup(c.close)
+        self.assertTrue(c.wait_ready(10))
+        self.assertNotIn("fs_read_raw", c.hello)
+        self.assertNotIn("fs_write_raw", c.hello)
+        path = os.path.join(fx.tmp, "f")
+        with open(path, "wb") as f:
+            f.write(b"\0data")
+        r = c.request("fs.read", path=path, raw_reply=True)
+        self.assertEqual((r["data"], "raw" in r), ("AGRhdGE=", False))
 
 
 if __name__ == "__main__":

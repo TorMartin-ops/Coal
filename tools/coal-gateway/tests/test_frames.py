@@ -41,6 +41,41 @@ class Codec(unittest.TestCase):
         with self.assertRaises(frames.FrameError):
             frames.encode({"id": 1, "data": frames.Raw(b"A" * 250)}, max_frame=256)
 
+    @staticmethod
+    def raw_frame(head, tail):
+        body = json.dumps(head).encode() + tail
+        return struct.pack("<I", len(body)) + body
+
+    def test_a_raw_reply_carries_its_bytes_behind_the_object(self):
+        for data in (b"", b"\0", b'\0"}{\n\xff' * 3, bytes(range(256)) * 384):
+            stream = self.raw_frame({"id": 7, "ok": True, "raw": len(data)}, b"\0" + data) + frames.encode({"id": 8, "data": "YWJj"})
+            for step in (1, 7, 65536) if len(data) < 100 else (4096, 65536):
+                d, got = frames.Decoder(), []
+                for i in range(0, len(stream), step):
+                    got += d.feed(stream[i:i + step])
+                self.assertEqual([m["id"] for m in got], [7, 8])
+                self.assertEqual(frames.data_of(got[0]), data)
+                self.assertEqual(frames.data_of(got[1]), b"abc")
+                self.assertTrue(got[0]["ok"])
+
+    def test_a_raw_reply_that_does_not_match_its_frame_becomes_an_error(self):
+        for raw, tail in ((3, b"\0ab"), (3, b"\0abcd"), (3, b"\0"), (3, b""), (0, b""), (-1, b"\0"), (1 << 40, b"\0abc"),
+                          (True, b"\0a"), ("3", b"\0abc"), (3.0, b"\0abc"), (None, b"\0abc")):
+            got = frames.Decoder().feed(self.raw_frame({"id": 7, "ok": True, "raw": raw}, tail) + frames.encode({"id": 8}))
+            self.assertEqual([m["id"] for m in got], [7, 8], (raw, tail))
+            self.assertEqual((got[0]["ok"], got[0]["error"]["code"]), (False, "bad_reply"), (raw, tail))
+            self.assertNotIn("data", got[0])
+        for head in ({"id": 7, "ok": True}, {"id": 7, "ok": True, "raw": 3, "data": "YWJj"}):          # bytes nobody announced; both forms
+            self.assertFalse(frames.Decoder().feed(self.raw_frame(head, b"\0abc"))[0]["ok"])
+
+    def test_raw_replies_are_asked_for_only_where_they_are_offered(self):
+        class Client:
+            hello = {"fs_write_raw": True}
+        self.assertEqual(frames.read_fields(Client), {})
+        self.assertEqual(frames.read_fields(object()), {})
+        Client.hello = {"fs_read_raw": True}
+        self.assertEqual(frames.read_fields(Client), {"raw_reply": True})
+
     def test_encode_refuses_oversize(self):
         with self.assertRaises(frames.FrameError):
             frames.encode({"d": "x" * 100}, max_frame=50)

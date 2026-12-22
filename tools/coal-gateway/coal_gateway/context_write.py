@@ -16,7 +16,6 @@ leaves the host tree untouched. Each file is written atomically (temp file in th
   - modified or deleted: the host file is a regular file whose chunk hashes are still those of the manifest ("changed on host");
   - added: nothing exists at that path on the host.
 """
-import base64
 import errno
 import hashlib
 import json
@@ -27,6 +26,7 @@ import fnmatch
 
 from .context import CHUNK, denied, sha256_bytes
 from .errors import ToolError
+from .frames import data_of, read_fields
 
 MAX_DIFF_BYTES = 64 << 20
 READ_CHUNK = 96 * 1024
@@ -75,8 +75,8 @@ def _read_guest(client, path, size_hint):
     data = bytearray()
     offset = 0
     while True:
-        r = client.request("fs.read", timeout=60, path=path, offset=offset, limit=READ_CHUNK)
-        b = base64.b64decode(r.get("data", ""))
+        r = client.request("fs.read", timeout=60, path=path, offset=offset, limit=READ_CHUNK, **read_fields(client))
+        b = data_of(r)
         data += b
         offset += len(b)
         if r.get("eof") or not b:

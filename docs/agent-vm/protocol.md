@@ -35,6 +35,10 @@ A byte stream carries a sequence of frames:
   byte and the N bytes, all inside the frame's length. Only for an agentd whose `hello` says `fs_write_raw`; a frame
   whose length does not match N is a `bad_request`. An agentd on a recorded link does not offer it (the recording's
   digests are of the base64 text).
+* An `fs.read` reply carries its data the same way when the request says `"raw_reply": true` and agentd's `hello` says
+  `fs_read_raw`: `"raw": N` in place of `data`, then the NUL and the N bytes. A client that does not ask gets base64, an
+  agentd that does not know the field ignores it, and one on a recorded link answers in base64. A reply whose length
+  does not match N is an error for the request that waits for it (the gateway: `bad_reply`), never short data.
 * Numbers are integers. agentd rejects values outside 32 bits with `number out of range`.
 
 ### Resynchronisation
@@ -107,7 +111,7 @@ the socket holds (the gateway asks for one file chunk at a time on a link it did
 
 ```json
 {"proto":1,"agent":"agentd","max_frame":262144,"max_jobs":32,"max_exec":6,"fs_chunk":98304,
- "fs_write_offset":true,"fs_write_raw":true,"spill_dir":"/tmp/agentd","rlimits":["cpu_s","mem_mb","nproc"]}
+ "fs_write_offset":true,"fs_write_raw":true,"fs_read_raw":true,"spill_dir":"/tmp/agentd","rlimits":["cpu_s","mem_mb","nproc"]}
 ```
 
 ### Running commands
@@ -182,7 +186,7 @@ those files (no pumping through agentd, so there is no size limit beyond the dis
 | Op | Fields | Result |
 |---|---|---|
 | `fs.stat` | `path` | `type size mode uid gid mtime blocks` (`type`: `file dir symlink chr blk fifo sock other`) |
-| `fs.read` | `path` (regular file; links are followed), `offset`, `limit` (at most `fs_chunk`) | `size offset len eof data` (base64) |
+| `fs.read` | `path` (regular file; links are followed), `offset`, `limit` (at most `fs_chunk`), `raw_reply` | `size offset len eof` and `data` (base64) or `raw` (see Framing) |
 | `fs.write` | `path`, `data` (base64) or `raw` (see Framing), `mode`, `more`, `append`, `offset` | `written committed` |
 | `fs.list` | `path` | `entries` (`name type size mode uid gid mtime blocks`), `truncated` |
 | `fs.hash` | `path` (regular file, no symlink), `offset` (first chunk) | `size chunks_total mtime mtime_nsec ctime ctime_nsec ino blocks chunks more`: sha256 of each 64 KiB chunk, at most 512 per reply; results for files of up to 16 chunks are cached by (dev, ino, size, mtime, ctime) |
