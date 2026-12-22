@@ -18,6 +18,9 @@
  * Without sampling it also reports
  *   4. kernel data (.data, .bss) that an interrupt handler touches and a task touches with interrupts on, one of them writing;
  *   5. per-CPU data of the running CPU (struct percpu, registered arrays) accessed through a pointer with interrupts on.
+ * Code that runs without the big kernel lock (syscall_fast.h) runs at the same time as the lock's holder, whose interrupts may be
+ * off. There the checker holds a sample of the accesses still for a moment and
+ *   6. reports an access by another CPU to the same bytes meanwhile, one of the two writing ("nolock").
  * At one CPU under -icount, with no host block I/O (racecheck.py puts the root disk in RAM), a seed gives the same preemptions,
  * and the same reports, every run.
  */

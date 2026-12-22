@@ -15,6 +15,7 @@
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
 #include <kernel/cpu/percpu.h>
+#include <kernel/cpu/ipi.h>
 #include <kernel/lib/string.h>
 #include <kernel/process/process.h>
 #include <kernel/process/scheduler.h>
@@ -37,8 +38,8 @@
 
 extern char _kernel_text_start[], _kernel_data_start[], _kernel_data_end[];
 
-enum { K_PREEMPT, K_IRQ, K_CHANGED, K_GLOBAL, K_PERCPU, K_STATE, K_SHARED, K_KINDS };
-static const char *const kind_text[K_KINDS] = { "preempt", "interrupt", "changed", "irq-data", "percpu", "state", "shared" };
+enum { K_PREEMPT, K_IRQ, K_CHANGED, K_GLOBAL, K_PERCPU, K_STATE, K_SHARED, K_NOLOCK, K_KINDS };
+static const char *const kind_text[K_KINDS] = { "preempt", "interrupt", "changed", "irq-data", "percpu", "state", "shared", "nolock" };
 
 struct watch {
     tcb_t *task;                    /* the preempted task, NULL: free slot */
@@ -99,6 +100,17 @@ static struct {
     uint64_t accesses, preemptible, samples, switched, conflicts, noslot, reports, unique, dropped, sites, globals;
     uint64_t units, units_full, shared;
 } g_stat;
+
+/* One sample of a CPU that runs without the big kernel lock: the bytes it is about to use, held still for a moment while the other CPUs
+ * go on. An access of theirs claims the slot (W_ARMED -> W_CLAIMED), so that the owner cannot reuse it, fills in the other side
+ * and marks it W_HIT. The report waits in the slot (W_REPORT) for a task that may print. */
+enum { W_IDLE, W_ARMED, W_CLAIMED, W_HIT, W_REPORT };
+static struct nolock_watch { volatile uint32_t state; uint32_t size, kind, runs; uintptr_t addr; struct report r; } g_nolock[MAX_CPUS];
+static volatile uint32_t g_nolock_armed, g_nolock_reports;
+static uint64_t g_nolock_accesses, g_nolock_samples;     /* RACE-STAT, counted loosely */
+static volatile uint8_t g_watch_guard;   /* a CPU without the big kernel lock that marks one of g_watch, against the end of that watch */
+#define NOLOCK_EVERY 48u                 /* one access in so many is held still ... */
+#define NOLOCK_SPINS 1500u               /* ... for so long */
 
 static inline uintptr_t irq_off(void) {
     uintptr_t f;
@@ -219,6 +231,11 @@ static void print(const struct report *r) {
         shown = ksan_begin(KSAN_RACE, "percpu [A=%#lx B=0 X=%#lx] tid %u %s %u of this CPU's data through a pointer, interrupts on, at %s+%#lx",
                            (unsigned long)r->a_pc, (unsigned long)r->addr, r->a_tid, rw(r->a_kind), r->a_size, an, (unsigned long)ao);
         break;
+    case K_NOLOCK:
+        shown = ksan_begin(KSAN_RACE, "nolock [A=%#lx B=%#lx X=%#lx] tid %u without the big kernel lock %s %u at %s+%#lx; meanwhile tid %u %s %u at %s+%#lx (%s)",
+                           (unsigned long)r->a_pc, (unsigned long)r->b_pc, (unsigned long)r->addr, r->a_tid, rw(r->a_kind), r->a_size, an,
+                           (unsigned long)ao, r->b_tid, rw(r->b_kind), r->b_size, bn, (unsigned long)bo, loc);
+        break;
     case K_STATE:
         shown = ksan_begin(KSAN_RACE, "state [A=%#lx B=0 X=0] tid %u marked not running (state %u) with interrupts on at %s+%#lx",
                            (unsigned long)r->a_pc, r->a_tid, (unsigned)r->old, an, (unsigned long)ao);
@@ -231,7 +248,7 @@ static void print(const struct report *r) {
         return;
     }
     if (!shown) return;
-    if (r->have_bt) ksan_trace(r->kind == K_PREEMPT || r->kind == K_IRQ ? "the other access" : "the earlier access", r->bt, RC_BT);
+    if (r->have_bt) ksan_trace(r->kind == K_PREEMPT || r->kind == K_IRQ || r->kind == K_NOLOCK ? "the other access" : "the earlier access", r->bt, RC_BT);
     ksan_end(KSAN_RACE);
 }
 
@@ -253,6 +270,12 @@ static void flush_pending(void) {
     g_rc_reporting = 1;
     for (unsigned i = 0; i < g_npending; i++) print(&g_pending[i]);
     g_npending = 0;
+    for (unsigned i = 0; i < MAX_CPUS && g_nolock_reports; i++) {
+        if (__atomic_load_n(&g_nolock[i].state, __ATOMIC_ACQUIRE) != W_REPORT) continue;
+        print(&g_nolock[i].r);
+        __atomic_sub_fetch(&g_nolock_reports, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_nolock[i].state, W_IDLE, __ATOMIC_RELEASE);
+    }
     g_rc_reporting = 0;
     irq_restore(f);
 }
@@ -287,6 +310,91 @@ static void watch_check(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc,
     irq_restore(f);
 }
 
+static bool own_percpu(uintptr_t a);
+
+static bool overlaps(uintptr_t a, uint32_t an, uint32_t ak, uintptr_t b, uint32_t bn, uint32_t bk) {
+    return a < b + bn && b < a + an && ((ak | bk) & RC_WRITE);
+}
+
+/* An access by this CPU against the samples of the others that run without the big kernel lock. */
+static void nolock_check(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc) {
+    uintptr_t f = irq_off();
+    uint32_t me = percpu_read(id);
+
+    for (unsigned i = 0; i < MAX_CPUS; i++) {
+        struct nolock_watch *w = &g_nolock[i];
+        uint32_t was = W_ARMED;
+
+        if (i == me || w->state != W_ARMED || !overlaps(a, size, kind, w->addr, w->size, w->kind)) continue;
+        if (!__atomic_compare_exchange_n(&w->state, &was, W_CLAIMED, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+        if (!overlaps(a, size, kind, w->addr, w->size, w->kind)) {      /* armed for something else between the look and the claim */
+            __atomic_store_n(&w->state, W_ARMED, __ATOMIC_RELEASE);
+            continue;
+        }
+        w->r.b_pc = pc; w->r.b_tid = tid_of(cpu_current()); w->r.b_size = size; w->r.b_kind = kind;
+        rc_zero(w->r.bt, sizeof(w->r.bt));
+        ksan_capture(w->r.bt, RC_BT);
+        w->r.have_bt = true;
+        __atomic_store_n(&w->state, W_HIT, __ATOMIC_RELEASE);
+    }
+    irq_restore(f);
+}
+
+static void guard(void) { while (__atomic_test_and_set(&g_watch_guard, __ATOMIC_ACQUIRE)) asm volatile("pause" ::: "memory"); }
+static void unguard(void) { __atomic_clear(&g_watch_guard, __ATOMIC_RELEASE); }
+
+/* An access by code without the big kernel lock (interrupts off): against the task that the lock's holder has preempted in the middle of
+ * something (g_watch), against the other CPUs' samples, and now and then as a sample of its own. */
+static void nolock_access(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc) {
+    struct nolock_watch *me = &g_nolock[percpu_read(id)];
+    uintptr_t rsp;
+
+    asm volatile("mov %%rsp, %0" : "=r"(rsp));
+    if ((intptr_t)a >= 0 || a - rsp < 0x3000 || own_percpu(a)) return;
+    g_nolock_accesses++;
+    if (g_nolock_armed) nolock_check(a, size, kind, pc);
+    if (g_nwatch) {
+        guard();
+        for (unsigned i = 0; i < RC_WATCHES; i++) {
+            struct watch *w = &g_watch[i];
+
+            if (!w->task || w->hit || w->task == cpu_current() || !overlaps(a, size, kind, w->addr, w->size, w->kind)) continue;
+            w->hit_irq = false;
+            w->hit_pc = pc; w->hit_addr = a; w->hit_size = size; w->hit_kind = kind; w->hit_tid = tid_of(cpu_current());
+            rc_zero(w->hit_bt, sizeof(w->hit_bt));
+            ksan_capture(w->hit_bt, RC_BT);
+            w->hit = true;
+        }
+        unguard();
+    }
+    if (me->state != W_IDLE || (me->runs = me->runs * 1103515245u + 12345u + (uint32_t)g_seed) >> 16 >= 65536u / NOLOCK_EVERY) return;
+    uint64_t old = peek(a, size);
+
+    g_nolock_samples++;
+    rc_zero(&me->r, sizeof(me->r));
+    me->r.kind = K_NOLOCK;
+    me->r.a_pc = pc; me->r.a_tid = tid_of(cpu_current()); me->r.a_size = size; me->r.a_kind = kind; me->r.addr = a; me->r.old = old;
+    me->addr = a; me->size = size; me->kind = kind;
+    __atomic_add_fetch(&g_nolock_armed, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&me->state, W_ARMED, __ATOMIC_SEQ_CST);
+    for (unsigned i = 0; i < NOLOCK_SPINS && me->state == W_ARMED; i++) {
+        ipi_poll();                                 /* the lock's holder may be waiting for this CPU's TLB */
+        asm volatile("pause" ::: "memory");
+    }
+    uint32_t was = W_ARMED;
+    bool hit = !__atomic_compare_exchange_n(&me->state, &was, W_IDLE, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE);
+
+    __atomic_sub_fetch(&g_nolock_armed, 1, __ATOMIC_RELAXED);
+    if (!hit && peek(a, size) != old) {             /* no checked access seen: assembly, or an access too early to see the sample */
+        me->r.b_pc = 0;
+        hit = true;
+    }
+    if (!hit) return;
+    while (me->state == W_CLAIMED) asm volatile("pause" ::: "memory");
+    __atomic_add_fetch(&g_nolock_reports, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&me->state, W_REPORT, __ATOMIC_RELEASE);
+}
+
 /* Watches the address and lets the other runnable tasks run, as a clock event at this instruction could. */
 static void sample(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc, tcb_t *cur) {
     uintptr_t f = irq_off();
@@ -316,7 +424,9 @@ static void sample(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc, tcb_
     scheduler_racecheck_preempt();                  /* the others run; back here with interrupts off, perhaps on another CPU */
     if (g_switch_count != switches) g_stat.switched++;
     cur->rc_busy = 0;
+    guard();
     w->task = NULL;
+    unguard();
     g_nwatch--;
     if (w->hit) {
         r.kind = w->hit_irq ? K_IRQ : K_PREEMPT;
@@ -592,9 +702,14 @@ static void access(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc) {
     struct site *s;
     uint16_t ctx;
 
-    if (!bkl_held() || g_rc_reporting || percpu_read(in_nmi)) return;
+    if (g_rc_reporting || percpu_read(in_nmi)) return;
     cur = cpu_current();
     if (!cur || !cur->process || cur->rc_off) return;
+    if (!bkl_held()) {
+        if (percpu_read(fast)) nolock_access(a, size, kind, pc);
+        return;
+    }
+    if (g_nolock_armed) nolock_check(a, size, kind, pc);
     flags = read_flags();
     irq_on = (flags & 0x200) != 0;
     in_irq = lockdep_irq_depth() != 0;
@@ -611,7 +726,7 @@ static void access(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc) {
     contended = (intptr_t)a < 0 && share_track(a, size, kind, pc, ctx, open);
     if (!irq_on || in_irq) return;
     g_stat.preemptible++;
-    if (g_npending) flush_pending();
+    if (g_npending || g_nolock_reports) flush_pending();
     if (!idle && a >= (uintptr_t)_kernel_data_start && a < (uintptr_t)_kernel_data_end && own_percpu(a)) {     /* an idle task never moves */
         struct report r;
         uintptr_t f = irq_off();
@@ -713,6 +828,7 @@ ATOMICS(64, uint64_t)
  * of what the inventory knows about it. */
 void racecheck_freed(const void *addr, size_t size, uintptr_t pc) {
     if (!g_rc_on || !size || !bkl_held() || g_rc_reporting || percpu_read(in_nmi)) return;
+    if (g_nolock_armed) nolock_check((uintptr_t)addr, (uint32_t)size, RC_WRITE | RC_RANGE, pc ? pc : (uintptr_t)__builtin_return_address(0));
     if (g_nwatch) watch_check((uintptr_t)addr, (uint32_t)size, RC_WRITE | RC_RANGE, pc ? pc : (uintptr_t)__builtin_return_address(0),
                               cpu_current(), lockdep_irq_depth() != 0);
     racecheck_forget(addr, size);
@@ -763,7 +879,8 @@ void racecheck_summary(void) {
 
     if (!was) return;
     g_rc_on = 0;
-    if (g_npending) flush_pending();
+    if (g_npending || g_nolock_reports) flush_pending();
+    if (g_nolock_accesses) kprintf("RACE-NOLOCK: accesses %lu samples %lu", (unsigned long)g_nolock_accesses, (unsigned long)g_nolock_samples);
     kprintf("RACE-STAT: seed %lu accesses %lu preemptible %lu sites %lu samples %lu switched %lu conflicts %lu reports %lu unique %lu dropped %lu noslot %lu globals %lu units %lu units_full %lu shared %lu",
             (unsigned long)g_seed, (unsigned long)g_stat.accesses, (unsigned long)g_stat.preemptible, (unsigned long)g_stat.sites,
             (unsigned long)g_stat.samples, (unsigned long)g_stat.switched, (unsigned long)g_stat.conflicts, (unsigned long)g_stat.reports,
