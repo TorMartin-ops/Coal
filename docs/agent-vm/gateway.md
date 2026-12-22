@@ -57,6 +57,11 @@ and nothing else. It costs the host less memory and starts faster ([memory.md](m
 still boots on `pc`, and `coal_boot` says why. Under KVM the gateway then runs `qemu-system-x86_64-microvm` when that is
 installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a quarter of the size, without TCG).
 
+`COAL_CPUS=N` (default 1, at most what the host has) gives the VM N virtual CPUs. It is off by default and new: the kernel does most
+of its work under one lock, so a compile or a test run with N workers gains most of N, a search over cached files less
+(`kernel/cpu/syscall_fast.c` has the system calls that do without the lock). Forks and VM snapshots keep the number of CPUs they were
+made with. Recording needs one CPU: `coal_record_run` and `coal_session_start` refuse to start while `COAL_CPUS` is more than 1.
+
 `COAL_GATEWAY_SHARED=1` makes `tools/coal-mcp/server.py` hand itself over to one server per user that has the gateway's Python
 code loaded and forks a process for every client: 3 to 4 MiB each instead of 9. The client notices nothing: the same pipes, the same
 exit status, a process and an environment of its own, and the VM ends when the client's process does. But QEMU is then no

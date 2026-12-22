@@ -22,6 +22,7 @@ import tempfile
 import time
 
 from .errors import ToolError
+from .machine import one_cpu_for_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "tools", "testkit"))
@@ -128,6 +129,7 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     """Runs `command` (shell text) in a fresh guest under record and returns the bundle's manifest (with "dir").
 
     `files`: guest path -> bytes, put into the root image before the guest boots."""
+    one_cpu_for_recording()
     qemu = _qemu()
     kernel, disk = _images(build_dir)
     root = dest or bundle_root()
@@ -375,6 +377,8 @@ class Session:
     exit code, byte counts and sha256 of stdout and stderr, and the guest clock (the instruction count, shifted)."""
 
     def __init__(self, build_dir, dest=None, memory_mb=256, seed=1, late_connect=None, mode="record", snapshot=None):
+        if mode == "record":
+            one_cpu_for_recording()
         self.qemu = _qemu()
         self.kernel, self.disk = _images(build_dir)
         self.build_dir = build_dir

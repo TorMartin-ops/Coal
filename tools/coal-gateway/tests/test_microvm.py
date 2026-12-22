@@ -32,7 +32,9 @@ def pvh_kernel():
     return ((head + load + pnote).ljust(0x200, b"\0") + note).ljust(0x1000, b"\0") + b"\xf4" * 0x1000
 
 
-class Microvm(unittest.TestCase):
+class StubQemu(unittest.TestCase):
+    """A build directory and a PATH with the stub in it."""
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="coal-microvm-")
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -66,6 +68,8 @@ class Microvm(unittest.TestCase):
         with open(self.argv) as f:
             return m, json.load(f)
 
+
+class Microvm(StubQemu):
     def test_no_pc_devices(self):
         m, argv = self.started()
         text = " ".join(argv)

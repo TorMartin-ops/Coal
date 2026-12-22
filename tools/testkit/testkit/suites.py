@@ -122,6 +122,7 @@ def unit_tests():
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_microvm", [gw + "test_microvm.py", "Microvm"], 2, deterministic=True),
+        host("unit", "gateway_cpus", [gw + "test_cpus.py", "Cpus"], 2, deterministic=True),
         host("unit", "gateway_shared", [gw + "test_shared.py"], 4, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
         host("unit", "gateway_pipe_link", [gw + "test_pipe_link.py"], 2, deterministic=True),
@@ -205,6 +206,8 @@ def fork_tests():
                  qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             host("fork", "vm_microvm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 20, tags=("fork", "microvm"),
                  env={"COAL_MACHINE": "microvm"}, qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
+            host("fork", "vm_2cpus", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 30, tags=("fork", "smp"),
+                 env={"COAL_CPUS": "2"}, qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 

@@ -61,6 +61,27 @@ def default_memory_mb():
         return 512
 
 
+MAX_CPUS = 16                                       # include/kernel/cpu/percpu.h
+
+
+def cpu_count():
+    """Virtual CPUs of a sandbox: $COAL_CPUS, default 1. More than the host has are refused: under a kernel with one big lock a
+    virtual CPU that the host does not run can hold up all the others."""
+    raw = os.environ.get("COAL_CPUS", "") or "1"
+    have = len(os.sched_getaffinity(0))
+    if not raw.isdigit() or not 1 <= int(raw) <= MAX_CPUS:
+        raise ToolError("COAL_CPUS must be a number from 1 to %d, got %r" % (MAX_CPUS, raw))
+    if int(raw) > have:
+        raise ToolError("COAL_CPUS=%s, but this host has %d CPU%s for the gateway" % (raw, have, "" if have == 1 else "s"))
+    return int(raw)
+
+
+def one_cpu_for_recording():
+    """Record and replay work with one CPU only: a recording under COAL_CPUS=2 would quietly be of another machine."""
+    if (os.environ.get("COAL_CPUS", "") or "1") != "1":
+        raise ToolError("COAL_CPUS=%s: a recorded run or session has one CPU (QEMU cannot record several). Start the gateway without "
+                        "COAL_CPUS to record." % os.environ["COAL_CPUS"])
+
 
 NET_MODES = {
     "restricted": "user,model=e1000,restrict=on",   # default: the guest reaches nothing outside QEMU (no host, no LAN, no internet)
@@ -284,6 +305,9 @@ class Machine:
             if self.running():
                 return "already running (pid %d)" % self.proc.pid
             accel = accel_args()
+            cpus = cpu_count()
+            if cpus > 1 and not self.virtio:
+                raise ToolError("COAL_CPUS=%d needs virtio devices (--virtio blk,port): only then does the kernel get a command line" % cpus)
             micro = machine_kind() == "microvm"
             why_pc = why_not_microvm(self.virtio) if micro else ""
             micro = micro and not why_pc
@@ -326,6 +350,8 @@ class Machine:
                    "-serial", "file:" + self._p("com1.log"),
                    "-monitor", "unix:%s,server=on,wait=off" % mon,
                    "-nic", nic_arg()] + accel
+            if cpus > 1:
+                cmd += ["-smp", str(cpus)]
             if micro:
                 cmd[cmd.index("-nic") + 1] = "none"                  # no PCI for the e1000; less than "restricted" gives
                 cmd += ["-nodefaults", "-no-user-config", "-global", "virtio-mmio.force-legacy=false"]
@@ -341,6 +367,8 @@ class Machine:
             self.qemu_cmd = cmd
             if self.virtio:
                 args, cmdline, link = self._virtio_setup(disk, com2, disk_format)
+                if cpus > 1:
+                    cmdline.append("coal.smp=%d" % cpus)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
             else:
                 cmd += ["-cdrom", iso, "-hda", disk, "-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
