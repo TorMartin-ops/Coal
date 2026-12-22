@@ -117,10 +117,11 @@ struct ebuf {
     uint32_t blk;
     uint32_t refs;
     uint32_t flags;
-    uint64_t used;                      /* stamp of the last use (reclaim.h) */
+    uint64_t used;                      /* stamp of when it was let go last (reclaim.h) */
     uint8_t *data;
     struct ebuf *hnext;
-    struct ebuf *lprev, *lnext;         /* LRU, most recent first */
+    struct ebuf *lprev, *lnext;         /* LRU of the buffers that can be dropped, most recent first */
+    bool on_lru;
     struct ebuf *dprev, *dnext;         /* dirty list, oldest first */
     uint32_t *dep;                      /* blocks that must reach the disk before this one (see eb_order) */
     uint16_t ndep, dep_cap, dep_claimed;   /* dependencies that the running flush has seen */

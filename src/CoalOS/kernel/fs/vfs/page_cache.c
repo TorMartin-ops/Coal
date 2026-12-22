@@ -42,6 +42,21 @@ static void lru_push(pc_page_t *p) {
     g_lru_head = p;
 }
 
+/* The LRU list holds exactly the pages that can go, unpinned and clean: whoever changes that settles the page. The tail is
+ * then the page to drop, and nobody walks over pages in use or dirty to find it. */
+static void settle(pc_page_t *p) {
+    bool idle = !p->pins && !p->dirty;
+
+    if (idle == p->on_lru) return;
+    p->on_lru = idle;
+    if (idle) {
+        p->used = cache_use_stamp();
+        lru_push(p);
+    } else {
+        lru_unlink(p);
+    }
+}
+
 static void clean_locked(pc_page_t *p) {
     if (!p->dirty) return;
     if (p->dprev) p->dprev->dnext = p->dnext; else g_dirty_head = p->dnext;
@@ -56,7 +71,7 @@ static void destroy_locked(pc_page_t *p) {
     while (*pp != p) pp = &(*pp)->hnext;
     *pp = p->hnext;
     clean_locked(p);
-    lru_unlink(p);
+    if (p->on_lru) lru_unlink(p);
     g_cs_page.count = --g_count;
     kfree(p->data);
     kfree(p);
@@ -68,25 +83,11 @@ static pc_page_t *find_locked(const void *owner, uint32_t key, uint32_t idx) {
     return NULL;
 }
 
-/* The least recently used page that can go, at the tail of the list. Pages in use or dirty go back to the head on the
- * way, as if they were used now: the next look does not walk over them again. */
-static pc_page_t *victim_locked(void) {
-    for (size_t left = g_count; left; left--) {
-        pc_page_t *p = g_lru_tail;
-
-        if (!p->pins && !p->dirty) return p;
-        p->used = cache_use_stamp();
-        lru_unlink(p);
-        lru_push(p);
-    }
-    return NULL;
-}
-
 static size_t shrink_locked(size_t n) {
     size_t freed = 0;
     pc_page_t *p;
 
-    while (freed < n && (p = victim_locked()) != NULL) {
+    while (freed < n && (p = g_lru_tail) != NULL) {
         destroy_locked(p);
         freed++;
     }
@@ -103,7 +104,7 @@ static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
     (void)r;
     (void)all;
     if (!spinlock_try_acquire(&g_lock)) return age;
-    p = victim_locked();
+    p = g_lru_tail;
     if (p) age = g_count > buddy_total_pages(ZONE_LOW) / FIRST_DIV ? 0 : p->used;
     spinlock_release(&g_lock);
     return age;
@@ -130,8 +131,7 @@ pc_page_t *pc_find(const void *owner, uint32_t key, uint32_t idx) {
     if (p) g_cs_page.hits++; else g_cs_page.misses++;
     if (p) {
         p->pins++;
-        p->used = cache_use_stamp();
-        if (p != g_lru_head) { lru_unlink(p); lru_push(p); }
+        if (p->on_lru) settle(p);
     }
     UNLOCK(fl);
     return p;
@@ -149,12 +149,11 @@ pc_page_t *pc_add(const void *owner, uint32_t key, uint32_t idx) {
     p->key = key;
     p->idx = idx;
     p->pins = 1;
-    p->used = cache_use_stamp();
+    p->on_lru = false;
     p->dirty = false;
     uint32_t h = hash_of(owner, key, idx);
     p->hnext = g_hash[h];
     g_hash[h] = p;
-    lru_push(p);
     g_cs_page.count = ++g_count;
     UNLOCK(fl);
     return p;
@@ -162,7 +161,7 @@ pc_page_t *pc_add(const void *owner, uint32_t key, uint32_t idx) {
 
 void pc_put(pc_page_t *p) {
     uintptr_t fl = LOCK();
-    p->pins--;
+    if (!--p->pins && !p->dirty) settle(p);
     UNLOCK(fl);
 }
 
@@ -175,6 +174,7 @@ void pc_mark_dirty(pc_page_t *p) {
         if (g_dirty_tail) g_dirty_tail->dnext = p; else g_dirty_head = p;
         g_dirty_tail = p;
         g_cs_page.dirty = ++g_ndirty;
+        if (p->on_lru) settle(p);
     }
     UNLOCK(fl);
 }
@@ -182,6 +182,7 @@ void pc_mark_dirty(pc_page_t *p) {
 void pc_mark_clean(pc_page_t *p) {
     uintptr_t fl = LOCK();
     clean_locked(p);
+    settle(p);
     UNLOCK(fl);
 }
 
@@ -196,9 +197,11 @@ void pc_drop(const void *owner, uint32_t key, uint32_t from, uint32_t to) {
 
 void pc_drop_owner(const void *owner) {
     uintptr_t fl = LOCK();
-    for (pc_page_t *p = g_lru_tail, *prev; p; p = prev) {
-        prev = p->lprev;
-        if (p->owner == owner && !p->pins) destroy_locked(p);
+    for (unsigned h = 0; h < 1u << HASH_BITS; h++) {
+        for (pc_page_t *p = g_hash[h], *next; p; p = next) {
+            next = p->hnext;
+            if (p->owner == owner && !p->pins) destroy_locked(p);
+        }
     }
     UNLOCK(fl);
 }

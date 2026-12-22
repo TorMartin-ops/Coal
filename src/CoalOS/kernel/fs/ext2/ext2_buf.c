@@ -73,6 +73,23 @@ static void lru_push(struct ext2_sb_info *sbi, struct ebuf *b) {
     sbi->bc_lru_head = b;
 }
 
+/* The LRU list holds exactly the buffers that reclaim may take: whoever changes a buffer's references or state settles it.
+ * So the tail is the buffer to drop, and an empty list means that nothing can go, without a look at the busy ones. When
+ * they stayed on the list, a search walked over all of them with interrupts off (6,889 dirty buffers in a small guest),
+ * and so did the next allocation. */
+static void settle(struct ext2_sb_info *sbi, struct ebuf *b) {
+    bool idle = !b->refs && !(b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING));
+
+    if (idle == b->on_lru) return;
+    b->on_lru = idle;
+    if (idle) {
+        b->used = cache_use_stamp();
+        lru_push(sbi, b);
+    } else {
+        lru_unlink(sbi, b);
+    }
+}
+
 static void dirty_add(struct ext2_sb_info *sbi, struct ebuf *b) {
     if (b->flags & BF_DIRTY) return;
     b->flags |= BF_DIRTY;
@@ -97,7 +114,7 @@ static void destroy_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
 
     while (*pp != b) pp = &(*pp)->hnext;
     *pp = b->hnext;
-    lru_unlink(sbi, b);
+    if (b->on_lru) lru_unlink(sbi, b);
     dirty_remove(sbi, b);
     sbi->bc_count--;
     g_cs_buffer.count--;
@@ -110,8 +127,7 @@ static void unhash_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
     struct ebuf **pp = &sbi->bc_hash[hash_of(b->blk)];
 
     while (*pp != b) pp = &(*pp)->hnext;
-    *pp = b->hnext;
-    lru_unlink(sbi, b);
+    *pp = b->hnext;                                         /* its reader holds it: it is not on the LRU list */
     sbi->bc_count--;
     g_cs_buffer.count--;
 }
@@ -132,27 +148,13 @@ static void wait_locked(struct ext2_sb_info *sbi) {
  * What the cache keeps to the end is the metadata of a modest tree: it costs one waited-for request per block to read
  * again, and reading one large file should not push it out. */
 
-/* The least recently used buffer that can go, at the tail of the list. Busy and dirty ones go back to the head on the
- * way, as if they were used now: the next look does not walk over them again. */
-static struct ebuf *victim_locked(struct ext2_sb_info *sbi) {
-    for (uint32_t left = sbi->bc_count; left; left--) {
-        struct ebuf *b = sbi->bc_lru_tail;
-
-        if (!b->refs && !(b->flags & (BF_LOADING | BF_DIRTY | BF_WRITING))) return b;
-        b->used = cache_use_stamp();
-        lru_unlink(sbi, b);
-        lru_push(sbi, b);
-    }
-    return NULL;
-}
-
 static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
     struct ext2_sb_info *sbi = r->ctx;
     uint64_t age = RECLAIM_NONE;
     struct ebuf *b;
 
     if (!spinlock_try_acquire(&sbi->bc_lock)) return age;
-    if ((all || sbi->bc_count > sbi->bc_keep) && (b = victim_locked(sbi)) != NULL) age = b->used;
+    if ((all || sbi->bc_count > sbi->bc_keep) && (b = sbi->bc_lru_tail) != NULL) age = b->used;
     spinlock_release(&sbi->bc_lock);
     return age;
 }
@@ -163,7 +165,7 @@ static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
     struct ebuf *b;
 
     if (!spinlock_try_acquire(&sbi->bc_lock)) return 0;
-    while (freed < n * per && (all || sbi->bc_count > sbi->bc_keep) && (b = victim_locked(sbi)) != NULL) {
+    while (freed < n * per && (all || sbi->bc_count > sbi->bc_keep) && (b = sbi->bc_lru_tail) != NULL) {
         destroy_locked(sbi, b);
         g_cs_buffer.evicted++;
         freed++;
@@ -196,8 +198,6 @@ static void insert_locked(struct ext2_sb_info *sbi, struct ebuf *b) {
 
     b->hnext = sbi->bc_hash[h];
     sbi->bc_hash[h] = b;
-    b->used = cache_use_stamp();
-    lru_push(sbi, b);
     sbi->bc_count++;
     g_cs_buffer.count++;
 }
@@ -213,9 +213,8 @@ static struct ebuf *get(struct ext2_sb_info *sbi, uint32_t blk, bool fresh) {
         b = find_locked(sbi, blk);
         if (b) {
             b->refs++;
-            b->used = cache_use_stamp();
+            if (b->on_lru) settle(sbi, b);
             g_cs_buffer.hits++;
-            if (b != sbi->bc_lru_head) { lru_unlink(sbi, b); lru_push(sbi, b); }
             while (b->flags & BF_LOADING) wait_locked(sbi);
             if (b->flags & BF_ERROR) {                      /* the reader failed and unhashed it */
                 if (--b->refs == 0) { kfree(b->data); kfree(b); }
@@ -312,7 +311,7 @@ struct ebuf *eb_get_ahead(struct ext2_sb_info *sbi, uint32_t blk, uint32_t end) 
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
     for (uint32_t k = 0; k < n; k++) {
         run[k]->flags &= ~BF_LOADING;
-        if (k) run[k]->refs--;                              /* cached, not held */
+        if (k) { run[k]->refs--; settle(sbi, run[k]); }     /* cached, not held */
     }
     b = run[0];
     if (rc) {
@@ -332,7 +331,7 @@ void eb_put(struct ext2_sb_info *sbi, struct ebuf *b) {
 
     if (!b) return;
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-    b->refs--;
+    if (!--b->refs && !(b->flags & BF_DIRTY)) settle(sbi, b);
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
 }
 
@@ -340,6 +339,7 @@ void eb_dirty(struct ext2_sb_info *sbi, struct ebuf *b) {
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
     dirty_add(sbi, b);
+    if (b->on_lru) settle(sbi, b);
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
 }
 
@@ -476,6 +476,7 @@ static void round_done(struct ext2_sb_info *sbi, struct ebuf **set, struct fcmd 
             b->dep_claimed = 0;
             b->refs--;
             if (rc) { dirty_add(sbi, b); *result = rc; }
+            settle(sbi, b);
             set[b->slot] = NULL;                            /* not ours any more: a forget may free it */
             (*left)--;
         }
@@ -625,10 +626,6 @@ int eb_flush_strong(struct ext2_sb_info *sbi) {
 
 void eb_free_all(struct ext2_sb_info *sbi) {
     reclaimer_unregister(&sbi->bc_reclaim);
-    while (sbi->bc_lru_head) {
-        struct ebuf *b = sbi->bc_lru_head;
-
-        dirty_remove(sbi, b);
-        destroy_locked(sbi, b);
-    }
+    for (unsigned h = 0; h < 1u << EXT2_BC_HASH_BITS; h++)
+        while (sbi->bc_hash[h]) destroy_locked(sbi, sbi->bc_hash[h]);
 }

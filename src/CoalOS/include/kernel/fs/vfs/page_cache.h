@@ -21,10 +21,10 @@ typedef struct pc_page {
     const void *owner;
     uint32_t key, idx;
     uint32_t pins;
-    uint64_t used;                  /* stamp of the last use (reclaim.h) */
-    bool     dirty;
+    uint64_t used;                  /* stamp of when it was let go last (reclaim.h) */
+    bool     dirty, on_lru;
     struct pc_page *hnext;          /* hash chain */
-    struct pc_page *lprev, *lnext;  /* LRU, most recent first */
+    struct pc_page *lprev, *lnext;  /* LRU of the pages that can be dropped, most recent first */
     struct pc_page *dprev, *dnext;  /* dirty list, oldest first */
 } pc_page_t;
 
