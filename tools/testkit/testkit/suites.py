@@ -76,6 +76,10 @@ def guest_tests():
               tags=("ext2",), cmdline=("coal.iodelay=1000:2",)),
         guest("ext2_full", ["/usr/bin/ext2_full"], expect=r"ext2_full: \d+ checks, 0 failed", cost=5, budget=300, tags=("ext2",),
               image=_small_image),
+        # disk commands of repeated passes over a tree and a file that fit in memory, counted by the kernel: none may be left.
+        # No flush thread: whether the metadata is dirty or clean is the test's own doing (its sync)
+        guest("cache_test", ["/usr/bin/cache_test"], expect=r"cache_test: \d+ checks, 0 failed", cost=6, budget=600,
+              tags=("ext2",), cmdline=("coal.flush=0",)),
         guest("kernel_test", ["/usr/bin/kernel_test"], expect=r"kernel_test: \d+ checks, 0 failed", cost=10, budget=600),
         guest("kernel_test_oom", ["/usr/bin/kernel_test", "oom"], expect=r"kernel_test: \d+ checks, 0 failed",
               cost=5, budget=600, check=oom_rounds,

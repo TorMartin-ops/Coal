@@ -57,6 +57,11 @@ About 32,000 lines of kernel C (40,000 with headers and assembly), including an 
   is read into the kernel); the page that holds the end of a writable segment's file bytes is copied with its tail zeroed.
   `coal.execcopy=1` on the kernel command line makes `exec` copy segments again (for comparisons). The cache is trimmed by
   the out-of-memory path (`mc_shrink`: clean pages that nothing maps).
+- Clean cache has no size limit. The page cache and ext2's buffer cache grow until less than 1/16 of low memory is free;
+  then `cache_reclaim` (`kernel/memory/reclaim.c`) frees the entries used longest ago in either of them. It also runs when
+  the heap or the frame allocator finds no page, before the allocation fails, and before the OOM killer. It only frees
+  clean entries, does no I/O and only tries locks. `/proc/cachestat` counts hits, misses and dropped entries of each cache
+  and the disk commands behind them; `MemAvailable` in `/proc/meminfo` includes the clean pages.
 - User pointers are accessed through `uaccess.asm` with an exception table
   (`kernel/cpu/exception_table.c`): a fault inside a copy returns `-EFAULT`. SMAP is enforced:
   the copy routines bracket their accesses with `stac`/`clac`, any other kernel touch of user memory

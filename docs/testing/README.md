@@ -165,7 +165,8 @@ The default machine is ext2 on virtio-blk. Every guest run gets a private copy o
 off, `e2fsck -fn` must find the image clean and marked clean, and the free block and inode counts must agree three ways:
 the superblock's totals (what `statfs` and `df` show; e2fsck lets a wrong total pass), the group descriptors and a recount
 of the bitmaps (`ext2img.counts`). `fs_stress_ext2` and `ext2_test` exercise the driver in a
-guest; `ext2_test_evict` and `fs_stress_evict` run the same programs with a dentry cache of 16 names (`coal.dcache=16`),
+guest; `cache_test` counts the disk commands of repeated passes over a tree and a file that fit in memory (none may be left)
+and checks that a process that needs the memory gets it; `ext2_test_evict` and `fs_stress_evict` run the same programs with a dentry cache of 16 names (`coal.dcache=16`),
 so that inodes leave memory right after the last close while their pages stay cached, and `ext2/xcheck` writes its tree
 once more that way with the flusher off: the one sync at power-off must write pages whose inodes are gone.
 `ext2_test_iodelay` runs `ext2_test` with `coal.iodelay=1000:2` (see "Idle time and block I/O"): one fixed interleaving of

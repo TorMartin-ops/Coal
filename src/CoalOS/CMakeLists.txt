@@ -201,6 +201,7 @@ add_user_program(ext2_crash userspace/tests/ext2_crash.c)
 add_user_program(ext2_verify userspace/tests/ext2_verify.c)
 add_user_program(ext2_walk userspace/tests/ext2_walk.c)
 add_user_program(ext2_full userspace/tests/ext2_full.c)
+add_user_program(cache_test userspace/tests/cache_test.c)
 add_user_program(kernel_test userspace/tests/kernel_test.c)
 add_user_program(seed_test userspace/tests/seed_test.c)
 add_user_program(sec_test userspace/tests/sec_test.c)
@@ -256,6 +257,7 @@ add_custom_command(
     COMMAND mcopy ${IMG} $<TARGET_FILE:ext2_verify> ::/usr/bin/ext2_verify
     COMMAND mcopy ${IMG} $<TARGET_FILE:ext2_walk> ::/usr/bin/ext2_walk
     COMMAND mcopy ${IMG} $<TARGET_FILE:ext2_full> ::/usr/bin/ext2_full
+    COMMAND mcopy ${IMG} $<TARGET_FILE:cache_test> ::/usr/bin/cache_test
     COMMAND mcopy ${IMG} $<TARGET_FILE:kernel_test> ::/usr/bin/kernel_test
     COMMAND mcopy ${IMG} $<TARGET_FILE:seed_test> ::/usr/bin/seed_test
     COMMAND mcopy ${IMG} $<TARGET_FILE:sec_test> ::/usr/bin/sec_test
@@ -265,7 +267,7 @@ add_custom_command(
     COMMAND mcopy ${IMG} ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/applet_test.sh ::/usr/bin/applet_test.sh
     COMMAND mcopy ${IMG} ${ROOTFS_ETC} ::/etc/
     ${KSAN_TEST_COPY}
-    DEPENDS ${KSAN_TEST_DEP} hello snake shell coalbox init agentd libc_test syscall_test abi_test memtest fault_test fs_stress ext2_test ext2_crash ext2_verify ext2_walk ext2_full kernel_test seed_test sec_test coalbench coalbench_null ${ROOTFS_ETC}
+    DEPENDS ${KSAN_TEST_DEP} hello snake shell coalbox init agentd libc_test syscall_test abi_test memtest fault_test fs_stress ext2_test ext2_crash ext2_verify ext2_walk ext2_full cache_test kernel_test seed_test sec_test coalbench coalbench_null ${ROOTFS_ETC}
             ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/sh_test.sh ${CMAKE_CURRENT_SOURCE_DIR}/userspace/tests/applet_test.sh
     COMMENT "Creating FAT16 disk image"
     VERBATIM)
