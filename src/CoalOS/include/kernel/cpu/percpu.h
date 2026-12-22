@@ -11,6 +11,7 @@
 
 #include <kernel/core/types.h>
 #include <kernel/cpu/tss.h>
+#include <kernel/debug/lockdep.h>
 
 struct tcb;
 struct pcb;
@@ -38,6 +39,9 @@ struct percpu {
     volatile uint8_t bkl_waiting;   /* in bkl_lock: touches no user mapping until it holds the lock (a shootdown may mark it instead, ipi.c) */
     volatile uint8_t tlb_stale;     /* marked by a shootdown while waiting: flushes all its user entries once it holds the lock */
     volatile uint32_t in_nmi;       /* in the NMI handler: runs beside the big kernel lock's holder, whatever this CPU interrupted */
+#ifdef COAL_DEBUG_KERNEL
+    struct lockdep_state lockdep;   /* the lock checker's state of what runs here (lockdep.c) */
+#endif
 #ifdef COAL_RACECHECK
     uint8_t rc_switching;           /* inside schedule() with the run queue locked: the race checker only compares with its watch */
 #endif

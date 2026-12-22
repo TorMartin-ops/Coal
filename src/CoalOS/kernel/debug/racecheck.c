@@ -597,7 +597,7 @@ static void access(uintptr_t a, uint32_t size, uint32_t kind, uintptr_t pc) {
     if (!cur || !cur->process || cur->rc_off) return;
     flags = read_flags();
     irq_on = (flags & 0x200) != 0;
-    in_irq = g_lockdep_state.irq_depth != 0;
+    in_irq = lockdep_irq_depth() != 0;
     idle = cur->process->pid == 0;
     g_stat.accesses++;
     if (g_nwatch) watch_check(a, size, kind, pc, cur, in_irq);
@@ -714,7 +714,7 @@ ATOMICS(64, uint64_t)
 void racecheck_freed(const void *addr, size_t size, uintptr_t pc) {
     if (!g_rc_on || !size || !bkl_held() || g_rc_reporting || percpu_read(in_nmi)) return;
     if (g_nwatch) watch_check((uintptr_t)addr, (uint32_t)size, RC_WRITE | RC_RANGE, pc ? pc : (uintptr_t)__builtin_return_address(0),
-                              cpu_current(), g_lockdep_state.irq_depth != 0);
+                              cpu_current(), lockdep_irq_depth() != 0);
     racecheck_forget(addr, size);
 }
 

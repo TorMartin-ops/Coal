@@ -44,12 +44,11 @@ void lockdep_might_sleep(const char *what);
 void lockdep_schedule(void);                    /* schedule() may run in a handler, but never under a spinlock */
 void lockdep_no_locks(const char *what);
 
-/** The held-lock state is one global, valid because one CPU at a time runs kernel code. Around a release of the big kernel lock in
- *  the middle of a task's kernel code (bkl_relax at a task switch): no spinlock may be held, the interrupt depth of the leaving
- *  context is returned and the global left empty for the next holder; after the lock is taken again the state must be empty and
- *  the depth is put back. */
+/** Around a release of the big kernel lock in the middle of a task's kernel code (bkl_relax at a task switch): no spinlock may be
+ *  held, the interrupt depth is returned and cleared for the wait; after the lock is taken again nothing may be held and the depth
+ *  is put back. */
 unsigned lockdep_bkl_release(void);
-extern struct lockdep_state g_lockdep_state;    /* the running context's: irq_depth 0 is a task (read by the race checker) */
+unsigned lockdep_irq_depth(void);               /* of the running context: 0 is a task (read by the race checker) */
 void lockdep_bkl_reacquire(unsigned irq_depth);
 
 #define might_sleep() lockdep_might_sleep(__func__)
