@@ -159,6 +159,18 @@ static void waits_run(void) {
     t = g_waits;                                            /* one small new file, synced */
     small_file("/w/one");
     waits_tell("fsync", t);
+    t = g_waits;                                            /* 42 MiB of small files: past 1/8 of the harness's 256 MiB */
+    for (int i = 0; i < 10800; i++) {
+        static const unsigned char data[4096] = { 1 };
+
+        wl_fmt(p, sizeof p, "/w/m%d", i / 100);
+        if (i % 100 == 0 && k_mkdir(p, 0755)) printf("error %s\n", p);
+        wl_fmt(p, sizeof p, "/w/m%d/%d", i / 100, i);
+        fd = wl_open(p, WL_O_WRONLY | WL_O_CREAT, 0644);
+        if (fd < 0 || wl_pwrite(fd, data, sizeof data, 0) != (long)sizeof data) printf("error %s\n", p);
+        if (fd >= 0) wl_close(fd);
+    }
+    waits_tell("dirty", t);
 }
 
 int main(int argc, char **argv) {

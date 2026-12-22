@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "ext2crash"))
 import replay  # noqa: E402
 
 # workload -> (waits allowed before the sync, in the sync)
-LIMITS = {"mkdir": (2, 45), "indirect": (1, 11), "replace": (2, 45), "fsync": (0, 7)}
+LIMITS = {"mkdir": (2, 45), "indirect": (1, 11), "replace": (2, 45), "fsync": (0, 7), "dirty": (50, 350)}
 
 
 def main():

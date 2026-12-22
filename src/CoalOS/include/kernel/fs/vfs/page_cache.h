@@ -47,8 +47,9 @@ void pc_drop_owner(const void *owner);
 /** Oldest dirty page of the owner, pinned; NULL when none. */
 pc_page_t *pc_first_dirty(const void *owner);
 
-/** True when so many pages are dirty that the writer should flush before adding more. */
-bool pc_too_dirty(void);
+/** True when so many pages are dirty that writing them out should start now, or (hard) that the writer should wait for it. */
+bool pc_too_dirty(bool hard);
+size_t pc_dirty_count(void);
 
 /** Boot: from now on the cache gives memory back when it is asked to. */
 void pc_init(void);

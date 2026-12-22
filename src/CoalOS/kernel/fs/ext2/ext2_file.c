@@ -252,6 +252,7 @@ struct wb {
     pc_page_t *pg[WB_PAGES];
     struct inode *ino[WB_INODES];                           /* locked and referenced; the last one is being collected */
     unsigned np, ni;
+    size_t total;                                           /* pages taken so far */
     int result;
 };
 
@@ -332,6 +333,7 @@ static void wb_inode(struct wb *wb, struct inode *i) {
         if (wb->np == WB_PAGES) wb_submit(wb, true);
         pc_mark_clean(p);                                   /* a racing write dirties it again */
         wb->pg[wb->np++] = p;
+        wb->total++;
         for (uint32_t j = 0; j < bpp; j++) {
             uint32_t pb = 0;
             int rc = ext2_bmap(i, idx * bpp + j, false, &pb);
@@ -343,10 +345,9 @@ static void wb_inode(struct wb *wb, struct inode *i) {
     }
 }
 
-int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
+static int writeback_all(struct ext2_sb_info *sbi, size_t limit) {
     struct wb *wb;
 
-    if (only) return flush_inode(only);
     wb = kmalloc(sizeof(*wb));
     if (!wb) return -ENOMEM;
     memset(wb, 0, sizeof(*wb));
@@ -359,7 +360,7 @@ int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
         uint32_t ino, idx;
         int rc;
 
-        if (!p) break;
+        if (!p || wb->total >= limit) { if (p) pc_put(p); break; }
         ino = p->key;
         idx = p->idx;
         pc_put(p);
@@ -382,6 +383,9 @@ int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) {
     kfree(wb);
     return result;
 }
+
+int ext2_writeback(struct ext2_sb_info *sbi, struct inode *only) { return only ? flush_inode(only) : writeback_all(sbi, SIZE_MAX); }
+int ext2_writeback_some(struct ext2_sb_info *sbi, size_t pages) { return writeback_all(sbi, pages); }
 
 /* ---- read and write -------------------------------------------------------------------------------------------------- */
 
@@ -466,10 +470,14 @@ ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
         }
         ext2_touch(i, true);
         ext2_write_inode(i);
-        if (pc_too_dirty()) ext2_writeback(sbi, i);
     }
     mutex_unlock(&i->lock);
     eb_writers_leave(sbi);
+    /* Too much waits for the disk. Each writer used to write out its own file here, so once a tree of small files had filled
+     * the allowance, every further file cost a request that its writer waited for. The flush thread takes all of them, many
+     * files to a request; a writer that gets too far ahead of it does the same work itself. */
+    if (done && pc_too_dirty(true)) ext2_sync_fs(sbi);
+    else if (done && pc_too_dirty(false)) fs_flush_soon();
     return done ? (ssize_t)done : err;
 }
 

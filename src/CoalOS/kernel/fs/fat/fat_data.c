@@ -196,7 +196,7 @@ ssize_t fat_node_rw(fat_node_t *n, uint32_t pos, uint8_t *buf, uint32_t len, boo
         n->ra_next = idx + 1;
         done += chunk;
     }
-    if (write && pc_too_dirty()) {
+    if (write && pc_too_dirty(false)) {
         int rc = fat_writeback(fs);
         if (rc && !err) err = rc;
     }

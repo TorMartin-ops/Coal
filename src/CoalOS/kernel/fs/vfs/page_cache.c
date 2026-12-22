@@ -14,7 +14,8 @@
 #include <kernel/sync/spinlock.h>
 
 #define HASH_BITS 12
-#define MAX_DIRTY_DIV 8     /* at most 1/8 of lowmem dirty */
+#define SOFT_DIRTY_DIV 8    /* with 1/8 of lowmem dirty the flush thread starts early */
+#define HARD_DIRTY_DIV 5    /* with 1/5 the writers wait for the disk */
 #define FIRST_DIV     2     /* when memory is short, file pages for more than half of lowmem go before anything else */
 
 static spinlock_t g_lock;           /* zero-initialised: unlocked */
@@ -215,4 +216,5 @@ pc_page_t *pc_first_dirty(const void *owner) {
     return p;
 }
 
-bool pc_too_dirty(void) { return g_ndirty > buddy_total_pages(ZONE_LOW) / MAX_DIRTY_DIV; }
+bool pc_too_dirty(bool hard) { return g_ndirty > buddy_total_pages(ZONE_LOW) / (hard ? HARD_DIRTY_DIV : SOFT_DIRTY_DIV); }
+size_t pc_dirty_count(void) { return g_ndirty; }

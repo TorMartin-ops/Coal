@@ -15,6 +15,9 @@ int fs_init(void);
  *  Call after init exists: init must keep pid 1. */
 void fs_start_flusher(void);
 
+/** Wakes that thread now: much waits for the disk. Does nothing without the thread (coal.flush=0). */
+void fs_flush_soon(void);
+
 /**
  * Makes an additional disk (hda..hdd, vda..vdd) reachable for mounting; the root
  * disk is always attached. Returns 0 or -ENODEV when there is no such drive.

@@ -12,6 +12,7 @@
 
 #include <kernel/memory/reclaim.h>
 #include <kernel/fs/ext2.h>
+#include <kernel/fs/vfs/fs_init.h>
 #include <kernel/fs/vfs/vfs.h>
 #include <kernel/fs/vfs/page_cache.h>
 #include <kernel/drivers/storage/disk.h>
@@ -288,6 +289,7 @@ int  ext2_truncate(vnode_t *v, off_t len);
 int  ext2_fsync(vnode_t *v);
 void ext2_pages_adopt(struct inode *i);                                 /* a reloaded inode takes over the pages its file left cached */
 int  ext2_writeback(struct ext2_sb_info *sbi, struct inode *only);     /* dirty file pages to disk, in order */
+int  ext2_writeback_some(struct ext2_sb_info *sbi, size_t pages);       /* about that many, whoever goes on writing */
 int  ext2_set_size(struct inode *i, uint64_t len);                      /* truncate with the inode lock held */
 void ext2_drop_pages(struct inode *i);
 int  ext2_symlink_read(struct inode *i, char *buf, size_t size);

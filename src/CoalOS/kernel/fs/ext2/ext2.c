@@ -26,6 +26,7 @@
 #include "ext2_priv.h"
 
 #define EXT2_SUPER_MAGIC 0xEF53
+#define SYNC_AHEAD 256u         /* with more dirty pages than these a sync writes data before it holds the writers back */
 
 static vfs_driver_t ext2_driver;
 
@@ -255,9 +256,12 @@ int ext2_sync_fs(struct ext2_sb_info *sbi) {
     sbi->sync_owner = get_current_process()->pid;
     dirty = has_dirty(sbi);
     if (!dirty) { mutex_unlock(&sbi->sync_lock); return 0; }
+    rc = 0;
+    if (pc_dirty_count() > SYNC_AHEAD) rc = ext2_writeback_some(sbi, pc_dirty_count());    /* most of it while others may write */
     ext2_alloc_commit_begin(sbi);
     eb_writers_stop(sbi);                                   /* no write is half done while its data and its inode are written */
-    rc = ext2_writeback(sbi, NULL);                         /* file data before the metadata that points at it */
+    erc = ext2_writeback(sbi, NULL);                        /* file data before the metadata that points at it */
+    if (!rc) rc = erc;
     write_state(sbi, false);                                /* counters and time */
     erc = eb_flush_begin(sbi);
     if (disk_flush(sbi->disk) && !erc) erc = -EIO;

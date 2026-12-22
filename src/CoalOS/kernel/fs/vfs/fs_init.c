@@ -19,6 +19,7 @@
 #include <kernel/fs/tmpfs.h>
 #include <kernel/drivers/storage/disk.h>
 #include <kernel/drivers/storage/buffer_cache.h>
+#include <kernel/drivers/wait.h>
 
 #define MAX_DISKS    6
 #define NAME_LEN     8
@@ -55,10 +56,26 @@ disk_t *fs_disk(const char *name) {
 #define FLUSH_INTERVAL_MS 5000
 
 static uint32_t g_flush_ms = FLUSH_INTERVAL_MS;
+static drv_waitq_t g_flush_wait;
+static bool g_flush_now;
+
+void fs_flush_soon(void) {
+    uintptr_t fl;
+
+    if (g_flush_now) return;
+    fl = local_irq_save();
+    g_flush_now = true;
+    drv_wake_queue(&g_flush_wait);
+    local_irq_restore(fl);
+}
 
 static void flusher(void) {
     for (;;) {
-        sleep_ms(g_flush_ms);
+        uintptr_t fl = local_irq_save();
+
+        if (!g_flush_now) drv_wait_timeout(&g_flush_wait, g_flush_ms);
+        local_irq_restore(fl);
+        g_flush_now = false;                                /* asked for from here on: another round */
         vfs_sync();
         mc_close_idle();
     }

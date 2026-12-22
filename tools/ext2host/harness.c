@@ -28,6 +28,7 @@ void mm_file_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (vo
 /* The file mapping cache (memory/mapcache.c) is not part of the harness: no file is ever mapped here. */
 void mc_flush_all(void) {}
 void mc_close_idle(void) {}
+void fs_flush_soon(void) {}
 void mc_before_io(struct file *f) { (void)f; }
 void mc_after_write(struct file *f, uint64_t pos, int64_t n) { (void)f; (void)pos; (void)n; }
 void mc_truncate(struct inode *ino, uint64_t size) { (void)ino; (void)size; }
