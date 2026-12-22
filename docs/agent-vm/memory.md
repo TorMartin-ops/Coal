@@ -23,3 +23,9 @@ round QEMU's own heap up, to three times its size where the host has them always
 unlike the full program does not trim its heap when idle, is made to do it once, two seconds after its start (the
 `LD_PRELOAD` shim in `vmfork.py`): 11.4 -> 8.4 MiB of private memory before the guest runs. The full program holds 13.4 MiB
 with the same machine and 15.7 MiB with `pc`, and maps 22 to 29 MiB of program and library files where the small one maps 10.
+
+Copies made with `coal_fork` share the guest RAM they do not write: 0.5 MiB of it is private per copy instead of 3.9, and ten
+copies of a VM cost 18.4 MiB each with both switches (template included) against 23.8 for ten that booted. Starting every sandbox
+that way is not implemented: the copies would also share the address layout of everything that ran before the copy was made.
+
+Other virtual machine monitors: [other-vmm.md](other-vmm.md) (open questions, nothing decided).
