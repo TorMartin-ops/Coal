@@ -284,6 +284,14 @@ static char *io_buf(const file_t *f, int64_t pos, size_t count, bool reads, size
     return kmalloc(*chunk);
 }
 
+static __attribute__((noinline)) char *transfer_buf(uint32_t fd, size_t count, bool is_write, size_t *chunk) {
+    sys_file_t *sf = sys_file_get((int)fd);
+    char *buf = io_buf(sf ? sf->vfs_file : NULL, sf ? sf->vfs_file->offset : 0, count, !is_write, chunk);
+
+    if (sf) sys_file_put(sf);
+    return buf;
+}
+
 /* One read or write of up to count bytes through a bounce buffer. */
 static long transfer(uint32_t fd, uintptr_t ubuf, size_t count, bool is_write) {
     long total = 0;
@@ -295,10 +303,8 @@ static long transfer(uint32_t fd, uintptr_t ubuf, size_t count, bool is_write) {
     }
 
     if (ubuf + count < ubuf || ubuf + count > USER_SPACE_MAX) return -EFAULT;      /* Linux: access_ok() on the whole buffer first */
-    size_t chunk;
-    sys_file_t *sf = count > IO_CHUNK ? sys_file_get((int)fd) : NULL;
-    char *kbuf = io_buf(sf ? sf->vfs_file : NULL, sf ? sf->vfs_file->offset : 0, count, !is_write, &chunk);
-    if (sf) sys_file_put(sf);
+    size_t chunk = count;
+    char *kbuf = count <= IO_CHUNK ? kmalloc(count) : transfer_buf(fd, count, is_write, &chunk);
     if (!kbuf) return -ENOMEM;
 
     while ((size_t)total < count) {
