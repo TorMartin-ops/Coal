@@ -225,18 +225,23 @@ int ext2_write_inode(struct inode *i) {
  * out, also when it has other names: they can go before the next flush, and then it would be dead while the disk still has
  * this one. Its data goes to the disk first if some of it is not there yet: the blocks would show what they held before if
  * the power went while the disk still has the old inode. An inode that no flush has seen is not on the disk, and needs
- * none of this. */
-void ext2_hold_inode(struct inode *i, uint32_t until) {
+ * none of this (*out is left NULL). */
+int ext2_hold_inode(struct inode *i, uint32_t until, struct ebuf_hold **out) {
     struct ext2_sb_info *sbi = EI(i)->sbi;
 
-    if (EI(i)->born && EI(i)->born == sbi->bc_seq) return;
+    *out = NULL;
+    if (EI(i)->born && EI(i)->born == sbi->bc_seq) return 0;
     if (S_ISREG(i->mode)) {
+        uint32_t short_of = sbi->bc_nomem;
+        int rc;
+
         mutex_lock(&i->lock);
-        ext2_writeback(sbi, i);
+        rc = ext2_writeback(sbi, i);
         mutex_unlock(&i->lock);
+        if (rc && sbi->bc_nomem != short_of) return -ENOMEM;       /* a disk that fails does not keep a file from being replaced */
     }
-    eb_hold(sbi, ext2_itable_blk(sbi, (uint32_t)i->ino), (((uint32_t)i->ino - 1) % sbi->inodes_per_group) * sbi->inode_size % sbi->bs,
-            sbi->inode_size, until);
+    return eb_hold(sbi, ext2_itable_blk(sbi, (uint32_t)i->ino), (((uint32_t)i->ino - 1) % sbi->inodes_per_group) * sbi->inode_size % sbi->bs,
+                   sbi->inode_size, until, out);
 }
 
 void ext2_touch(struct inode *i, bool mtime) {

@@ -77,6 +77,7 @@ static bool in_volume(const struct ext2_sb_info *sbi, uint32_t blk, uint32_t n) 
 static int parse_super(struct ext2_sb_info *sbi, const struct ext2_super *es, const char *dev) {
     uint64_t disk_bytes = sbi->disk->blk_dev.total_sectors * sbi->disk->blk_dev.sector_size;
     uint32_t unknown_incompat = es->rev_level ? es->feature_incompat & ~EXT2_INCOMPAT_SUPPORTED : 0;
+    int rc;
 
     if (es->magic != EXT2_SUPER_MAGIC) return -EINVAL;
     if (es->rev_level > 1) { LOG_ERROR("%s: unsupported revision %u", dev, es->rev_level); return -EINVAL; }
@@ -84,7 +85,8 @@ static int parse_super(struct ext2_sb_info *sbi, const struct ext2_super *es, co
     sbi->bs = 1024u << es->log_block_size;
     sbi->bs_bits = 10 + es->log_block_size;
     sbi->apb = sbi->bs / 4;
-    eb_cache_start(sbi);
+    rc = eb_cache_start(sbi);
+    if (rc) return rc;
     if (sbi->bs < sbi->disk->blk_dev.sector_size) { LOG_ERROR("%s: block size below the sector size", dev); return -EINVAL; }
     if (unknown_incompat) { LOG_ERROR("%s: unsupported incompatible features %#x", dev, unknown_incompat); return -EINVAL; }
     sbi->compat = es->rev_level ? es->feature_compat : 0;
@@ -261,6 +263,11 @@ int ext2_sync_fs(struct ext2_sb_info *sbi) {
     ext2_alloc_commit_begin(sbi);
     eb_writers_stop(sbi);                                   /* no write is half done while its data and its inode are written */
     erc = ext2_writeback(sbi, NULL);                        /* file data before the metadata that points at it */
+    if (erc == -ENOMEM) {                                   /* some of it is not written: nor is what points at it, until the next sync */
+        eb_writers_go(sbi);
+        mutex_unlock(&sbi->sync_lock);
+        return erc;
+    }
     if (!rc) rc = erc;
     write_state(sbi, false);                                /* counters and time */
     erc = eb_flush_begin(sbi);

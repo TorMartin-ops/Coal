@@ -38,17 +38,19 @@ static bool bit_test(const uint8_t *bm, uint32_t i) { return bm[i >> 3] >> (i & 
 static void bit_set(uint8_t *bm, uint32_t i) { bm[i >> 3] |= (uint8_t)(1u << (i & 7)); }
 static void bit_clear(uint8_t *bm, uint32_t i) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); }
 
-/* First clear bit in [from, to) that is not in a pending map, or `to`. No bit below *low is clear, so the scan starts
+static bool pending(const struct ext2_pend *p, uint32_t i) { return (p->map && bit_test(p->map, i)) || (i >= p->lo && i < p->hi); }
+
+/* First clear bit in [from, to) that is not pending, or `to`. No bit below *low is clear, so the scan starts
  * there at the earliest, and a scan that started there moves *low up to the first clear bit it met: a new file's
  * goal is the start of its group, and without the bound every allocation walked over all the blocks in use. */
-static uint32_t find_zero(const uint8_t *bm, uint8_t *const pend[2], uint32_t from, uint32_t to, uint32_t *low) {
+static uint32_t find_zero(const uint8_t *bm, const struct ext2_pend *pend, uint32_t from, uint32_t to, uint32_t *low) {
     bool bound = from <= *low;                              /* everything from the bound up to the result is seen */
 
     for (uint32_t i = MAX(from, *low); i < to; ) {
         if ((i & 7) == 0 && bm[i >> 3] == 0xFF) { i += 8; continue; }
         if (!bit_test(bm, i)) {
             if (bound) { *low = i; bound = false; }
-            if (!(pend && ((pend[0] && bit_test(pend[0], i)) || (pend[1] && bit_test(pend[1], i))))) return i;
+            if (!pend || !(pending(&pend[0], i) || pending(&pend[1], i))) return i;
         }
         i++;
     }
@@ -56,30 +58,47 @@ static uint32_t find_zero(const uint8_t *bm, uint8_t *const pend[2], uint32_t fr
     return to;
 }
 
-/* Records bits [from, from + n) as freed in the current epoch. */
-static void pend_mark(uint8_t **slot, uint32_t nbits, uint32_t from, uint32_t n) {
-    if (!*slot) {
-        *slot = kmalloc((nbits + 7) / 8);
-        if (!*slot) return;                                 /* the window stays open for these bits */
-        memset(*slot, 0, (nbits + 7) / 8);
+/* Records bits [from, from + n) as freed in the current epoch. Without memory for the map the range that spans them is held
+ * back instead: more than need be, but no block of a file whose end is not on the disk yet gets a new owner. */
+static void pend_mark(struct ext2_pend *p, uint32_t nbits, uint32_t from, uint32_t n) {
+    if (!p->map) {
+        p->map = kmalloc((nbits + 7) / 8);
+        if (!p->map) {
+            p->lo = p->hi ? MIN(p->lo, from) : from;
+            p->hi = MAX(p->hi, from + n);
+            return;
+        }
+        memset(p->map, 0, (nbits + 7) / 8);
     }
-    for (uint32_t k = 0; k < n; k++) bit_set(*slot, from + k);
+    for (uint32_t k = 0; k < n; k++) bit_set(p->map, from + k);
+}
+
+/* The epoch p[0] ends: what it holds joins p[1]. */
+static void pend_shift(struct ext2_pend p[2], uint32_t nbits) {
+    if (p[0].hi) {
+        p[1].lo = p[1].hi ? MIN(p[1].lo, p[0].lo) : p[0].lo;
+        p[1].hi = MAX(p[1].hi, p[0].hi);
+    }
+    if (!p[1].map) p[1].map = p[0].map;
+    else if (p[0].map) {
+        for (uint32_t i = 0; i < (nbits + 7) / 8; i++) p[1].map[i] |= p[0].map[i];
+        kfree(p[0].map);
+    }
+    p[0] = (struct ext2_pend){ 0 };
+}
+
+static void pend_clear(struct ext2_pend *p) {
+    kfree(p->map);
+    *p = (struct ext2_pend){ 0 };
 }
 
 void ext2_alloc_commit_begin(struct ext2_sb_info *sbi) {
     for (uint32_t g = 0; g < sbi->ngroups; g++) {
         struct ext2_group *grp = &sbi->grp[g];
-        uint8_t **fresh[2] = { &grp->pend_b[0], &grp->pend_i[0] }, **old[2] = { &grp->pend_b[1], &grp->pend_i[1] };
-        uint32_t bytes[2] = { (grp->nblocks + 7) / 8, (sbi->inodes_per_group + 7) / 8 };
 
         mutex_lock(&grp->lock);
-        for (int k = 0; k < 2; k++) {
-            if (!*fresh[k]) continue;
-            if (!*old[k]) { *old[k] = *fresh[k]; *fresh[k] = NULL; continue; }
-            for (uint32_t i = 0; i < bytes[k]; i++) (*old[k])[i] |= (*fresh[k])[i];
-            kfree(*fresh[k]);
-            *fresh[k] = NULL;
-        }
+        pend_shift(grp->pend_b, grp->nblocks);
+        pend_shift(grp->pend_i, sbi->inodes_per_group);
         mutex_unlock(&grp->lock);
     }
 }
@@ -89,16 +108,15 @@ void ext2_alloc_commit_end(struct ext2_sb_info *sbi) {
         struct ext2_group *grp = &sbi->grp[g];
 
         mutex_lock(&grp->lock);
-        kfree(grp->pend_b[1]);
-        kfree(grp->pend_i[1]);
-        grp->pend_b[1] = grp->pend_i[1] = NULL;
+        pend_clear(&grp->pend_b[1]);
+        pend_clear(&grp->pend_i[1]);
         mutex_unlock(&grp->lock);
     }
 }
 
 void ext2_alloc_free_maps(struct ext2_sb_info *sbi) {
     for (uint32_t g = 0; g < sbi->ngroups; g++)
-        for (int k = 0; k < 2; k++) { kfree(sbi->grp[g].pend_b[k]); kfree(sbi->grp[g].pend_i[k]); }
+        for (int k = 0; k < 2; k++) { kfree(sbi->grp[g].pend_b[k].map); kfree(sbi->grp[g].pend_i[k].map); }
 }
 
 uint32_t ext2_bbitmap_blk(const struct ext2_sb_info *sbi, uint32_t blk) {

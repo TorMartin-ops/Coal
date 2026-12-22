@@ -137,12 +137,18 @@ struct ebuf {
 #define EB_FIRST_DIR  2u                /* a directory block without entries */
 #define EB_FIRST_DOTS 3u                /* the first block of a directory: "." and ".." */
 
+/* Blocks or inodes that are free but not to be handed out yet: those in the map and those in [lo, hi). */
+struct ext2_pend {
+    uint8_t *map;
+    uint32_t lo, hi;
+};
+
 struct ext2_group {
     mutex_t  lock;                      /* bitmaps and counters of this group */
     uint32_t block_bitmap, inode_bitmap, inode_table;
     uint32_t free_blocks, free_inodes, used_dirs;
     uint32_t first_block, nblocks;
-    uint8_t *pend_b[2], *pend_i[2];     /* freed since the last completed flush [0], or before the running one [1] */
+    struct ext2_pend pend_b[2], pend_i[2];      /* freed since the last completed flush [0], or before the running one [1] */
     uint32_t low_b, low_i;              /* no bit that could be handed out is clear below this in the block / inode bitmap */
 };
 
@@ -175,6 +181,7 @@ struct ext2_sb_info {
     struct reclaimer bc_reclaim;
     struct ebuf *bc_first_head, *bc_first_tail; /* new blocks whose first version is not on the disk yet (eb_first) */
     struct ebuf_hold *bc_holds;                 /* parts of blocks that the disk must see change late (eb_hold) */
+    uint32_t    bc_nomem;                       /* times there was no memory for a buffer */
     uint32_t    bc_seq;                         /* flushes begun: an inode made since the last one is not on the disk */
     uint8_t    *bc_image;                       /* a block of zeros and room for first sectors (write_first) */
     uint32_t    bc_strong;                      /* orderings of the highest value recorded since they were last written out */
@@ -221,10 +228,13 @@ void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n); /* the block
 void eb_order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* write block `earlier` before block `later` */
 void eb_order_weak(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* the first to be given up when orderings form a cycle */
 void eb_order_strong(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier); /* the last: breaking it can lose a file */
-void eb_order_keep(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* worth as much; only an entry after an inode, so no two of them form a cycle */
 int  eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b);        /* write b now and mark it clean: a new block ahead of what points to it */
 int  eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind);     /* a new block that something will point at: its empty form reaches the disk first */
-void eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until);   /* these bytes change on the disk after block `until` */
+void eb_order_keep(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier);   /* worth as much; only an entry after an inode, so no two of them form a cycle */
+int  eb_order_room(struct ext2_sb_info *sbi, uint32_t later, uint16_t n);  /* memory for n orderings of `later`: with it they cannot be lost */
+struct ebuf_hold;
+int  eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until, struct ebuf_hold **out);   /* these bytes change on the disk after block `until` */
+void eb_hold_cancel(struct ext2_sb_info *sbi, struct ebuf_hold *h);
 void eb_unhold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off);
 void ext2_debug_start(struct ext2_sb_info *sbi);                   /* coal.ext2wd=SECONDS: log the lock state periodically */
 void eb_writers_enter(struct ext2_sb_info *sbi);                    /* a data write is a unit: a sync never sees half of one */
@@ -235,7 +245,7 @@ int  eb_flush_begin(struct ext2_sb_info *sbi);                      /* the half 
 int  eb_flush_end(struct ext2_sb_info *sbi, int begun, bool strong);   /* ... and the rest (strong: only the blocks tied by eb_order_strong) */
 int  eb_flush(struct ext2_sb_info *sbi);                            /* write every dirty block, dependencies first, else oldest change first */
 void eb_free_all(struct ext2_sb_info *sbi);
-void eb_cache_start(struct ext2_sb_info *sbi);                      /* mount: from now on the cache gives memory back when asked */
+int  eb_cache_start(struct ext2_sb_info *sbi);                      /* mount: from now on the cache gives memory back when asked */
 /** Reads or writes disk blocks [blk, blk+n) to or from segments of memory; the caller guarantees contiguity. */
 int  ext2_dev_rw(struct ext2_sb_info *sbi, uint32_t blk, const blk_seg_t *segs, unsigned nseg, bool write);
 /* ext2_dev_rw without the wait: the command joins batch b (disk_batch_wait waits for it). */
@@ -262,7 +272,7 @@ int  ext2_xattr_load(struct inode *i);                              /* the attri
 int  ext2_xattr_commit(struct inode *i);                            /* the list into the attribute block */
 void ext2_evict(struct inode *i);
 void ext2_put_deleted(struct inode *i);                             /* inode_ops.put_deleted, ext2_file.c */
-void ext2_hold_inode(struct inode *i, uint32_t until);              /* it dies, but on the disk not before block `until` is written */
+int  ext2_hold_inode(struct inode *i, uint32_t until, struct ebuf_hold **out);   /* what happens to it next reaches the disk after block `until` */
 int  ext2_bmap(struct inode *i, uint32_t lblk, bool create, uint32_t *out);
 int  ext2_truncate_blocks(struct inode *i, uint32_t first_free);    /* free every block from logical block first_free on */
 void ext2_touch(struct inode *i, bool mtime);

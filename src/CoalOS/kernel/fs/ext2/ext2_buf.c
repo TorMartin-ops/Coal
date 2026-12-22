@@ -194,12 +194,14 @@ static size_t reclaim_shrink(struct reclaimer *r, size_t n, bool all) {
     return (freed + per - 1) / per;
 }
 
-void eb_cache_start(struct ext2_sb_info *sbi) {
+int eb_cache_start(struct ext2_sb_info *sbi) {
     sbi->bc_keep = (uint32_t)((uint64_t)buddy_total_pages(ZONE_LOW) * PAGE_SIZE / BC_KEEP_SHARE / sbi->bs);
-    sbi->bc_image = kmalloc(sbi->bs + FIRST_BYTES);         /* without it new blocks are written at once (eb_first) */
-    if (sbi->bc_image) memset(sbi->bc_image, 0, sbi->bs);
+    sbi->bc_image = kmalloc(sbi->bs + FIRST_BYTES);
+    if (!sbi->bc_image) return -ENOMEM;
+    memset(sbi->bc_image, 0, sbi->bs);
     sbi->bc_reclaim = (struct reclaimer){ .oldest = reclaim_oldest, .shrink = reclaim_shrink, .ctx = sbi };
     reclaimer_register(&sbi->bc_reclaim);
+    return 0;
 }
 
 static struct ebuf *alloc_buf(struct ext2_sb_info *sbi, uint32_t blk) {
@@ -207,10 +209,12 @@ static struct ebuf *alloc_buf(struct ext2_sb_info *sbi, uint32_t blk) {
 
     cache_make_room();
     b = kmalloc(sizeof(*b));
-    if (!b) return NULL;
-    memset(b, 0, sizeof(*b));
-    b->data = kmalloc(sbi->bs);
-    if (!b->data) { kfree(b); return NULL; }
+    if (b) memset(b, 0, sizeof(*b));
+    if (!b || !(b->data = kmalloc(sbi->bs))) {
+        kfree(b);
+        sbi->bc_nomem++;
+        return NULL;
+    }
     b->blk = blk;
     return b;
 }
@@ -380,10 +384,41 @@ void eb_forget(struct ext2_sb_info *sbi, uint32_t blk, uint32_t n) {
     }
 }
 
+/* Makes sure that n more dependencies fit in l, which the caller holds. */
+static int dep_room(struct ext2_sb_info *sbi, struct ebuf *l, uint16_t n) {
+    for (;;) {
+        uint32_t *bigger, *old;
+        uint16_t cap;
+        uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+        cap = l->dep_cap ? (uint16_t)(l->dep_cap * 2) : 16;
+        if (l->ndep + n <= l->dep_cap) { spinlock_release_irqrestore(&sbi->bc_lock, fl); return 0; }
+        spinlock_release_irqrestore(&sbi->bc_lock, fl);
+        bigger = kmalloc(cap * sizeof(*bigger));
+        if (!bigger) return -ENOMEM;
+        fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+        old = bigger;
+        if (cap > l->dep_cap) {                             /* nobody else was here meanwhile */
+            if (l->ndep) memcpy(bigger, l->dep, l->ndep * sizeof(bigger[0]));
+            old = l->dep;
+            l->dep = bigger;
+            l->dep_cap = cap;
+        }
+        spinlock_release_irqrestore(&sbi->bc_lock, fl);
+        kfree(old);
+    }
+}
+
+int eb_order_room(struct ext2_sb_info *sbi, uint32_t later, uint16_t n) {
+    struct ebuf *l = eb_get(sbi, later);
+    int rc = l ? dep_room(sbi, l, n) : -ENOMEM;
+
+    eb_put(sbi, l);
+    return rc;
+}
+
 static void order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier, uint32_t prio, bool settle_next) {
     struct ebuf *l, *e;
-    uint32_t *bigger = NULL;
-    uint16_t bcap = 0;
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
 
     e = find_locked(sbi, earlier);
@@ -400,24 +435,11 @@ static void order(struct ext2_sb_info *sbi, uint32_t later, uint32_t earlier, ui
             goto done;
         }
         if (l->ndep < l->dep_cap) { l->dep[l->ndep++] = earlier; if (settle_next) sbi->bc_strong++; goto done; }
-        if (bigger && bcap > l->dep_cap) {                      /* the new array is ready: swap it in */
-            if (l->ndep) memcpy(bigger, l->dep, l->ndep * sizeof(bigger[0]));
-            kfree(l->dep);
-            l->dep = bigger;
-            l->dep_cap = bcap;
-            bigger = NULL;
-            spinlock_release_irqrestore(&sbi->bc_lock, fl);
-            continue;
-        }
-        bcap = l->dep_cap ? (uint16_t)(l->dep_cap * 2) : 16;
         spinlock_release_irqrestore(&sbi->bc_lock, fl);
-        kfree(bigger);
-        bigger = kmalloc(bcap * sizeof(*bigger));
-        if (!bigger) { eb_put(sbi, l); return; }                /* no memory: the constraint is lost, as it would be without it */
+        if (dep_room(sbi, l, 1)) { eb_put(sbi, l); return; }    /* no memory: lost, as it would be without it. Where that costs data the caller made room first */
     }
 done:
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
-    kfree(bigger);
     eb_put(sbi, l);
 }
 
@@ -454,7 +476,7 @@ int eb_write_now(struct ext2_sb_info *sbi, struct ebuf *b) {
 
 int eb_first(struct ext2_sb_info *sbi, struct ebuf *b, uint8_t kind) {
     uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-    bool later = !sbi->bc_flushing && sbi->bc_image;
+    bool later = !sbi->bc_flushing;
 
     if (later) {
         dirty_remove(sbi, b);                               /* the empty form is all there is to write until it changes again */
@@ -544,19 +566,32 @@ struct ebuf_hold {
     uint8_t old[];
 };
 
-void eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until) {
+/* Asked for before anything is changed: without the memory the operation fails, it does not go ahead without the order. */
+int eb_hold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off, uint32_t len, uint32_t until, struct ebuf_hold **out) {
     struct ebuf_hold *h = kmalloc(sizeof(*h) + len);
     struct ebuf *b = h ? eb_get(sbi, blk) : NULL;
     uintptr_t fl;
 
-    if (!b) { kfree(h); return; }                           /* no memory: the order is lost, as in order() */
+    if (!b) { kfree(h); return -ENOMEM; }
     *h = (struct ebuf_hold){ .blk = blk, .off = off, .len = len, .until = until };
     memcpy(h->old, b->data + off, len);
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-    h->next = sbi->bc_holds;
+    h->next = sbi->bc_holds;                                /* the newest first: of two for one slot the older image counts */
     sbi->bc_holds = h;
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
     eb_put(sbi, b);
+    *out = h;
+    return 0;
+}
+
+/* The change that h was taken for did not happen. The caller is between eb_writers_enter and eb_writers_leave: no flush has seen h. */
+void eb_hold_cancel(struct ext2_sb_info *sbi, struct ebuf_hold *h) {
+    uintptr_t fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+
+    for (struct ebuf_hold **pp = &sbi->bc_holds; *pp; pp = &(*pp)->next)
+        if (*pp == h) { *pp = h->next; break; }
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    kfree(h);
 }
 
 /* Ends the holds that are over: `named` ones, or those of one slot that gets a new owner. */
@@ -576,30 +611,38 @@ static void holds_end(struct ext2_sb_info *sbi, bool named, uint32_t blk, uint32
 
 void eb_unhold(struct ext2_sb_info *sbi, uint32_t blk, uint32_t off) { if (sbi->bc_holds) holds_end(sbi, false, blk, off); }
 
-/* The memory to write b from: its data, or a copy with the held slots as they were (freed by round_done). */
-static uint8_t *held_image(struct ext2_sb_info *sbi, struct ebuf *b) {
-    uint8_t *img = NULL;
+static uint8_t *spare_image(const struct ext2_sb_info *sbi) { return sbi->bc_image + sbi->bs; }
+
+/* The memory to write b from: its data, or a copy with the held slots as they were (let go by image_done). NULL when there is
+ * no memory for the copy; with `spare` the caller has made sure that spare_image() is free, and that is used then. (Writing
+ * the data instead would give up the order in the one place that keeps it.) */
+static uint8_t *held_image(struct ext2_sb_info *sbi, struct ebuf *b, bool spare) {
+    struct ebuf_hold *h;
+    uint8_t *img;
     uintptr_t fl;
 
     if (!sbi->bc_holds) return b->data;
     fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-    for (struct ebuf_hold *h = sbi->bc_holds; h; h = h->next) {
-        if (h->blk != b->blk) continue;
-        if (!img) {
-            spinlock_release_irqrestore(&sbi->bc_lock, fl);
-            img = kmalloc(sbi->bs);
-            if (!img) return b->data;
-            fl = spinlock_acquire_irqsave(&sbi->bc_lock);
-            memcpy(img, b->data, sbi->bs);
-            h = sbi->bc_holds;                              /* the list may have changed meanwhile: from the start */
-            if (!h) break;
-            if (h->blk != b->blk) continue;
-        }
-        memcpy(img + h->off, h->old, h->len);
-    }
+    for (h = sbi->bc_holds; h && h->blk != b->blk; ) h = h->next;
+    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+    if (!h) return b->data;
+    img = kmalloc(sbi->bs);
+    if (!img && spare) img = spare_image(sbi);
+    if (!img) return NULL;
+    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+    memcpy(img, b->data, sbi->bs);
+    for (h = sbi->bc_holds; h; h = h->next) if (h->blk == b->blk) memcpy(img + h->off, h->old, h->len);
     b->image = img;
     spinlock_release_irqrestore(&sbi->bc_lock, fl);
-    return img ? img : b->data;
+    return img;
+}
+
+/* What was written instead of b's data is done with; the real contents are still to be written. */
+static void image_done(struct ext2_sb_info *sbi, struct ebuf *b) {
+    if (!b->image) return;
+    if (b->image != spare_image(sbi)) kfree(b->image);
+    b->image = NULL;
+    dirty_add(sbi, b);
 }
 
 void eb_writers_enter(struct ext2_sb_info *sbi) {
@@ -678,7 +721,7 @@ static void round_done(struct ext2_sb_info *sbi, struct ebuf **set, struct fcmd 
             b->dep_claimed = 0;
             b->refs--;
             for (struct ebuf_hold *h = rc ? NULL : sbi->bc_holds; h; h = h->next) if (h->until == b->blk) h->named = true;
-            if (b->image) { kfree(b->image); b->image = NULL; dirty_add(sbi, b); }      /* the real contents are still to be written */
+            image_done(sbi, b);
             if (rc) { dirty_add(sbi, b); *result = rc; }
             settle(sbi, b);
             set[b->slot] = NULL;                            /* not ours any more: a forget may free it */
@@ -787,9 +830,29 @@ static int flush_set(struct ext2_sb_info *sbi, enum which which) {
                 nr++;
             }
             spinlock_release_irqrestore(&sbi->bc_lock, fl);
-            cmds[nc].nr = nr;
             first = run[0]->blk;
-            for (uint32_t r = 0; r < nr; r++) seg[r] = (blk_seg_t){ held_image(sbi, run[r]), sbi->bs / sbi->disk->blk_dev.sector_size };
+            for (uint32_t r = 0; r < nr; r++) {
+                uint8_t *mem = held_image(sbi, run[r], false);
+
+                if (!mem && r) {                            /* no memory: this command ends here, the rest is ready for another */
+                    fl = spinlock_acquire_irqsave(&sbi->bc_lock);
+                    for (uint32_t q = r; q < nr; q++) run[q]->flags |= BF_READY;
+                    spinlock_release_irqrestore(&sbi->bc_lock, fl);
+                    nr = r;
+                    break;
+                }
+                if (!mem) {                                 /* ... not even for one: the spare image, once nothing uses it */
+                    if (nc) {
+                        round_done(sbi, set, cmds, nc, disk_batch_wait(sbi->disk, &batch) ? -EIO : 0, &left, &result);
+                        memmove(cmds[0].run, run, nr * sizeof(run[0]));
+                        run = cmds[0].run;
+                        nc = 0;
+                    }
+                    mem = held_image(sbi, run[0], true);
+                }
+                seg[r] = (blk_seg_t){ mem, sbi->bs / sbi->disk->blk_dev.sector_size };
+            }
+            cmds[nc].nr = nr;
             ext2_dev_start(sbi, &batch, first, seg, nr, true);      /* an error comes back from the wait */
             if (++nc == ncmds) {
                 round_done(sbi, set, cmds, nc, disk_batch_wait(sbi->disk, &batch) ? -EIO : 0, &left, &result);

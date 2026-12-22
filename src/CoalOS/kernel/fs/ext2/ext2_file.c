@@ -378,7 +378,7 @@ static int writeback_all(struct ext2_sb_info *sbi, size_t limit) {
     for (;;) {
         pc_page_t *p = pc_first_dirty(sbi);
         struct inode *i;
-        uint32_t ino, idx;
+        uint32_t ino, idx, short_of = sbi->bc_nomem;
         int rc;
 
         if (!p || wb->total >= limit) { if (p) pc_put(p); break; }
@@ -386,6 +386,10 @@ static int writeback_all(struct ext2_sb_info *sbi, size_t limit) {
         idx = p->idx;
         pc_put(p);
         rc = wb_iget(sbi, ino, &i);
+        if (rc == -ENOMEM || (rc && sbi->bc_nomem != short_of)) {       /* the owner is there, but not the memory to look at it */
+            wb->result = -ENOMEM;
+            break;
+        }
         if (rc) {                                           /* the owner is gone: its pages are dead */
             pc_drop(sbi, ino, idx, idx + 1);
             continue;
