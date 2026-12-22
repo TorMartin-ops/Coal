@@ -6,8 +6,8 @@
  * (FAT: the first cluster). The cache only stores pages; the file system does
  * the I/O, under its own lock: it fills new pages, writes back dirty ones
  * (pc_first_dirty) and drops the pages of files that disappear. Clean, unpinned
- * pages are evicted in LRU order when the cache is full and when low memory runs
- * short (reclaim.h); dirty pages never are.
+ * pages are evicted in LRU order when low memory runs short (reclaim.h); dirty
+ * pages never are. The cache has no other limit.
  */
 #ifndef PAGE_CACHE_H
 #define PAGE_CACHE_H

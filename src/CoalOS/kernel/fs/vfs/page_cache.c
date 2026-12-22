@@ -14,8 +14,8 @@
 #include <kernel/sync/spinlock.h>
 
 #define HASH_BITS 12
-#define MAX_DIV       2     /* at most half of lowmem */
 #define MAX_DIRTY_DIV 8     /* at most 1/8 of lowmem dirty */
+#define FIRST_DIV     2     /* when memory is short, file pages for more than half of lowmem go before anything else */
 
 static spinlock_t g_lock;           /* zero-initialised: unlocked */
 static pc_page_t *g_hash[1u << HASH_BITS];
@@ -94,6 +94,8 @@ static size_t shrink_locked(size_t n) {
     return freed;
 }
 
+/* Under pressure a stream of file data that is read once must not push out the metadata of the tree it comes from, which
+ * costs a waited-for request per block: beyond half of low memory the file pages go first, whatever their age. */
 static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
     uint64_t age = RECLAIM_NONE;
     pc_page_t *p;
@@ -102,7 +104,7 @@ static uint64_t reclaim_oldest(struct reclaimer *r, bool all) {
     (void)all;
     if (!spinlock_try_acquire(&g_lock)) return age;
     p = victim_locked();
-    if (p) age = p->used;
+    if (p) age = g_count > buddy_total_pages(ZONE_LOW) / FIRST_DIV ? 0 : p->used;
     spinlock_release(&g_lock);
     return age;
 }
@@ -141,9 +143,7 @@ pc_page_t *pc_add(const void *owner, uint32_t key, uint32_t idx) {
     uint8_t *data = p ? kmalloc(PC_PAGE_SIZE) : NULL;
     if (!data) { kfree(p); return NULL; }
 
-    size_t low = buddy_total_pages(ZONE_LOW);
     uintptr_t fl = LOCK();
-    if (g_count >= low / MAX_DIV) shrink_locked(1);
     p->data = data;
     p->owner = owner;
     p->key = key;
