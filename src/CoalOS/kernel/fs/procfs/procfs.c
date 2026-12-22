@@ -61,14 +61,17 @@ static size_t render(const struct node *n, char *out) {
         uint32_t lt = (uint32_t)buddy_total_pages(ZONE_LOW), lf = (uint32_t)(buddy_free_pages_count(ZONE_LOW) + frame_pool_pages(ZONE_LOW));
         uint32_t ht = (uint32_t)buddy_total_pages(ZONE_HIGH), hf = (uint32_t)(buddy_free_pages_count(ZONE_HIGH) + frame_pool_pages(ZONE_HIGH));
         const uint32_t kb = PAGE_SIZE / 1024;
+        uint32_t file = (uint32_t)RACE_BENIGN(g_cs_page.count), buf = (uint32_t)RACE_BENIGN(g_cs_buffer.count);
+        uint32_t clean = file - (uint32_t)RACE_BENIGN(g_cs_page.dirty) + buf - (uint32_t)RACE_BENIGN(g_cs_buffer.dirty);
         unsigned ks_high, ks_total;
 
         process_kstack_slots(&ks_high, &ks_total);
         return (size_t)pf(out, SNAPSHOT_MAX,
                           "MemTotal:    %8u kB\nMemFree:     %8u kB\nMemAvailable:%8u kB\n"
+                          "Buffers:     %8u kB\nCached:      %8u kB\n"
                           "HighTotal:   %8u kB\nHighFree:    %8u kB\n"
                           "KStackSlots: %8u of %u\n",
-                          (lt + ht) * kb, (lf + hf) * kb, (lf + hf) * kb, ht * kb, hf * kb, ks_high, ks_total);
+                          (lt + ht) * kb, (lf + hf) * kb, (lf + hf + clean) * kb, buf * kb, file * kb, ht * kb, hf * kb, ks_high, ks_total);
     }
     case K_UPTIME:
         return (size_t)pf(out, SNAPSHOT_MAX, "%u.%u%u %u.00\n", ms / 1000, ms / 100 % 10, ms / 10 % 10, ms / 1000);
