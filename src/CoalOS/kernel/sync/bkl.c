@@ -57,7 +57,9 @@ void bkl_init_boot(void) {
  * back when the guest has more CPUs than the host has cores (4 vCPUs on 2 host cores: spinners kept the holder and the CPUs that
  * owe it a TLB flush off the host). Halting needs interrupts on: the task priority holds back every vector below the IPIs, so
  * only IPIs (which never take the lock) and the spurious vector (ignored) can arrive. The boot CPU also gets the PIC's
- * interrupts through ExtINT, which the task priority does not hold back: it only spins. Also only once the CPU takes IPIs. */
+ * interrupts through ExtINT, which the task priority does not hold back: it masks their way in. Only once the CPU takes IPIs.
+ * The boot CPU used to spin for as long as it waited. With fewer host cores than CPUs the host then ran it last: it got 26 turns with
+ * the lock a second while the others, which halted, got 860 each, and a thread on it was that much slower. */
 /* 100 (not 2000): thr_torture with 8 threads at 4 CPUs on 2 host cores 29.7 s -> 5.8 s, the holder keeps its host core; 2 CPUs about the same. */
 #define BKL_SPIN_BEFORE_HALT 100
 #define TPR_IPIS_ONLY        0xE0           /* class 0xE: vectors 0x00-0xEF held back, the IPIs (0xF0-0xF3) pass */
@@ -70,7 +72,7 @@ uint64_t g_bkl_halts;                                /* waits that halted (/proc
 
 static void bkl_wait(struct percpu *cpu, uint32_t my) {
     uint32_t spins = 0;
-    bool may_halt = cpu->id != 0 && (__atomic_load_n(&g_ipi_mask, __ATOMIC_ACQUIRE) & (1u << cpu->id));
+    bool may_halt = __atomic_load_n(&g_ipi_mask, __ATOMIC_ACQUIRE) & (1u << cpu->id);
 
     while (__atomic_load_n(&g_bkl_serving, __ATOMIC_ACQUIRE) != my) {
         ipi_poll();                     /* the holder may be waiting for our TLB flush */
@@ -78,6 +80,7 @@ static void bkl_wait(struct percpu *cpu, uint32_t my) {
             asm volatile("pause" ::: "memory");
             continue;
         }
+        if (cpu->id == 0) lapic_pic_hold(true);      /* before the priority: QEMU takes back an interrupt already on its way to the CPU then */
         lapic_set_tpr(TPR_IPIS_ONLY);
         __atomic_store_n(&g_bkl_sleeper[cpu->id], BKL_HALTED | my, __ATOMIC_SEQ_CST);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);            /* against bkl_unlock: store serving, fence, load sleeper */
@@ -86,6 +89,7 @@ static void bkl_wait(struct percpu *cpu, uint32_t my) {
             asm volatile("sti; hlt; cli" ::: "memory");    /* a kick sent before the sti is pending and ends the hlt at once */
         }
         __atomic_store_n(&g_bkl_sleeper[cpu->id], 0, __ATOMIC_RELAXED);
+        if (cpu->id == 0) lapic_pic_hold(false);
         lapic_set_tpr(0);
     }
 }

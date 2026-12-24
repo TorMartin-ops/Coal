@@ -145,6 +145,8 @@ void lapic_eoi(void) { wr(REG_EOI, 0); }
 
 void lapic_set_tpr(uint32_t tpr) { wr(REG_TPR, tpr); }
 
+void lapic_pic_hold(bool hold) { wr(REG_LVT_LINT0, hold ? LVT_MASKED | LVT_EXTINT : LVT_EXTINT); }
+
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector) { icr_send(apic_id, 0x4000 | vector); }
 
 void lapic_send_nmi(uint32_t apic_id) { icr_send(apic_id, 0x4000 | 0x400); }

@@ -30,6 +30,11 @@ void lapic_eoi(void);
 /** Task priority: vectors whose class (vector >> 4) is not above tpr >> 4 are held back. */
 void lapic_set_tpr(uint32_t tpr);
 
+/** The boot CPU's LINT0, the way in for the PIC's interrupts, which the task priority does not hold back: masked or passed through.
+ *  An interrupt the PIC raises meanwhile stays raised and arrives when LINT0 is opened. Hold it before lapic_set_tpr(): QEMU (TCG) looks
+ *  again at what it has already signalled to the CPU only when the priority is written, and else takes "interrupt -1", a #GP. */
+void lapic_pic_hold(bool hold);
+
 /** Sends a fixed IPI with this vector to the CPU with the given APIC id. */
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
 /** Sends an NMI to the CPU with this LAPIC id (debug self tests). */
