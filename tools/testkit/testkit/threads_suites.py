@@ -10,7 +10,7 @@ from .qemu import GuestSpec
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), "guest")
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "build", "testkit-threads")
-PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_migrate", "bkl_pingpong", "pipe_writers", "sleep_spurious", "futex_fork", "tlb_cow", "tlb_unmap", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file", "sec_regress", "fork_snapshot", "poll_wake", "preempt_model", "fpu_reap", "sig_install", "sync_umount", "sig_exit"]
+PROGRAMS = ["thr_pthread", "thr_smp", "thr_torture", "thr_uaccess", "sched_fair", "sched_alone", "sched_migrate", "bkl_pingpong", "pipe_writers", "sleep_spurious", "futex_fork", "tlb_cow", "tlb_unmap", "cpu_clock", "sig_corner", "fork_cost", "thr_events", "thr_kernel", "thr_stress", "mmap_file", "sec_regress", "fork_snapshot", "poll_wake", "preempt_model", "fpu_reap", "sig_install", "sync_umount", "sig_exit"]
 LIBCS = {"musl": ["musl-gcc"], "glibc": ["gcc"]}
 BKL_WRAP = 20000                       # tickets between the boot CPU's first ticket and the wrap (coal.bkl_wrap=)
 FLAGS = ["-static", "-O1", "-Wall", "-Wextra", "-Wno-unused-result", "-pthread"]

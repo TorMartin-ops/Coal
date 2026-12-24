@@ -203,6 +203,19 @@ static uint64_t avg_vruntime(struct runq *q) {
     return q->origin + (uint64_t)div64_s32_floor(q->lag_sum, q->load);
 }
 
+/* V as of now. The running task's time since its last charge is in none of the sums, and a task that runs alone is charged only when
+ * something interrupts its CPU: seconds can be missing. A task placed at the V of the sums then started that far behind, and the running
+ * one, charged a moment later, did not get the CPU back before the newcomer had caught up: it waited for as long as it had run alone.
+ * Computed, not charged: a charge can send a signal (rq_unlock), and tasks are woken with other locks held. */
+static uint64_t avg_vruntime_now(struct runq *q) {
+    const tcb_t *cur = g_cpus[q - g_rq].current;
+    int64_t ran;
+
+    if (!q->load) return q->origin;
+    if (!g_started || IS_IDLE(cur) || (ran = (int64_t)(clock_ns() - cur->exec_start)) <= 0) return avg_vruntime(q);
+    return q->origin + (uint64_t)div64_s32_floor(q->lag_sum + ran * NICE_0_WEIGHT, q->load);       /* weight * to_virtual(ran) */
+}
+
 static bool eligible(struct runq *q, const tcb_t *t) {
     return q->lag_sum >= offset(q, t) * (int64_t)q->load;      /* v <= V without dividing */
 }
@@ -336,16 +349,16 @@ static tcb_t *pick(struct runq *q, tcb_t *curr) {
 static void place(struct runq *q, tcb_t *t, bool is_new) {
     uint64_t vslice = slice_virtual(t);
 
-    t->vruntime = avg_vruntime(q) - (is_new ? 0 : (uint64_t)t->vlag);
+    t->vruntime = avg_vruntime_now(q) - (is_new ? 0 : (uint64_t)t->vlag);
     t->deadline = t->vruntime + (is_new ? vslice / 2 : vslice);
     t->ran_ns = 0;
     sums_add(q, t);
 }
 
-/* Takes a task that stops being runnable out of the sums; a sleeper keeps its lag. */
-static void unplace(struct runq *q, tcb_t *t) {
+/* Takes a task that stops being runnable out of the sums; a sleeper keeps its lag behind v, the queue's V. */
+static void unplace(struct runq *q, tcb_t *t, uint64_t v) {
     if (t->state != TASK_ZOMBIE) {
-        int64_t lag = (int64_t)(avg_vruntime(q) - t->vruntime);
+        int64_t lag = (int64_t)(v - t->vruntime);
         int64_t limit = (int64_t)to_virtual(2 * t->slice_ns > LAG_FLOOR_NS ? 2 * t->slice_ns : LAG_FLOOR_NS, t);
 
         t->vlag = lag < -limit ? -limit : lag > limit ? limit : lag;
@@ -500,7 +513,7 @@ void schedule(void) {
             queue_add(q, prev);
         }
     } else {
-        unplace(q, prev);
+        unplace(q, prev, avg_vruntime(q));             /* charged above */
         next = pick(q, NULL);
     }
     if (!next) next = IDLE;
@@ -705,7 +718,7 @@ static bool steal_task(void) {
         if (!t) t = first(&v->pending);
         if (t && !t->on_cpu) {
             queue_del(v, t);
-            unplace(v, t);
+            unplace(v, t, avg_vruntime_now(v));
         } else {
             t = NULL;
         }
