@@ -53,6 +53,21 @@ class HostTimeout(unittest.TestCase):
             g.cleanup()
 
 
+class LateDump(unittest.TestCase):
+    def test_a_command_near_its_limit_is_dumped_while_it_runs(self):
+        g = Guest(BUILD)
+        try:
+            g.boot()
+            g.run("sleep 1", 30)
+            self.assertEqual(g.late_dump, "", "a command that is done in time costs nothing")
+            r = g.run("sleep 60", 10)
+            self.assertTrue(r.get("timed_out"))
+            self.assertRegex(g.late_dump, r"tgid \d+ 'coalbox' sleeping", "the dump was taken before agentd killed the command")
+            self.assertIn("RIP=", g.late_dump)
+        finally:
+            g.cleanup()
+
+
 class GuestTestTimeout(unittest.TestCase):
     def test_limit_is_the_budget_stretched_at_most_four_times(self):
         spec = qemu.GuestSpec(argv=["/usr/bin/hello"], budget_s=100)

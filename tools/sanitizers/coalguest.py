@@ -24,6 +24,8 @@ BUG_RE = re.compile(r"KERNEL PANIC|\*\*\* KERNEL|BUG: |UBSAN: |KSAN: |LOCKDEP: |
                     r"Unhandled exception|General Protection")
 FATAL_RE = re.compile(r"KERNEL PANIC|\*\*\* KERNEL PANIC|stack smashing")
 
+LATE_DUMP_AT = 0.7                      # of a command's time: it is still running then, a healthy one is long done
+
 
 class GuestDied(Exception):
     pass
@@ -181,12 +183,19 @@ class Guest:
         limit = host_timeout if host_timeout is not None else host_limit(timeout)
         t0 = time.monotonic()
         cancel, done = threading.Event(), threading.Event()
+        self.late_dump = ""
 
         def watch():
+            late = t0 + timeout * LATE_DUMP_AT
             while not done.wait(0.5):
                 if self.panic_line():
                     cancel.set()
                     return
+                if time.monotonic() > late:         # what the command is doing while it still runs: agentd kills it at the limit
+                    late = float("inf")
+                    self.late_dump = self.threads_dump()
+                    if not done.wait(3):            # a second look tells what moves from what does not
+                        self.late_dump += "\n" + self.threads_dump()
         if self.panic_line():
             cancel.set()
         else:
@@ -209,6 +218,19 @@ class Guest:
             raise GuestDied("%s | %s" % (e, self.tail(15)))
         finally:
             done.set()
+
+    def threads_dump(self, wait=5):
+        """The kernel's dump of every thread (NMI) and the CPUs' registers, from a guest that goes on running. Never raises."""
+        n = len(self.log())
+        try:
+            regs = [l for l in self.monitor("info registers -a").splitlines() if re.match(r"\s*(CPU#|RIP=)", l)]
+            self.monitor("nmi")
+            end = time.monotonic() + wait
+            while time.monotonic() < end and "STALL DUMP end" not in self.log()[n:]:
+                time.sleep(0.25)
+        except OSError as e:
+            return "--- no thread dump: %s" % e
+        return "--- threads %d s after the start of the guest, the command still running\n%s\n%s" % (time.monotonic() - self.t0, "\n".join(regs), self.log()[n:].strip())
 
     def hang_dump(self, gdb_timeout=90):
         """What a hung guest is doing, collected from outside (it cannot be asked): every vCPU's registers and kernel backtrace

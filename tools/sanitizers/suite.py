@@ -62,6 +62,8 @@ def run_suite(build_dir, cmdline="", only=None, memory_mb=256, keep=False, logou
                         g.monitor("nmi")             # the kernel dumps every thread's state into its log
                     time.sleep(1)
                     entry["kernel_tail"] = g.tail(int(os.environ.get("COAL_KIT_TAIL", "60")))
+                    if r.get("timed_out"):
+                        entry["kernel_tail"] = g.late_dump + "\n--- after the kill\n" + entry["kernel_tail"]
                 entry.update(ok=ok, exit_code=r.get("exit_code"), signal=r.get("signal"), timed_out=bool(r.get("timed_out")), tail=out[-600:])
             except GuestTimeout as e:                    # hung: dumped from outside (gdb, NMI) and killed by Guest.run
                 entry.update(ok=False, exit_code=None, timed_out=True, host_timeout=True, tail="guest hung: %s" % e, kernel_tail=e.dump)
