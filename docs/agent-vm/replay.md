@@ -153,7 +153,13 @@ the stopped process: the vCPU thread waits on a condition variable inside QEMU's
 timeout, nothing of the guest or of the gateway involved. Replaying that one bundle 12 times: 8 stopped (some twice), each
 restart then replayed to the end with the recorded output. Other bundles did not stop in the 16 repeats of
 `replay/mcp_fork` or in the rest of the CI profile, so it depends on the recording (this one starts from a snapshot and its
-first host input comes right after the load); the cause is not found. `replay_session` now reads the instruction count every
+first host input comes right after the load). In December 2026 a child in the merge gate stopped in all three attempts, always at
+the snapshot's own instruction count: before its first instruction. What decides it is how the guest starts once the snapshot
+has loaded. QEMU used to start it by itself, which races with the end of the load. Recordings made that way replayed only when
+the replay started by itself too (30 of 30; held with `-S` until our `cont`: 0 of 30), except the one in the gate, which was the
+other way round (14 of 40 against 40 of 40). Recordings and replays from a snapshot are now both held (`"start": "cont"` in the
+manifest): 62 of 62 replayed. Older bundles do not say how they started, so their attempts alternate between the two. What QEMU
+waits for inside was not traced. As a net for the rest, `replay_session` reads the instruction count every
 5 s; if it has not moved for 90 s it kills QEMU and replays again, up to 3 attempts, and reports the number of restarts
 (`stalls` in the result, a line in the tool text, `replay_stalls` in the manifest of a session it verified, and a line in the
 output of `replay/mcp_fork`). If all attempts stall the replay is reported as failed. `unit/gateway_replay_stall` tests the

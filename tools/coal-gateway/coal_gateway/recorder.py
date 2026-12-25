@@ -251,9 +251,11 @@ PIPE_BACKLOG_WARN = 512 << 10
 SESSION_ARGS = "root=ram agentd.credit=1 coal.rr=1"     # credit: flow control for the serial link; rr: a 1 ms guest tick
 
 
-def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args, link_wait=True, incoming=None):
+def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args, link_wait=True, incoming=None, hold=True):
     """mode: record, replay, or base (icount without a log: the VM a fork snapshot is taken from; QEMU 8.2 cannot migrate out
-    of a recording or a replaying VM). incoming: a snapshot file to start from (the VM then waits for QMP cont)."""
+    of a recording or a replaying VM). incoming: a snapshot file to start from; the
+    guest then waits for QMP cont (hold), else QEMU starts it at the end of the load. A recording and its replay must do the same:
+    see _replay_once."""
     mem = memory_mb + ((os.path.getsize(disk) + (1 << 20) - 1) >> 20)
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
@@ -262,7 +264,8 @@ def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", ("shift=%d,sleep=on" % shift) if mode == "base" else "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")] + (
-            ["-incoming", "exec:cat " + shlex.quote(incoming)] if incoming else [])
+            ["-incoming", "exec:cat " + shlex.quote(incoming)] if incoming else []) + (
+            ["-S"] if incoming and hold else [])
 
 
 def _sha(b):
@@ -394,6 +397,7 @@ class Session:
         self.snapshot = snapshot                  # a fork snapshot to start from: {"file", "sha256", "hello", "parent", "after_step"}
         if snapshot:
             self.manifest["snapshot_sha256"] = snapshot["sha256"]
+            self.manifest["start"] = "cont"                   # the guest was held until the snapshot had loaded: see _replay_once
             self.manifest["snapshot_hello"] = snapshot["hello"]
             self.manifest["parent"] = {"bundle": snapshot["parent"], "after_step": snapshot["after_step"]}
             self.manifest["memory_mb"] = snapshot["memory_mb"]
@@ -745,11 +749,14 @@ def _on_one_cpu():
 def _replay_once(args, rep, snap):
     """One replay of a recording. Returns "done", "snapshot" (did not load), "timeout" or "stalled".
 
-    QEMU 8.2 can stop a replay while the guest is idle: the vCPU sits in HLT, no timer is armed, and the replay waits for
-    an event that is never delivered (seen as 0 % CPU, no system call for seconds, the instruction count not moving). It
-    is a property of the replay run, not of the recording: the same bundle replays to the end on another attempt. The
-    instruction count is watched, and a replay that has not moved for REPLAY_STALL_S seconds is killed so that it can be
-    tried again."""
+    QEMU 8.2 can stop a replay before its first instruction: the vCPU sits in HLT, no timer is armed, and the replay waits
+    for an event that is never delivered (0 % CPU, the instruction count not moving; nothing sent to QEMU gets it going).
+    It is decided by how the guest starts after a snapshot has loaded, in the recording and in the replay: by itself at the
+    end of the load, or held (-S) until our cont. Recorded by itself: most logs replay only by themselves (0 stops of 30; held
+    30 of 30), but one in the merge gate only held (0 of 40; by itself 26 of 40), so that start is a race. Recorded held: no
+    stop in 62 replays. Both are held now ("start": "cont" in the manifest); for a recording from before that, the attempts
+    alternate. What QEMU waits for was not traced. The watch on the instruction count stays: a replay that has not moved for
+    REPLAY_STALL_S seconds is killed and tried again."""
     with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                              start_new_session=True, preexec_fn=_on_one_cpu())
@@ -800,7 +807,9 @@ def replay_session(build_dir, d):
                 raise ToolError("cannot replay: the snapshot %s of this branch is not in %s" % (m["snapshot_sha256"][:12], os.path.dirname(snap)))
             if sha256_file(snap) != m["snapshot_sha256"]:
                 raise ToolError("cannot replay: the snapshot file %s is not the one the bundle was recorded from" % snap)
-        args = _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"], m["session_args"], incoming=snap)
+        def args(attempt):
+            hold = m.get("start") == "cont" or attempt % 2 == 1
+            return _session_qemu_args(qemu, rep, "replay", kernel, disk, m["memory_mb"], m["seed"], m["shift"], m["session_args"], incoming=snap, hold=hold)
         slot = None
         try:
             from testkit import slots
@@ -815,7 +824,7 @@ def replay_session(build_dir, d):
                         os.unlink(os.path.join(rep, n))
                     except OSError:
                         pass
-                res = _replay_once(args, rep, snap)
+                res = _replay_once(args(attempt), rep, snap)
                 if res != "stalled":
                     break
                 stalls += 1
