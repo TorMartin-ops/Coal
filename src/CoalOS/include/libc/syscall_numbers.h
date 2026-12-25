@@ -222,6 +222,7 @@
 #define SYS_PREADV2          327
 #define SYS_PWRITEV2         328
 #define SYS_STATX            332
+#define SYS_CLOSE_RANGE      436
 #define SYS_FACCESSAT2       439
 #define SYS_FCHMODAT2        452
 

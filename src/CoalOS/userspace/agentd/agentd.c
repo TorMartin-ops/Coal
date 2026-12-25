@@ -1175,6 +1175,7 @@ static void build_env(const struct req *r, char *buf, size_t cap, char **envp) {
 /* Closes every descriptor from `first` on (in the child before execve): nothing agentd holds may reach a command, whatever
  * flags it was opened with. */
 static void close_from(int first) {
+    if (SYS3(SYS_CLOSE_RANGE, first, ~0u, 0) == 0) return;
     unsigned long l[2] = { 1024, 1024 };
     if (SYS2(SYS_GETRLIMIT, RLIMIT_NOFILE, l) < 0 || l[0] > 65536) l[0] = 65536;
     for (unsigned long fd = (unsigned long)first; fd < l[0]; fd++) SYS1(SYS_CLOSE, fd);

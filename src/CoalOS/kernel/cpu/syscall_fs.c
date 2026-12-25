@@ -125,6 +125,13 @@ long sc_creat(uintptr_t path, uint32_t mode) { return sc_open(path, O_CREAT | O_
 
 long sc_close(uint32_t fd) { return sys_close((int)fd); }
 
+long sc_close_range(uint32_t first, uint32_t last, uint32_t flags) {
+    enum { CLOSE_RANGE_UNSHARE = 2, CLOSE_RANGE_CLOEXEC = 4 };
+
+    if (flags & ~(uint32_t)(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) || first > last) return -EINVAL;
+    return sys_close_range(first, last, (flags & CLOSE_RANGE_UNSHARE) != 0, (flags & CLOSE_RANGE_CLOEXEC) != 0);
+}
+
 long sc_dup(uint32_t fd) { return sys_dup((int)fd); }
 
 long sc_dup2(uint32_t oldfd, uint32_t newfd) {

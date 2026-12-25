@@ -66,6 +66,9 @@ void    sys_file_free_unused(sys_file_t *sf);
 int     sys_install_sfile(sys_file_t *sf, bool cloexec);
 
 int     sys_close(int fd);
+/** close_range(2): closes the open descriptors in [first, last], or only marks them close-on-exec; `unshare` gives the caller a table
+ *  of its own first if another task shares it. The cost is that of the table's size, not of the range. */
+int     sys_close_range(unsigned first, unsigned last, bool unshare, bool cloexec);
 ssize_t sys_read(int fd, void *buf, size_t count);
 ssize_t sys_write(int fd, const void *buf, size_t count);
 int     sys_fstat(int fd, struct kstat *st);

@@ -195,6 +195,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 328 | pwritev2 | `sc_pwritev2` | flags accepted |
 | 332 | statx | `sc_statx` | basic stats mask |
 | 435 | clone3 | `sc_clone3` | no `set_tid` or `cgroup`; `pidfd` is ignored as on Linux without `CLONE_PIDFD` |
+| 436 | close_range | `sc_close_range` | CLOSE_RANGE_UNSHARE, CLOSE_RANGE_CLOEXEC |
 | 439 | faccessat2 | `sc_faccessat2` | AT_EACCESS, AT_SYMLINK_NOFOLLOW |
 | 441 | epoll_pwait2 | `sc_epoll_pwait2` |  |
 | 452 | fchmodat2 | `sc_fchmodat2` | AT_SYMLINK_NOFOLLOW |

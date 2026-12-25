@@ -383,6 +383,51 @@ bool sys_get_cloexec(int fd) {
     return on;
 }
 
+/* Takes the lowest open descriptor in [*from, last] out of the table and moves *from past it; NULL when there is none. */
+static sys_file_t *take_next(struct files_struct *ft, unsigned *from, unsigned last) {
+    sys_file_t *sf = NULL;
+    uintptr_t fl = spinlock_acquire_irqsave(&ft->lock);
+
+    for (unsigned fd = *from; fd < ft->size && fd <= last; fd++) {
+        if (!(sf = ft->fd[fd])) continue;
+        ft->fd[fd] = NULL;
+        ft->cloexec[fd / 64] &= ~(1ull << (fd % 64));
+        if (fd < ft->next) ft->next = fd;
+        *from = fd + 1;                                 /* at most ft->size: cannot wrap */
+        break;
+    }
+    spinlock_release_irqrestore(&ft->lock, fl);
+    return sf;
+}
+
+int sys_close_range(unsigned first, unsigned last, bool unshare, bool cloexec) {
+    pcb_t *p = get_current_process();
+    struct files_struct *ft = p->files;
+    sys_file_t *sf;
+    bool any = false;
+
+    if (unshare && __atomic_load_n(&ft->refs, __ATOMIC_ACQUIRE) > 1) {
+        if (!(ft = files_copy(p->files))) return -ENOMEM;
+        files_put(p->files);
+        p->files = ft;
+    }
+    if (cloexec) {
+        uintptr_t fl = spinlock_acquire_irqsave(&ft->lock);
+
+        for (unsigned fd = first; fd < ft->size && fd <= last; fd++)
+            if (ft->fd[fd]) ft->cloexec[fd / 64] |= 1ull << (fd % 64);
+        spinlock_release_irqrestore(&ft->lock, fl);
+        return 0;
+    }
+    while ((sf = take_next(ft, &first, last))) {        /* one at a time: the last close of a file can sleep */
+        locks_release_posix(ft, sf->vfs_file);
+        sys_file_put(sf);                               /* its error is lost, as on Linux */
+        any = true;
+    }
+    if (any) unix_gc();
+    return 0;
+}
+
 void sys_set_cloexec(int fd, bool on) {
     struct files_struct *ft = get_current_process()->files;
     uintptr_t fl = spinlock_acquire_irqsave(&ft->lock);

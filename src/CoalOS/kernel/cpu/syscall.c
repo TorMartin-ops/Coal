@@ -245,6 +245,7 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_PREADV2]           = SC(sc_preadv2),
     [SYS_PWRITEV2]          = SC(sc_pwritev2),
     [SYS_STATX]             = SC(sc_statx),
+    [SYS_CLOSE_RANGE]       = SC(sc_close_range),
     [SYS_FACCESSAT2]        = SC(sc_faccessat2),
     [SYS_FCHMODAT2]         = SC(sc_fchmodat2),
 };
