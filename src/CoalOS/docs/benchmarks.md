@@ -1,4 +1,8 @@
-| test                 | unit | wall-clock median |             p10 .. p90 | icount median |
+# Kernel benchmarks
+
+How single kernel changes were measured, kept as history: most of it is older than December 2026. Current figures are in
+[limits.md](../../../docs/limits.md), [memory.md](../../../docs/agent-vm/memory.md) and [compare-docker.md](../../../docs/compare-docker.md).
+Run `tools/bench/kbench.py` for today's numbers.
 
 > **x86_64 port.** The tables and the sysenter/`int 0x80` sections below were measured on the former i386
 > kernel and are kept as history. Coal now enters the kernel with `syscall`. Instructions per operation
@@ -6,6 +10,7 @@
 > null_syscall 131 -> 144, ctx_2 2987 -> 2301, fork_exit_wait 52010 -> 44984, fork_exec_wait 102602 -> 87030,
 > page_fault 1431 -> 876, pipe_bw 632 -> 932 MB/s, clock_gettime 99 -> 81, pipe_rw_1b 1804 -> 1746.
 
+| test                 | unit | wall-clock median |             p10 .. p90 | icount median |
 |----------------------|------|-------------------|------------------------|---------------|
 | null_syscall         | ns   |            647.79 |       635.69 .. 683.04 |        104.05 |
 | read_zero_1b         | ns   |           1830.51 |     1561.61 .. 2164.56 |        694.35 |

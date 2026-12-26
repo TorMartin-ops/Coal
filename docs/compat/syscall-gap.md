@@ -5,38 +5,39 @@ syscalls it used are compared by name with Coal's table (`kernel/cpu/syscall.c`,
 Workloads start through `sh -c`, as an agent runs them, so the shell's own calls count too.
 To regenerate: `tools/harness/syscall_gap.py --collect /tmp/gap-logs --markdown docs/compat/syscall-gap.md`.
 
-Coal implements 168 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
+Coal implements 215 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
 
 ## Workloads
 
 | Workload | Syscalls used | Missing | Coverage |
 | --- | ---: | ---: | ---: |
-| python3-c | 43 | 2 | 95.3% |
+| python3-c | 43 | 1 | 97.7% |
 | node-e | 51 | 4 | 92.2% |
-| gcc-hello | 44 | 2 | 95.5% |
-| git-init-commit-log | 74 | 6 | 91.9% |
-| pytest-tiny | 51 | 2 | 96.1% |
+| gcc-hello | 44 | 1 | 97.7% |
+| git-init-commit-log | 89 | 5 | 94.4% |
+| pytest-tiny | 51 | 1 | 98.0% |
 | make-j | 43 | 1 | 97.7% |
 
 ## Missing syscalls, ranked by workloads needing them
 
 | # | Syscall | Workloads | Calls | Needed by |
 | ---: | --- | ---: | ---: | --- |
-| 1 | `rseq` | 6/6 | 37 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 2 | `readlinkat` | 3/6 | 3 | python3-c, git-init-commit-log, pytest-tiny |
-| 3 | `faccessat2` | 2/6 | 5 | gcc-hello, git-init-commit-log |
-| 4 | `capget` | 1/6 | 15 | node-e |
-| 5 | `io_uring_enter` | 1/6 | 3 | node-e |
-| 6 | `io_uring_setup` | 1/6 | 3 | node-e |
-| 7 | `waitid` | 1/6 | 3 | git-init-commit-log |
-| 8 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
-| 9 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
+| 1 | `rseq` | 6/6 | 60 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
+| 2 | `capget` | 1/6 | 15 | node-e |
+| 3 | `io_uring_enter` | 1/6 | 3 | node-e |
+| 4 | `io_uring_setup` | 1/6 | 3 | node-e |
+| 5 | `waitid` | 1/6 | 3 | git-init-commit-log |
+| 6 | `fadvise64` | 1/6 | 2 | git-init-commit-log |
+| 7 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
+| 8 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
 
 ## In the table but incomplete
 
 These return `-ENOSYS` for some arguments, so a workload using them can still fail:
 
-- `mmap`: `if (file && (flags & MAP_SHARED)) return -ENOSYS;           /* shared file mappings are not supported */`
+- `chroot`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
+- `clock_settime`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
 - `mremap`: `if (flags & MREMAP_FIXED) return -ENOSYS;`
-- `newfstatat`: `if (dirfd != AT_FDCWD) return -ENOSYS;          /* AT_SYMLINK_NOFOLLOW is moot: no symbolic links */`
-- `openat`: `if (dirfd != AT_FDCWD) return -ENOSYS;          /* directory-relative lookup is not supported */`
+- `setdomainname`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
+- `sethostname`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
+- `settimeofday`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`

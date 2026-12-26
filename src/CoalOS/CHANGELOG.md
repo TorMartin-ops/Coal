@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+December 2026, newest first:
+
+- Recorder: a recording that starts from a snapshot and its replay are both held until the recorder starts them (`"start": "cont"` in the
+  manifest): 62 of 62 replays were exact. Older bundles are tried both ways.
+- `close_range` (`CLOSE_RANGE_UNSHARE`, `CLOSE_RANGE_CLOEXEC`). agentd closes a command's descriptors with it instead of about 1,020 calls:
+  one command 2.16 -> 1.74 ms (TCG).
+- Several CPUs per sandbox: `COAL_CPUS=N` in the gateway, off by default. Forks and snapshots keep the number; recording needs one CPU.
+  Reads of cached file data run without the big kernel lock, and a boot CPU that waits for the lock halts. `debug/racecheck` checks the
+  code that runs without the lock.
+- Scheduler: a thread that ran alone no longer waits for a newcomer to catch up (902 -> 3.6 ms in `threads/sched_alone`; Linux 8 ms).
+- Futex: the mark a dying owner leaves in a robust mutex goes into the page the process sees, also when a sibling forks at that moment.
+- ext2: after a power cut a file replaced by a rename is the old or the new one, also when it has another hard link or both
+  inodes share a disk block (`ext2/replace_host`). A rename that finds no memory fails instead of losing its order.
+- ext2 and page cache: clean cache has no fixed limit and is given back under memory pressure; `/proc/cachestat` and `Cached`, `Buffers` and
+  `MemAvailable` in `/proc/meminfo` show it. The flush thread writes in larger commands and takes over the writing from programs.
+- `read`, `write`, `sendfile` and `copy_file_range` move 64 KiB at a time instead of 4.
+- Agent protocol: `fs.write` and `fs.read` carry their data unencoded when both sides offer it; `fs.write` no longer syncs the file system.
+  With the larger transfers, a 32 MiB upload costs the guest 121 M instructions instead of 1,656 M.
+- Gateway: `COAL_MACHINE=microvm` and `COAL_GATEWAY_SHARED=1`. Ten idle sandboxes: 37.4 -> 23.8 MiB each with both (TCG, `docs/agent-vm/memory.md`).
+- Bootable ISO and disk images for ordinary virtual machines, tested on QEMU with TCG and KVM (`docs/run-on-hypervisors.md`).
+- Test kit: a guest command near its time limit is dumped while it still runs.
+
+November 2026:
+
 - ext2 root file system on virtio-blk (revision 1, 128/256 byte inodes, 1/2/4 KiB blocks, sparse_super, filetype,
   large_file), replacing FAT16 as the default root. Page-cache data path, linear directories, all Linux rename rules,
   links, symbolic links, special files, permissions, orphans, `statfs`, `fsync`/`syncfs` through the disk flush, a

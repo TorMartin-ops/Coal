@@ -25,7 +25,7 @@ Two things, in this order:
 
 - Processes in the guest are not separated by capabilities, seccomp, namespaces or cgroups. None exist.
 - A guest process running as root can do anything in the guest, including reading and writing the agent link and every device (device nodes are world-writable).
-- The kernel is one address space with one big lock, written in C, about 32,000 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
+- The kernel is one address space with one big lock around almost all of it, written in C, about 37,700 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
 - Side channels, resource exhaustion by the guest (a guest can use all the CPU and memory it was given), and denial of service against the gateway by a hostile guest are not defended against beyond a few caps. A hostile guest can make recordings fail to replay.
 - The network stack has no firewall and has not been fuzzed or reviewed in depth against hostile peers.
 - Replay bundles are not signed. A bundle is trusted input: do not replay bundles from people you do not trust (see the open items below).
@@ -69,7 +69,7 @@ Found by the two reviews and still open, listed in general terms and not fixed o
 - The page-fault handler, `fork`'s copy-on-write path, the scheduler and `clone` internals, in depth.
 - A fuzzing campaign longer than minutes. The system call fuzzer ran fixed-seed campaigns (a 10-minute run found nothing) and is in the kit; it has not run for days.
 - The network stack against hostile peers. With the default restricted network the guest's only link partner is QEMU, which limits exposure; with `COAL_NET=open`, `hostfwd` or a real LAN it does not.
-- SMP races: the big kernel lock hides most of them, and SMP guests are experimental ([limits.md](../limits.md)).
+- SMP races: the big kernel lock hides most of them, `debug/racecheck` covers only the code that runs without it, and SMP guests are experimental ([limits.md](../limits.md)).
 - Anything that needs the code to run to confirm: the second round was reading only.
 - Any assessment of QEMU, the host operating system or the MCP client.
 

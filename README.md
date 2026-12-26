@@ -6,15 +6,16 @@ result: boot a machine in about a second, run commands in it, copy it, record wh
 and replay it exactly, and give it files from the host without giving it the host.
 
 Unmodified Linux binaries run on it: static musl and glibc programs, and dynamically linked Ubuntu 24.04
-programs such as bash, git, gcc, make, python3, node 22 and cargo. It is written and tested on QEMU (TCG).
+programs such as bash, git, gcc, make, python3, node 22 and cargo. It runs on QEMU, with KVM or without it (TCG);
+the test gate runs on TCG.
 It started as a student project (IKT218, University of Agder, 2025) and is now maintained by one person.
 It is not a security boundary: see [SECURITY.md](SECURITY.md).
 
 ## Why Coal
 
 - What is unusual: an agent session on a kernel written from scratch can be recorded and replayed with the same console bytes and the same instruction count, and forked after any step into branches that are recorded on their own. The kernel and the recorder are built for that; see the [five-minute demo](docs/demo.md), which runs `git` and `gcc` in the guest.
-- Who it is for: people building or testing agent tooling who need to rerun a session exactly, compare two continuations of it, or study how a program uses the Linux system call interface, and people who want a small kernel they can read (about 47,600 lines of C in all).
-- What it is not: not a hardened sandbox (see the [threat model](docs/security/model.md)), not fast (QEMU TCG only, one big kernel lock, no KVM mode; see [limits](docs/limits.md)), not a Linux replacement (some system calls are missing), and not a service: it is maintained by one person.
+- Who it is for: people building or testing agent tooling who need to rerun a session exactly, compare two continuations of it, or study how a program uses the Linux system call interface, and people who want a small kernel they can read (about 37,700 lines of kernel C).
+- What it is not: not a hardened sandbox (see the [threat model](docs/security/model.md)), not the lightest (an idle sandbox takes tens of MiB of host memory, and most kernel work is done under one lock; see [limits](docs/limits.md) and [Coal against Docker, measured](docs/compare-docker.md)), not a Linux replacement (some system calls are missing), and not a service: it is maintained by one person.
 
 ## Try it
 
@@ -51,19 +52,19 @@ known gaps. **Not yet** means it is not built or does not work.
 
 | Area | Status | What it is, and what is measured |
 |---|---|---|
-| Linux ABI | works | Over 200 entries in the system call table, with Linux numbers and struct layouts ([table](src/CoalOS/docs/syscalls.md)); some entries accept only some arguments. Threads (`clone`, futex), signals, `fork` with copy-on-write, file-backed `mmap` through a page cache, `epoll`, `AF_UNIX` sockets, user ids with the Linux permission checks. Missing calls that real programs use are listed in [syscall-gap.md](docs/compat/syscall-gap.md) (for example `rseq`, `io_uring`, `pidfd_open`, `waitid`). Tests: `guest/abi_test`, `guest/syscall_test`, `guest/libc_test`. |
+| Linux ABI | works | 215 entries in the system call table, with Linux numbers and struct layouts ([table](src/CoalOS/docs/syscalls.md)); some entries accept only some arguments. Threads (`clone`, futex), signals, `fork` with copy-on-write, file-backed `mmap` through a page cache, `epoll`, `AF_UNIX` sockets, user ids with the Linux permission checks. Missing calls that real programs use are listed in [syscall-gap.md](docs/compat/syscall-gap.md) (for example `rseq`, `io_uring`, `pidfd_open`, `waitid`, `fadvise64`). Tests: `guest/abi_test`, `guest/syscall_test`, `guest/libc_test`. |
 | Real programs | works | Each of these runs on the kernel and its output equals the host's: bash, coreutils, git, gcc with make -j2, python3 (unittest, sqlite3, multiprocessing, sockets), node 22 (http, child_process, worker_threads), cargo build and test ([workloads](docs/compat/workloads.md)). Tests: `coaltest distro`. Tests: `distro/git`, `distro/gcc`, `dynamic/dyn_basic_glibc`. |
-| File systems | works | ext2 root on virtio-blk or ATA, FAT16/32, tmpfs, devfs, procfs, pipes. No journal: after a power cut an ext2 root may need `e2fsck`. Tests: `guest/ext2_test`, `guest/fs_stress`, `ext2/crash_qemu`. |
+| File systems | works | ext2 root on virtio-blk or ATA, FAT16/32, tmpfs, devfs, procfs, pipes. Clean cache uses free memory and gives it back under pressure. No journal: after a power cut an ext2 root may need `e2fsck`; a file replaced by a rename is then either the old or the new one. Tests: `guest/ext2_test`, `guest/fs_stress`, `guest/cache_test`, `ext2/crash_qemu`, `ext2/replace_host`. |
 | Network | works, small | One Intel e1000 NIC behind QEMU user networking (NAT), IPv4, TCP, UDP, ICMP, DHCP, DNS. No TLS in the guest (`coal_download` fetches HTTPS on the host). virtio-net is not implemented. Tests: `net/syn_arp_loss`, `smoke/gateway_end_to_end`. |
 | virtio | works | virtio-blk, console, rng and vsock on PCI; virtio-blk also on `microvm` (MMIO). The agent link can run over COM2, the virtio console or vsock. Tests: `gateway/protocol_virtio`, `gateway/protocol_vsock`. |
-| Agent gateway | works | `tools/coal-gateway`: 45 MCP tools over stdio or Streamable HTTP (bearer token, optional OAuth). Run commands and background jobs with limits, read and write files, kernel log, screen and keyboard, snapshots. Tests: `unit/gateway_http`, `smoke/quickstart`, `replay/mcp_fork`. |
+| Agent gateway | works | `tools/coal-gateway`: 45 MCP tools over stdio or Streamable HTTP (bearer token, optional OAuth). Run commands and background jobs with limits, read and write files, kernel log, screen and keyboard, snapshots. Optional: a smaller virtual machine (`COAL_MACHINE=microvm`) and one shared gateway for many sandboxes (`COAL_GATEWAY_SHARED=1`), which together take ten idle sandboxes from 37.4 to 23.8 MiB each ([memory.md](docs/agent-vm/memory.md)). Tests: `unit/gateway_http`, `smoke/quickstart`, `replay/mcp_fork`. |
 | Whole-VM snapshot and fork | works | Copy a running VM into 1 to 64 children, nested. Measured once, QEMU TCG on a shared host: one child starts in 0.11 s, each further child costs about 18 MB, restoring a warm snapshot to a working agent takes 0.12 s against 1.26 s for a cold boot ([fork.md](docs/agent-vm/fork.md)). These are single runs, not averages. Tests: `fork/vm`. |
-| Record and replay | works | A command or a multi-step session is recorded in a fresh guest and replays with the same console bytes and instruction count, with no host involved. A session can be forked after any step into recorded branches. The recorder verifies every recording by replaying it once. The link between host and guest is a pair of FIFOs with 1 MiB of room: if the host stops reading the guest's output for more than that, the recording may not replay (the recorder says so in the error) ([replay.md](docs/agent-vm/replay.md)). Recordings made while three busy loops compete for two host CPUs replayed 16 of 16 times (12 of 16 failed before the link moved to FIFOs). Tests: `replay/sessions`, `replay/branches`, `replay/load_sessions`. |
+| Record and replay | works | A command or a multi-step session is recorded in a fresh guest and replays with the same console bytes and instruction count, with no host involved. A session can be forked after any step into recorded branches. The recorder verifies every recording by replaying it once. The link between host and guest is a pair of FIFOs with 1 MiB of room: if the host stops reading the guest's output for more than that, the recording may not replay (the recorder says so in the error) ([replay.md](docs/agent-vm/replay.md)). A session branched from a snapshot is recorded and replayed with the same start: 62 of 62 replays were exact. Recordings made while three busy loops compete for two host CPUs replayed 16 of 16 times (12 of 16 failed before the link moved to FIFOs). Tests: `replay/sessions`, `replay/branches`, `replay/load_sessions`. |
 | Context from the host | works | `coal_context_mount` shows a host directory in the guest as `/ctx/<name>`. The tree appears at once; a file's data is fetched from the host when something opens it and verified against a manifest hash. Secrets (`.env`, keys, `.ssh`, credential files) are never shared. One run on a 1229-file project (8.7 MB): `git status` fetched 6 files (57 KB), `make` with the distro gcc fetched 12 files, `pytest` fetched 123 files (1.8 MB). Changes come back only through `coal_context_diff` (a unified diff to review) and `coal_context_apply` (writes exactly that diff, refuses if the host file changed, keeps a `.coal-orig` backup). [context.md](docs/agent-vm/context.md) Tests: `unit/gateway_context`, `distro/context`, `replay/context`. |
-| Testing | works | `coaltest` runs about 100 tests in its CI profile (97 at the last full gate), each twice with identical results required, plus fuzzers, a debug kernel with UBSan, heap and lock checks, and an LTP syscall subset: 236 of its 764 test programs are on the known-failure list ([baseline](tools/testkit/baselines/ltp_known_failures.txt), not re-measured for this text). [testing](docs/testing/README.md) Tests: `unit/kit`, `unit/docs_check`. |
-| SMP | experimental | `coal.smp=N` starts more CPUs. One big kernel lock: user code runs in parallel, kernel code does not. Off by default. SMP guests cannot be recorded, replayed or forked. |
-| Firecracker | not yet | The guest hooks for fork are written for it; nothing has been run on it. All testing is QEMU. |
-| KVM | not yet | The CI profile and record/replay use TCG. `coaltest --accel kvm` is accepted and runs each test once; it is not part of the gates. |
+| Testing | works | `coaltest` runs 165 tests in its CI profile (all passed at the last full gate, 26 December 2026), each twice with identical results required, plus fuzzers, a debug kernel with UBSan, heap and lock checks, a race checker for code that runs without the big kernel lock ([racecheck](docs/testing/racecheck.md)), and an LTP syscall subset: 236 of its 764 test programs are on the known-failure list ([baseline](tools/testkit/baselines/ltp_known_failures.txt), not re-measured for this text). [testing](docs/testing/README.md) Tests: `unit/kit`, `unit/docs_check`. |
+| SMP | experimental | `COAL_CPUS=N` gives a sandbox N CPUs (`coal.smp=N` on the kernel command line). User code runs in parallel; kernel code runs under one big lock, except reads of cached files. Off by default. Such a sandbox can be forked and snapshotted, but not recorded or replayed. Tests: `threads/thr_smp_musl`, `fork/vm_2cpus`. |
+| Firecracker | not yet | The guest hooks for fork are written for it; nothing has been run on it. |
+| KVM | experimental | The gateway and the test kit use it when `/dev/kvm` is usable (`COAL_ACCEL=tcg` or `kvm` decides). The boot tests passed on it (16 December 2026, nested in WSL2) and the [Docker comparison](docs/compare-docker.md) ran on it. The merge gate and record/replay use TCG. VirtualBox, Hyper-V and VMware are untested ([hypervisors](docs/run-on-hypervisors.md)). |
 | Forking a session that has context mounts | not yet | The recorder refuses it. |
 | Per-chunk fetch of context | not yet | A lazily mounted file is fetched whole when it is opened. |
 | TLS, virtio-net, IPv6 | not yet | |
@@ -74,7 +75,7 @@ known gaps. **Not yet** means it is not built or does not work.
 - Recording uses QEMU 8.2's record/replay: TCG with `-icount`, so guest time is instruction count, not wall time, and a recorded guest is slow.
   QEMU 8.2 cannot migrate out of a recording or a replay, so a branch of a recorded session is made by re-running its steps in a plain VM.
 - A recorded session lives in a RAM root with no disk and no network.
-- The big kernel lock limits SMP scaling; `tools/bench/smp_scaling.sh` measures it.
+- The big kernel lock limits SMP scaling (only reads of cached files do without it); `tools/bench/smp_scaling.sh` measures it.
 - An unmodified program can still hit a system call that is missing or incomplete (see the syscall-gap list). The LTP baseline lists the cases known to differ from Linux.
 - `coal_context_apply` checks the host file's identity right before it replaces it. There is no portable compare-and-rename, so a writer that wins the last few microseconds is
   overwritten (the backup keeps the file that was verified).
@@ -93,9 +94,10 @@ tools/testkit                        coaltest: the test runner (admission contro
 tools/harness, difftest, fuzz        host-driven tests, syscall differential tests against Linux, system call fuzzer
 docs/agent-vm                        agent protocol, gateway, fork, replay, context, virtio
 docs/compat, docs/testing, docs/security
+docs/limits.md, docs/compare-docker.md, docs/run-on-hypervisors.md
 ```
 
-Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md). Roughly 32,000 lines of kernel C and 15,600 lines of user-space C (counted with `wc`).
+Start with [ARCHITECTURE.md](src/CoalOS/docs/ARCHITECTURE.md). About 37,700 lines of kernel C and 23,000 lines of user-space C, tests included (`.c` files, counted with `wc`).
 
 ## Credits
 

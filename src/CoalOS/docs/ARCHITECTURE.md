@@ -40,7 +40,7 @@ About 32,000 lines of kernel C (40,000 with headers and assembly), including an 
   (`buddy.c`), slab caches for 16 B - 1 KiB objects (`slab.c`), `kmalloc` on top.
 - Per-process `mm_struct` with a red-black tree of VMAs (`mm.c`), demand-paged
   anonymous memory, copy-on-write fork, `brk`, anonymous `mmap`, `mprotect` (splits VMAs;
-  `PROT_NONE` is a present page without the user bit) and `madvise` (accepted, no effect).
+  `PROT_NONE` is a present page without the user bit) and `madvise` (`MADV_DONTNEED` and `MADV_FREE` act on private anonymous pages, other advice is ignored).
 - File mappings (`mapcache.c`, VMAs with `VM_FILEMAP`): every regular file that is mapped or executed has a per-inode
   cache of page frames (`struct pcache` hanging off the inode, an rb tree of `cpage`). A fault fills a missing page through
   the file system's ordinary `read` driver op, so tmpfs, FAT and ext2 are all served by the same code. The fault handler
@@ -135,15 +135,22 @@ per-file back-pointers; `epoll` over thousands of descriptors is not cheap.
 ## SMP (experimental)
 
 `coal.smp=N` on the kernel command line starts N-1 application processors (default 1: no other CPU is started and the kernel behaves as
-before). Opt-in, not yet the default, and **SMP guests are not replayable**: record/replay, whole-VM fork and the deterministic icount
-suites run with one CPU (`coaltest --smp N` turns recording and output comparison off; verdicts only, multi-threaded TCG).
+before). The gateway sets it with `COAL_CPUS=N`. Opt-in, not yet the default, and **SMP guests are not replayable**: record/replay and the
+deterministic icount suites run with one CPU; fork and snapshots work with several (`fork/vm_2cpus`) (`coaltest --smp N` turns recording and output comparison off; verdicts only, multi-threaded TCG).
 
-- One big kernel lock (`kernel/sync/bkl.c`, ticket lock; design in `reports/smp.md`). Kernel code runs with it held. It is taken on
+- One big kernel lock (`kernel/sync/bkl.c`, ticket lock). Kernel code runs with it held. It is taken on
   entry from user mode and by interrupts that find the CPU idle, kept across context switches and dropped on every return to user mode
   and before `hlt`. NMI, double fault, machine check and the IPIs never take it. User-mode code runs in parallel; kernel work does not.
-  `/proc/bklstat` has the TSC ticks since SMP started and the ticks the lock was held and waited for.
+  `/proc/bklstat` has the TSC ticks since SMP started and the ticks the lock was held and waited for, and counts the fast calls below.
+  A CPU that waits halts after a short spin and is woken when its turn comes, the boot CPU too.
+- Fast calls (`kernel/cpu/syscall_fast.c`): with several CPUs a call in this table is first tried without the big kernel lock, with interrupts
+  off. It either does the whole call or changes nothing and goes back to the ordinary version under the lock. `read` of cached file data is
+  the only one so far. It only tries the locks of the ordinary read; a missing page, a due access time, more than 64 KiB or dirty mapped
+  pages send it back. `coal.bkl=read` (or `all`) puts calls back under the lock. `debug/racecheck` looks for data that such code and the
+  holder of the lock both touch (`docs/testing/racecheck.md`).
 - Per-CPU run queues (EEVDF each, `struct runq`), per-CPU idle tasks, wake-ups on an idle or the least loaded CPU, idle CPUs steal a
-  waiting task from a busy one. Per-CPU GDT/TSS/GS base, LAPIC timer and FPU owner (the FPU state is saved eagerly when switching away).
+  waiting task from a busy one. A thread is placed by the average virtual runtime as of now, with the running thread's uncharged time,
+  so a thread that ran alone does not wait for a newcomer to catch up. Per-CPU GDT/TSS/GS base, LAPIC timer and FPU owner (the FPU state is saved eagerly when switching away).
 - IPIs: 0xF0 reschedule, 0xF1 TLB shootdown (every page-table change of a mapped page goes through `paging_invalidate_page`), 0xF2 stop,
   0xF3 call. `/proc/cpuinfo` and `sched_getaffinity` list every CPU; the vDSO `getcpu` reads the CPU number from a GDT segment limit.
 - Tests: `coaltest --smp N` and `coaltest --smp-profile` fail a run whose guest does not report `smp: N of N CPUs up`; `thr_smp` needs
@@ -220,6 +227,9 @@ Consistency model. There is no journal, so the driver orders its writes:
   inode it names, an inode after the indirect blocks it uses, a freed bitmap bit after the inode that dropped the
   block. The flush writes buffers in rounds of independent blocks with a disk flush between rounds. A rename orders
   the new name before the removal of the old one (`strong` edge) and is settled with the data of the files it moves.
+- A rename over a file holds the old inode back: until the new directory entry is on the disk, the inode table is written with the old
+  inode as it was, and once more afterwards. A power cut leaves the old or the new file, not neither (`ext2/replace_host`).
+- With more than 1/8 of low memory dirty, a writer wakes the flush thread; only past 1/5 does it write back itself.
 - Freed blocks and inodes are not reused until the sync that made their removal durable (two generations of
   per-group pending maps).
 - After a power cut a disk can hold only these damage classes: leaked blocks and inodes, wrong free counters,
@@ -355,11 +365,11 @@ screen, COM1 and a 16 KiB ring read by `syslog(2)` (`dmesg`). Levels below
 
 ## MCP integration
 
-`tools/coal-gateway` (host) boots the image in QEMU and talks length-prefixed JSON frames over COM2 to
-`/sbin/agentd`, which runs commands, manages background jobs with resource limits and transfers
+`tools/coal-gateway` (host) boots the image in QEMU and talks length-prefixed JSON frames over a virtio serial port
+(COM2 when there is none) to `/sbin/agentd`, which runs commands, manages background jobs with resource limits and transfers
 files; the MCP front ends are `tools/coal-mcp/server.py` (stdio) and `tools/coal-gateway/gateway.py`
 (stdio or HTTP). The protocol is in `docs/agent-vm/protocol.md`, the gateway in
-`docs/agent-vm/gateway.md`. The UART holds the sender back when the 8 KiB receive ring is full, so the
+`docs/agent-vm/gateway.md`. On COM2 the UART holds the sender back when the 8 KiB receive ring is full, so the
 link is lossless and frames of up to 256 KiB need no host-side pacing.
 
 ## Source layout
