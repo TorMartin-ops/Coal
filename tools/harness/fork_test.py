@@ -225,6 +225,7 @@ def free_pages(build):
             check("%s_the_other_copy_is_whole" % how, sh(b, "sha256sum < /tmp/keep")[1] == keep)
             again = sh(a, FILL % (n, size, "/tmp/again", "/tmp/again"))[1]
             check("%s_new_files_in_the_copy_are_whole" % how, again == keep, again)
+            check("%s_a_copy_puts_nothing_into_the_shared_file" % how, mib(shared) < before + 4, "%.0f -> %.0f MiB" % (before, mib(shared)))
             m.branch_abort()
             check("%s_the_parent_is_whole" % how, sh(m, "sha256sum < /tmp/keep")[1] == keep)
         code, out = sh(m, "/usr/bin/fs_stress quick", 240000)

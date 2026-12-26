@@ -40,8 +40,13 @@ SHIM_SOURCE = r"""
 #include <pthread.h>
 #include <stdio.h>
 
-/* COAL_PRIVATE_MAP=PATH: mappings of that file become MAP_PRIVATE (copy-on-write) instead of MAP_SHARED. */
+/* COAL_PRIVATE_MAP=PATH: mappings of that file become MAP_PRIVATE (copy-on-write) instead of MAP_SHARED.
+   A write to a private page that is a hole in the file would first make the page in the file and then copy it, so memory that no
+   other VM ever wrote would cost twice, once of it for good. The holes are therefore plain empty memory, those of HOLE_MIN and more:
+   nobody writes the file while it is mapped like this, so a hole stays one. */
+enum { HOLE_MIN = 256 << 10, HOLE_COUNT = 4096 };              /* a mapping each; the kernel allows a process 65,530 */
 static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
+static char *ram, *ram_end;
 
 static int is_target(int fd) {
     const char *want = getenv("COAL_PRIVATE_MAP");
@@ -56,10 +61,48 @@ static int is_target(int fd) {
     return strcmp(path, want) == 0;
 }
 
+static int empty_holes(char *at, size_t len, int prot, int fd, off_t off) {
+    off_t end = off + (off_t)len, hole = off, data;
+    int n;
+
+    for (n = 0; n < HOLE_COUNT && hole < end; n++) {
+        hole = lseek(fd, hole, SEEK_HOLE);
+        if (hole < 0 || hole >= end) break;                    /* no holes, or a file system that does not know them */
+        data = lseek(fd, hole, SEEK_DATA);
+        if (data < 0 || data > end) data = end;
+        if (data - hole >= HOLE_MIN &&
+            real_mmap(at + (hole - off), (size_t)(data - hole), prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+            return -1;
+        hole = data;
+    }
+    return 0;
+}
+
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+    char *p;
+    off_t pos;
+
     if (!real_mmap) real_mmap = dlsym(RTLD_NEXT, "mmap");
-    if ((flags & MAP_SHARED) && is_target(fd)) flags = (flags & ~(MAP_SHARED | 0x3)) | MAP_PRIVATE;
-    return real_mmap(addr, len, prot, flags, fd, off);
+    if (!(flags & MAP_SHARED) || !is_target(fd)) return real_mmap(addr, len, prot, flags, fd, off);
+    p = real_mmap(addr, len, prot, (flags & ~MAP_SHARED_VALIDATE) | MAP_PRIVATE, fd, off);
+    if (p == MAP_FAILED) return p;
+    pos = lseek(fd, 0, SEEK_CUR);
+    if (empty_holes(p, len, prot, fd, off) < 0) {
+        munmap(p, len);
+        return MAP_FAILED;
+    }
+    lseek(fd, pos, SEEK_SET);
+    ram = p;
+    ram_end = p + len;
+    return p;
+}
+
+/* QEMU asks for huge pages for guest RAM. A file on tmpfs does not give them; the empty parts would, 2 MiB for every page touched. */
+int madvise(void *addr, size_t len, int advice) {
+    static int (*real)(void *, size_t, int);
+    if (advice == MADV_HUGEPAGE && (char *)addr >= ram && (char *)addr < ram_end) return 0;
+    if (!real) real = dlsym(RTLD_NEXT, "madvise");
+    return real(addr, len, advice);
 }
 
 /* A guest that reports free pages makes QEMU punch holes into the RAM file and then drop its own mapping of them. In a private
@@ -114,8 +157,8 @@ def fork_root():
 def shim_path():
     """The compiled LD_PRELOAD shim (built once per user, next to the other gateway state)."""
     d = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "coal-gateway")
-    so = os.path.join(d, "qemu_shim_3.so")                       # a new number when SHIM_SOURCE changes
-    src = os.path.join(d, "qemu_shim_3.c")
+    so = os.path.join(d, "qemu_shim_4.so")                       # a new number when SHIM_SOURCE changes
+    src = os.path.join(d, "qemu_shim_4.c")
     if os.path.exists(so):
         return so
     os.makedirs(d, mode=0o700, exist_ok=True)

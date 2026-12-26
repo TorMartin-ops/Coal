@@ -153,6 +153,38 @@ for name in ("fallocate64", "fallocate"):
                                  env=dict(os.environ, LD_PRELOAD=vmfork.shim_path(), COAL_PRIVATE_MAP=ram))
             self.assertEqual(out.stdout.split(), ["0", whole, "0", whole], out.stderr)
 
+    def test_a_hole_in_the_file_costs_one_page_not_two(self):
+        code = """import ctypes, mmap, os, re, sys
+MB = 1 << 20
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int64]
+libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.lseek(fd, 5, 0)
+for off in (0, 3 * MB):                                 # the file: 1 MiB of a, a hole, 1 MiB of b at 8, a hole to 32
+    size = 32 * MB - off
+    p = libc.mmap(None, size, 3, mmap.MAP_SHARED, fd, off)
+    m = (ctypes.c_char * size).from_address(p)
+    whole = m.raw == open(sys.argv[1], "rb").read()[off:]
+    print("same", whole, os.lseek(fd, 0, 1) == 5)
+    print("huge", libc.madvise(p, size, 14), any("hg" in l for l in open("/proc/self/smaps") if l.startswith("VmFlags")))
+    ctypes.memset(p, 0x7a, size)
+    print("written", m.raw == b"z" * size)
+    print("dropped", libc.madvise(p, size, 4), m.raw == open(sys.argv[1], "rb").read()[off:])      # MADV_DONTNEED, as for freed pages
+"""
+        ram = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else self.dir, "coal-shim-ram-%d" % os.getpid())
+        self.addCleanup(os.unlink, ram)
+        with open(ram, "wb") as f:
+            f.write(b"a" * (1 << 20))
+            f.seek(8 << 20)
+            f.write(b"b" * (1 << 20))
+            f.truncate(32 << 20)
+        out = subprocess.run([sys.executable, "-c", code, ram], capture_output=True, text=True, timeout=60,
+                             env=dict(os.environ, LD_PRELOAD=vmfork.shim_path(), COAL_PRIVATE_MAP=ram))
+        self.assertEqual(out.stdout.splitlines(), ["same True True", "huge 0 False", "written True", "dropped 0 True"] * 2, out.stderr)
+        self.assertEqual(os.stat(ram).st_blocks * 512, 2 << 20, "the holes of the file the others read were filled")
+
 
 if __name__ == "__main__":
     unittest.main()

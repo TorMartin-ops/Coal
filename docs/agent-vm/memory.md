@@ -34,6 +34,10 @@ at idle did not change measurably under TCG; it has not been measured under KVM.
 A copy maps the RAM file that the others read, and QEMU would punch the hole into that file. The `LD_PRELOAD` shim keeps it from doing so:
 a copy drops only its own pages (`fork/free_pages`; without the shim's part, the other copies lose their files).
 
+Memory that nobody had written when the copy was made is a hole in that file. The shim maps holes of 256 KiB and more as plain empty memory.
+Mapped from the file, each page the copy writes there would exist twice, in the file and in the copy: a 100 MB file in a copy cost 192 MiB of
+host memory, now 97, and all of it is back 5 s after the file is deleted, where half used to take 15 to 40 s.
+
 Copies made with `coal_fork` share the guest RAM they do not write: 0.5 MiB of it is private per copy instead of 3.9, and ten
 copies of a VM cost 18.4 MiB each with both switches (template included) against 23.8 for ten that booted. Starting every sandbox
 that way is not implemented: the copies would also share the address layout of everything that ran before the copy was made.
