@@ -33,4 +33,4 @@ Copies made with `coal_fork` share the guest RAM they do not write: 0.5 MiB of i
 copies of a VM cost 18.4 MiB each with both switches (template included) against 23.8 for ten that booted. Starting every sandbox
 that way is not implemented: the copies would also share the address layout of everything that ran before the copy was made.
 
-Other virtual machine monitors: [other-vmm.md](other-vmm.md) (open questions, nothing decided).
+Other virtual machine monitors: [other-vmm.md](other-vmm.md) (Coal stays on QEMU for now, and why).
