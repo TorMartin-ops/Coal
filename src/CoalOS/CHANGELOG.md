@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
+  deleted. Copies made with `coal_fork` give back only their own pages. `COAL_FREE_PAGES=0` turns it off (`docs/agent-vm/memory.md`).
 - Recorder: a recording that starts from a snapshot and its replay are both held until the recorder starts them (`"start": "cont"` in the
   manifest): 62 of 62 replays were exact. Older bundles are tried both ways.
 - `close_range` (`CLOSE_RANGE_UNSHARE`, `CLOSE_RANGE_CLOEXEC`). agentd closes a command's descriptors with it instead of about 1,020 calls:

@@ -9,7 +9,7 @@ ignored) over two transports. Code: `kernel/drivers/virtio/`, public API
 | Core: feature negotiation, status handshake, IRQ dispatch | `virtio.c` |
 | Split virtqueues: power-of-two rings, scatter-gather, optional `EVENT_IDX`, per-queue callbacks | `virtqueue.c` |
 | Transports | `virtio_pci.c` (modern capabilities), `virtio_mmio.c` (version 2) |
-| Drivers | `virtio_blk.c`, `virtio_console.c`, `virtio_rng.c`, `virtio_vsock.c` (+ `kernel/net/vsock.c`) |
+| Drivers | `virtio_blk.c`, `virtio_console.c`, `virtio_rng.c`, `virtio_balloon.c`, `virtio_vsock.c` (+ `kernel/net/vsock.c`) |
 
 virtio-net is not implemented (the e1000 stays the NIC).
 
@@ -25,6 +25,7 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 | `coal.seed=N` | Seed the kernel random generator (`/dev/urandom`, `getrandom`, `AT_RANDOM`) so that runs repeat; used by the test kit |
 | `coal.test=PROG,ARG,...` | `init` runs this one program with its output on COM1, prints `@@COALTEST exit=.. signal=.. timeout=.. ns=..` and powers off, instead of starting the shell and agentd |
 | `coal.budget=SECONDS` | With `coal.test=`: kill the program after this much guest time (default 120) |
+| `coal.freepages=` | milliseconds before free memory goes back to the host (default 5000); 0: never |
 | `agentd.link=` | `vsock[:PORT]` or a device path such as `/dev/vport0p1`; read by agentd from `/proc/cmdline` |
 
 ## Drivers
@@ -39,6 +40,8 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
   about 180 KiB), and leaves a port's buffers with the guest until they are written, so `write` waits instead.
 * **virtio-rng**: a 64-byte request every 10 s feeds the ChaCha20 pool behind `getrandom(2)`,
   `/dev/random` and `/dev/urandom`.
+* **virtio-balloon**: only free page reporting. Free blocks of 64 KiB and more are lent to the host, at most 32 MiB at a time and never
+  the last eighth of a zone, and are free again when it has dropped their pages. Requests to inflate are ignored.
 * **virtio-vsock**: `AF_VSOCK` (40), `SOCK_STREAM` only. `socket/bind/listen/accept/connect/read/write/
   close/poll`, `getsockname/getpeername`, guest CID from the device config, credit flow control
   (64 KiB receive ring per connection), RST on unknown connections and on transport reset, and small

@@ -208,6 +208,8 @@ def fork_tests():
                  env={"COAL_MACHINE": "microvm"}, qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             host("fork", "vm_2cpus", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 30, tags=("fork", "smp"),
                  env={"COAL_CPUS": "2"}, qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
+            host("fork", "free_pages", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--free-pages"], 40, tags=("fork",),
+                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 

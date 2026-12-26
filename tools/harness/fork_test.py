@@ -168,6 +168,72 @@ def correctness(build):
     return not failures
 
 
+def mib(path):
+    return os.stat(path).st_blocks / 2048
+
+
+def private_mib(m):
+    with open("/proc/%d/smaps_rollup" % m.proc.pid) as f:
+        return sum(int(line.split()[1]) for line in f if line.startswith("Private_")) / 1024
+
+
+def falls(what, limit, seconds):
+    """Waits until what() is below limit; returns the last value."""
+    end = time.monotonic() + seconds
+    while what() >= limit and time.monotonic() < end:
+        time.sleep(0.1)
+    return what()
+
+
+FILL = "i=0; while [ $i -lt %d ]; do cat /bin/coalbox; i=$((i+1)); done | head -c %d > %s; sha256sum < %s"
+
+
+def free_pages(build):
+    """Memory that a guest frees goes back to the host, and what one copy gives back changes nothing for the others."""
+    os.environ["COAL_FREE_PAGES"] = "200"                    # ms
+    size = 48 << 20
+    m = make_machine(build, False)
+    m.boot(forkable=True)
+    ram = os.path.join(m.workdir, "ram")
+    try:
+        idle = mib(ram)
+        n = size // int(sh(m, "wc -c < /bin/coalbox")[1]) + 1
+        keep = sh(m, FILL % (n, size, "/tmp/keep", "/tmp/keep"))[1]
+        sh(m, "head -c %d /dev/zero > /tmp/drop" % size)
+        full = mib(ram)
+        check("two_files_take_memory", full > idle + 90, "%.0f -> %.0f MiB" % (idle, full))
+        sh(m, "rm /tmp/drop")
+        left = falls(lambda: mib(ram), full - 40, 20)
+        check("a_deleted_file_goes_back", left < full - 40, "%.0f -> %.0f MiB" % (full, left))
+        check("the_other_file_is_whole", sh(m, "sha256sum < /tmp/keep")[1] == keep)
+
+        for paused in (False, True):
+            how = "parent_paused" if paused else "parent_runs"
+            m.fork(2, pause_parent=paused)
+            shared = m.branch.frozen.ram
+            a, b = m.branch.children
+            before = mib(shared)
+            check("%s_shares_the_file" % how, (shared == ram) == paused)
+            sh(a, "rm /tmp/keep; head -c %d /dev/zero > /tmp/new; rm /tmp/new" % size)
+            time.sleep(1)
+            sh(a, "head -c %d /dev/zero > /tmp/new" % size)
+            peak = private_mib(a)
+            sh(a, "rm /tmp/new")
+            left = falls(lambda: private_mib(a), peak - 30, 20)
+            check("%s_a_copy_gives_its_own_pages_back" % how, left < peak - 30, "%.0f -> %.0f MiB" % (peak, left))
+            check("%s_the_shared_file_is_untouched" % how, mib(shared) >= before, "%.0f -> %.0f MiB" % (before, mib(shared)))
+            check("%s_the_other_copy_is_whole" % how, sh(b, "sha256sum < /tmp/keep")[1] == keep)
+            again = sh(a, FILL % (n, size, "/tmp/again", "/tmp/again"))[1]
+            check("%s_new_files_in_the_copy_are_whole" % how, again == keep, again)
+            m.branch_abort()
+            check("%s_the_parent_is_whole" % how, sh(m, "sha256sum < /tmp/keep")[1] == keep)
+        code, out = sh(m, "/usr/bin/fs_stress quick", 240000)
+        check("fs_stress_while_memory_comes_and_goes", code == 0 and " 0 failed" in out, out[-200:])
+    finally:
+        m.shutdown()
+    return not failures
+
+
 def bench(build):
     from coal_gateway import vmfork
     import builtins
@@ -213,12 +279,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", required=True)
     ap.add_argument("--bench", action="store_true")
+    ap.add_argument("--free-pages", action="store_true")
     a = ap.parse_args()
     os.environ["COAL_BUILD_DIR"] = a.build_dir
     if a.bench:
         bench(a.build_dir)
         return 0
-    ok = correctness(a.build_dir)
+    ok = free_pages(a.build_dir) if a.free_pages else correctness(a.build_dir)
     with open(os.path.join(a.build_dir, "fork-vm-timing.txt"), "w") as f:
         f.write("\n".join(TIMINGS) + "\n")
     print("fork_test: %s (%d failed)" % ("PASSED" if ok else "FAILED", len(failures)))

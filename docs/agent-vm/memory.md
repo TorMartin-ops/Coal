@@ -24,10 +24,15 @@ unlike the full program does not trim its heap when idle, is made to do it once,
 `LD_PRELOAD` shim in `vmfork.py`): 11.4 -> 8.4 MiB of private memory before the guest runs. The full program holds 13.4 MiB
 with the same machine and 15.7 MiB with `pc`, and maps 22 to 29 MiB of program and library files where the small one maps 10.
 
-A sandbox that has worked keeps the memory it touched: 4 MiB of guest RAM at idle, 20 after `python3` ran once, 122 after a
-100 MB file in `/tmp`, and still 122 when that file is deleted and the guest reports 505 MiB free. The guest has no way to give
-pages back (no balloon driver). A driver that reports free pages must not be used in a fork as forks are now: QEMU believes the RAM
-file is shared and would punch the hole into the file that the other copies still read.
+A sandbox gives memory back when it has not needed it for a while. The guest tells QEMU which pages are free (virtio-balloon, only its
+free page reporting) and QEMU drops them: 5 s after 16 MiB have become free, smaller amounts within about half a minute, so that a command
+every few seconds does not pay for new pages each time. After a 100 MB file in `/tmp` the guest RAM is 106 MiB; 5 s after the file is
+deleted it is 6 MiB again, where it used to stay at 106. A cached file of the disk is not free memory and stays. `COAL_FREE_PAGES=0`
+leaves the device out, `COAL_FREE_PAGES=MS` changes the 5 s. A recorded session does not have the device. The time per command, to start and
+at idle did not change measurably under TCG; it has not been measured under KVM.
+
+A copy maps the RAM file that the others read, and QEMU would punch the hole into that file. The `LD_PRELOAD` shim keeps it from doing so:
+a copy drops only its own pages (`fork/free_pages`; without the shim's part, the other copies lose their files).
 
 Copies made with `coal_fork` share the guest RAM they do not write: 0.5 MiB of it is private per copy instead of 3.9, and ten
 copies of a VM cost 18.4 MiB each with both switches (template included) against 23.8 for ten that booted. Starting every sandbox

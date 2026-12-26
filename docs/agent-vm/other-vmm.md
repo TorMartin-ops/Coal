@@ -1,7 +1,7 @@
 # Another VMM for sandboxes: not now
 
 Status 2026-12-26: **Coal stays on QEMU.** Firecracker could save about 3 MiB per sandbox and would cost disk layers, a second machine to
-maintain and new restore code. Giving back memory that a sandbox has used saves far more, and helps on any VMM.
+maintain and new restore code. Giving back memory that a sandbox has used saves far more, and QEMU does that.
 
 Read for this: the sources and documentation of Firecracker (`4c43556`, 2026-12-23, after v1.19.0) and Cloud Hypervisor (`f6dd099`,
 2026-12-25, after v55.0). Nothing was run on either: the build host has no `/dev/kvm`. Rows about Coal and QEMU were measured here.
@@ -21,7 +21,7 @@ QEMU 8.2.2 without KVM, MiB per sandbox at density:
 So 8.4 becomes 5 or less: about 3.4 MiB of the 23.8 that each of ten sandboxes takes with both switches on. The promise is Firecracker's
 own (`SPECIFICATION.md`), can be exceeded with many vsock connections, and was not checked with a 512 MiB guest.
 
-For comparison, a sandbox that handled a 100 MB file keeps 122 MiB until it ends ([memory.md](memory.md)).
+For comparison, a sandbox that has deleted a 100 MB file now gives those 100 MiB back ([memory.md](memory.md)).
 
 ## Firecracker, question by question
 
@@ -58,8 +58,7 @@ so a second VMM is an addition to maintain, not a replacement.
 * Someone needs Firecracker's jailer, or has a host where only Firecracker is allowed.
 * Coal gets an overlay in the guest or uses reflinks for other reasons. Then the largest obstacle is gone.
 
-## Before that: give memory back
+## What came first: giving memory back
 
-The guest cannot return pages it no longer uses: there is no balloon driver. QEMU as we start a forkable VM would punch the hole into the RAM
-file that the copies still read ([memory.md](memory.md)), so reporting free pages has to be limited to VMs that have not been forked, or forks
-have to map the file differently. This is the next piece of work on host memory.
+A guest now returns the memory it no longer uses, on QEMU, also in copies ([memory.md](memory.md)). For a sandbox that has worked that is
+worth far more than a smaller VMM.

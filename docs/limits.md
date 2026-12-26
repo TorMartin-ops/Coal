@@ -50,8 +50,8 @@ the merge gate. The Firecracker hooks for fork are written and have not been run
 ## Host memory
 
 An idle sandbox takes 63 MiB of host memory, or 37 MiB each when ten run (TCG, without its code buffer); with `COAL_MACHINE=microvm` and
-`COAL_GATEWAY_SHARED=1` ten take 24 MiB each. A container takes far less. A sandbox does not give memory back after it has used it
-([memory.md](agent-vm/memory.md)).
+`COAL_GATEWAY_SHARED=1` ten take 24 MiB each. A container takes far less. Memory that a sandbox has used and freed goes back to
+the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md)).
 
 ## Record, replay and fork
 

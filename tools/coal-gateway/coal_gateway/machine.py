@@ -138,6 +138,14 @@ def machine_kind():
     return kind
 
 
+def free_pages_args(bus, modern):
+    """The device over which the guest tells QEMU which memory it does not use, so that the host gets it back
+    (kernel/drivers/virtio/virtio_balloon.c). COAL_FREE_PAGES=0 leaves it out, COAL_FREE_PAGES=MS sets how long it waits."""
+    if os.environ.get("COAL_FREE_PAGES", "1") == "0":
+        return []
+    return ["-device", "virtio-balloon-%s,free-page-reporting=on%s" % (bus, modern)]
+
+
 def why_not_microvm(virtio):
     """Why this configuration needs the PC machine although microvm was asked for; "" when it does not."""
     if "blk" not in virtio:
@@ -288,6 +296,7 @@ class Machine:
             else:
                 args += ["-serial", "unix:%s,server=on,wait=off" % serial]
             self.fallback_link = "unix:" + serial
+        args += free_pages_args(bus, modern)
         if "rng" in v:
             args += ["-device", "virtio-rng-pci,disable-legacy=on"]
         if "vsock" in v:
@@ -369,6 +378,9 @@ class Machine:
                 args, cmdline, link = self._virtio_setup(disk, com2, disk_format)
                 if cpus > 1:
                     cmdline.append("coal.smp=%d" % cpus)
+                wait = os.environ.get("COAL_FREE_PAGES", "")
+                if wait.isdigit() and int(wait) > 1:
+                    cmdline.append("coal.freepages=" + wait)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
             else:
                 cmd += ["-cdrom", iso, "-hda", disk, "-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]

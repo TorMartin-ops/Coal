@@ -19,7 +19,8 @@
 
 #define META_FREE  0x80u
 #define META_ALLOC 0x40u
-#define META_ORDER 0x1Fu
+#define META_COLD  0x10u                /* free: the host may have taken the pages back (or the guest never touched them) */
+#define META_ORDER 0x0Fu
 #define NONE       0xFFFFFFFFu
 
 static uint32_t g_free[ZONE_COUNT][BUDDY_MAX_ORDER + 1];
@@ -28,6 +29,7 @@ uintptr_t g_buddy_base;
 size_t g_buddy_count;                  /* pages in the span */
 static size_t g_zone_pages[ZONE_COUNT];
 static size_t g_zone_free[ZONE_COUNT];
+static size_t g_warm;                  /* free pages in blocks of BUDDY_REPORT_ORDER and larger that are not cold */
 static spinlock_t g_lock;
 
 /* Hot pages: up to HOT_MAX single pages per zone that were freed and not merged, handed out first by the next single-page
@@ -41,17 +43,19 @@ static unsigned g_hot_n[ZONE_COUNT];
 
 static inline unsigned zone_of(size_t idx) { return g_buddy_base + ((uintptr_t)idx << PAGE_SHIFT) >= ZONE_HIGH_START_PHYS ? ZONE_HIGH : ZONE_LOW; }
 
-static void push_free(size_t idx, unsigned order) {
+static void push_free(size_t idx, unsigned order, unsigned cold) {
     uint32_t *head = &g_free[zone_of(idx)][order];
     g_buddy_pages[idx].prev = NONE;
     g_buddy_pages[idx].next = *head;
     if (*head != NONE)
         g_buddy_pages[*head].prev = idx;
     *head = idx;
-    g_buddy_pages[idx].meta = META_FREE | order;
+    g_buddy_pages[idx].meta = META_FREE | cold | order;
+    if (order >= BUDDY_REPORT_ORDER && !cold) g_warm += (size_t)1 << order;
 }
 
-static void unlink_free(size_t idx, unsigned order) {
+/* Returns META_COLD if the block was cold, else 0. */
+static unsigned unlink_free(size_t idx, unsigned order) {
     struct page *p = &g_buddy_pages[idx];
     if (p->prev != NONE)
         g_buddy_pages[p->prev].next = p->next;
@@ -59,7 +63,10 @@ static void unlink_free(size_t idx, unsigned order) {
         g_free[zone_of(idx)][order] = p->next;
     if (p->next != NONE)
         g_buddy_pages[p->next].prev = p->prev;
+    unsigned cold = p->meta & META_COLD;
+    if (order >= BUDDY_REPORT_ORDER && !cold) g_warm -= (size_t)1 << order;
     p->meta = 0;
+    return cold;
 }
 
 void buddy_init(uintptr_t base, uintptr_t end, struct page *pages) {
@@ -91,7 +98,7 @@ void buddy_add_range(uintptr_t start, uintptr_t end) {
         unsigned order = BUDDY_MAX_ORDER;
         while (order > 0 && ((idx & (((size_t)1 << order) - 1)) || idx + ((size_t)1 << order) > stop))
             order--;
-        push_free(idx, order);
+        push_free(idx, order, META_COLD);
         g_zone_free[zone_of(idx)] += (size_t)1 << order;
         g_zone_pages[zone_of(idx)] += (size_t)1 << order;
         idx += (size_t)1 << order;
@@ -152,10 +159,10 @@ static size_t take(unsigned zone, unsigned order) {
         return (size_t)-1;
 
     size_t idx = g_free[zone][o];
-    unlink_free(idx, o);
+    unsigned cold = unlink_free(idx, o);
     while (o > order) {                 /* split, returning the upper halves */
         o--;
-        push_free(idx + ((size_t)1 << o), o);
+        push_free(idx + ((size_t)1 << o), o, cold);
     }
     g_buddy_pages[idx].meta = META_ALLOC | order;
     g_zone_free[zone] -= (size_t)1 << order;
@@ -163,17 +170,17 @@ static size_t take(unsigned zone, unsigned order) {
 }
 
 /* Puts the free block idx of `order` on the free lists, merged with its buddies while they are free. g_lock held. */
-static void merge_free(size_t idx, unsigned order, unsigned zone) {
+static void merge_free(size_t idx, unsigned order, unsigned zone, unsigned cold) {
     while (order < BUDDY_MAX_ORDER) {   /* merge with the buddy while it is free */
         size_t buddy = idx ^ ((size_t)1 << order);
-        if (buddy >= g_buddy_count || zone_of(buddy) != zone || g_buddy_pages[buddy].meta != (META_FREE | order))
+        if (buddy >= g_buddy_count || zone_of(buddy) != zone || (g_buddy_pages[buddy].meta & ~META_COLD) != (META_FREE | order))
             break;
-        unlink_free(buddy, order);
+        cold &= unlink_free(buddy, order);
         if (buddy < idx)
             idx = buddy;
         order++;
     }
-    push_free(idx, order);
+    push_free(idx, order, cold);
 }
 
 /* Merges every hot page of every zone; true if there was one. g_lock held. */
@@ -184,7 +191,7 @@ static bool drain_hot(void) {
             size_t idx = g_hot[z];
             g_hot[z] = g_buddy_pages[idx].next;
             g_hot_n[z]--;
-            merge_free(idx, 0, z);
+            merge_free(idx, 0, z, 0);
             any = true;
         }
     }
@@ -233,8 +240,52 @@ void buddy_free_pages(uintptr_t phys) {
         g_hot[zone] = (uint32_t)idx;
         g_hot_n[zone]++;
     } else {
-        merge_free(idx, order, zone);
+        merge_free(idx, order, zone, 0);
     }
+    spinlock_release_irqrestore(&g_lock, flags);
+}
+
+size_t buddy_warm_pages(void) { return RACE_BENIGN(g_warm); }
+
+unsigned buddy_report_take(uintptr_t *phys, unsigned max, size_t max_pages) {
+    unsigned n = 0;
+    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+
+    for (unsigned z = 0; z < ZONE_COUNT; z++) {
+        size_t keep = g_zone_pages[z] / 8;          /* what allocations find while the host has the blocks */
+
+        for (unsigned o = BUDDY_MAX_ORDER; o >= BUDDY_REPORT_ORDER; o--) {
+            size_t pages = (size_t)1 << o;
+            uint32_t next;
+
+            for (uint32_t i = g_free[z][o]; i != NONE && n < max && pages <= max_pages && g_zone_free[z] >= pages + keep; i = next) {
+                next = g_buddy_pages[i].next;
+                if (g_buddy_pages[i].meta & META_COLD) continue;
+                unlink_free(i, o);
+                g_buddy_pages[i].meta = META_ALLOC | o;
+                g_zone_free[z] -= pages;
+                max_pages -= pages;
+#ifdef COAL_DEBUG_KERNEL
+                for (size_t k = 0; k < pages; k++) g_buddy_pages[i + k].dbg = 0;      /* the fill will be gone */
+#endif
+                phys[n++] = g_buddy_base + ((uintptr_t)i << PAGE_SHIFT);
+            }
+        }
+    }
+    spinlock_release_irqrestore(&g_lock, flags);
+    return n;
+}
+
+size_t buddy_block_bytes(uintptr_t phys) { return (size_t)PAGE_SIZE << (buddy_page(phys)->meta & META_ORDER); }
+
+void buddy_report_done(uintptr_t phys, bool cold) {
+    size_t idx = (phys - g_buddy_base) >> PAGE_SHIFT;
+    uintptr_t flags = spinlock_acquire_irqsave(&g_lock);
+    unsigned order = g_buddy_pages[idx].meta & META_ORDER, zone = zone_of(idx);
+
+    g_buddy_pages[idx].meta = 0;
+    g_zone_free[zone] += (size_t)1 << order;
+    merge_free(idx, order, zone, cold ? META_COLD : 0);
     spinlock_release_irqrestore(&g_lock, flags);
 }
 

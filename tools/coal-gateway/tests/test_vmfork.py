@@ -131,9 +131,27 @@ class Shim(unittest.TestCase):
             self.assertIsNone(vmfork.shim_env("/usr/bin/qemu-system-x86_64-microvm"))       # boots, only without the trim
             with self.assertRaises(vmfork.ToolError):
                 vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")
-            old = os.path.join(self.dir, "coal-gateway", "private_map.so")                  # a cache from before the trim
-            open(old, "w").close()
-            self.assertEqual(vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")["LD_PRELOAD"], old)
+            for old in ("private_map.so", "qemu_shim_2.so"):        # these let a copy punch holes into the RAM file the others read
+                open(os.path.join(self.dir, "coal-gateway", old), "w").close()
+            with self.assertRaises(vmfork.ToolError):
+                vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")
+
+    def test_no_holes_in_the_file_others_read(self):
+        code = """import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+for name in ("fallocate64", "fallocate"):
+    fd = os.open(sys.argv[1], os.O_RDWR)
+    f = getattr(libc, name)
+    f.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+    print(f(fd, 3, 0, 65536), os.pread(fd, 1, 0) == b"x")             # PUNCH_HOLE | KEEP_SIZE
+"""
+        ram, other = os.path.join(self.dir, "ram"), os.path.join(self.dir, "other")
+        for path, whole in ((ram, "True"), (other, "False")):
+            with open(path, "wb") as f:
+                f.write(b"x" * 65536)
+            out = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True, timeout=60,
+                                 env=dict(os.environ, LD_PRELOAD=vmfork.shim_path(), COAL_PRIVATE_MAP=ram))
+            self.assertEqual(out.stdout.split(), ["0", whole, "0", whole], out.stderr)
 
 
 if __name__ == "__main__":

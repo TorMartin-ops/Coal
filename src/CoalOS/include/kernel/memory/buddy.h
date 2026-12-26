@@ -17,6 +17,8 @@
 
 #define BUDDY_MAX_ORDER 13                  /* largest block: 8192 pages = 32 MiB */
 
+#define BUDDY_REPORT_ORDER 4                /* smallest free block worth telling the host about: 64 KiB */
+
 #define ZONE_LOW    0
 #define ZONE_HIGH   1
 #define ZONE_COUNT  2
@@ -72,6 +74,22 @@ static inline struct page *buddy_page(uintptr_t phys) {
     struct page *pg = &g_buddy_pages[(phys - g_buddy_base) >> 12];
     return (pg->meta & META_RESERVED) ? NULL : pg;
 }
+
+/* Giving free memory back to the host (virtio_balloon.c). A free block is warm until the host has been told about it; a block that
+ * merges with a warm one is warm again. What a cold page holds is undefined, as for every free page. */
+
+/** Free pages in warm blocks of BUDDY_REPORT_ORDER and larger. One word, read without the lock. */
+size_t buddy_warm_pages(void);
+
+/** Takes up to `max` warm blocks of together at most `max_pages` off the free lists, the largest first, and leaves an eighth of
+ *  each zone. The caller owns them until buddy_report_done(). Returns how many. */
+unsigned buddy_report_take(uintptr_t *phys, unsigned max, size_t max_pages);
+
+/** Size of a block from buddy_report_take(). */
+size_t buddy_block_bytes(uintptr_t phys);
+
+/** Puts such a block back, as cold if the host has taken its pages. */
+void buddy_report_done(uintptr_t phys, bool cold);
 
 size_t buddy_total_pages(unsigned zone);
 size_t buddy_free_pages_count(unsigned zone);

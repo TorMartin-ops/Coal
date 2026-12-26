@@ -29,6 +29,8 @@ from .transport import parse_address
 SHIM_SOURCE = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -59,6 +61,21 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     if ((flags & MAP_SHARED) && is_target(fd)) flags = (flags & ~(MAP_SHARED | 0x3)) | MAP_PRIVATE;
     return real_mmap(addr, len, prot, flags, fd, off);
 }
+
+/* A guest that reports free pages makes QEMU punch holes into the RAM file and then drop its own mapping of them. In a private
+   mapping of a file that others read only the second may happen: it drops this VM's copies, and the file stays as it is. */
+int fallocate64(int fd, int mode, off64_t off, off64_t len) {
+    static int (*real)(int, int, off64_t, off64_t);
+    if (is_target(fd)) {
+        if (mode & FALLOC_FL_PUNCH_HOLE) return 0;
+        errno = EPERM;
+        return -1;
+    }
+    if (!real) real = dlsym(RTLD_NEXT, "fallocate64");
+    return real(fd, mode, off, len);
+}
+
+int fallocate(int fd, int mode, off_t off, off_t len) { return fallocate64(fd, mode, off, len); }
 
 /* COAL_TRIM_MS=N: once, N ms from now, give the free pages of the heap back to the host. Starting up leaves about 3 MiB of
    them; the full QEMU trims its heap by itself when it is idle, the microvm build does not. */
@@ -97,17 +114,14 @@ def fork_root():
 def shim_path():
     """The compiled LD_PRELOAD shim (built once per user, next to the other gateway state)."""
     d = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "coal-gateway")
-    so = os.path.join(d, "qemu_shim_2.so")                       # a new number when SHIM_SOURCE changes
-    src = os.path.join(d, "qemu_shim_2.c")
-    first = os.path.join(d, "private_map.so")                    # number 1: maps privately, does not trim
+    so = os.path.join(d, "qemu_shim_3.so")                       # a new number when SHIM_SOURCE changes
+    src = os.path.join(d, "qemu_shim_3.c")
     if os.path.exists(so):
         return so
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(src, "w") as f:
         f.write(SHIM_SOURCE)
     cc = shutil.which("gcc") or shutil.which("cc")
-    if cc is None and os.path.exists(first):
-        return first
     if cc is None:
         raise ToolError("fork needs a C compiler once (gcc) to build its QEMU shim")
     tmp = so + ".%d" % os.getpid()
