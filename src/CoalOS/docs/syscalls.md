@@ -40,6 +40,9 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 25 | mremap | `sc_mremap` | private anonymous memory; growing may move the pages; `MREMAP_FIXED` is `ENOSYS` |
 | 26 | msync | `sc_msync` | argument checks only; nothing is shared file-backed |
 | 28 | madvise | `sc_madvise` | `MADV_DONTNEED` zeroes private anonymous pages; other advice is checked and ignored |
+| 29 | shmget | `sc_shmget` | the segment is an unnamed file on `/dev/shm`; no huge pages |
+| 30 | shmat | `sc_shmat` | `SHM_RDONLY`, `SHM_RND`, `SHM_REMAP`, `SHM_EXEC` |
+| 31 | shmctl | `sc_shmctl` | `IPC_STAT`, `IPC_SET`, `IPC_RMID`, `IPC_INFO`, `SHM_INFO`, `SHM_STAT`, `SHM_LOCK`, `SHM_UNLOCK` (only the mark) |
 | 32 | dup | `sc_dup` |  |
 | 33 | dup2 | `sc_dup2` |  |
 | 34 | pause | `sc_pause` |  |
@@ -72,6 +75,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 61 | wait4 | `sc_wait4` |  |
 | 62 | kill | `sc_kill` |  |
 | 63 | uname | `sc_uname` |  |
+| 67 | shmdt | `sc_shmdt` |  |
 | 72 | fcntl | `sc_fcntl` |  |
 | 73 | flock | `sc_flock` | whole-file locks, deadlock free, released with the open file description |
 | 74 | fsync | `sc_fsync` | writes the file's data and metadata to disk |

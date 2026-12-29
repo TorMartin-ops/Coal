@@ -225,6 +225,10 @@
 #define SYS_CLOSE_RANGE      436
 #define SYS_FACCESSAT2       439
 #define SYS_FCHMODAT2        452
+#define SYS_SHMGET           29
+#define SYS_SHMAT            30
+#define SYS_SHMCTL           31
+#define SYS_SHMDT            67
 #define SYS_GETGROUPS        115
 #define SYS_SETGROUPS        116
 #define SYS_CAPGET           125

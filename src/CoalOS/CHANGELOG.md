@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`), with the attach count through fork, execve and exit. PostgreSQL 16 runs
+  (`distro/postgres`).
 - `SIOCGIFCONF`, `SIOCGIFINDEX` and `SIOCGIFNAME` on any socket; `/proc/stat` in Linux's format with the busy and idle time of each CPU.
 - Capabilities (`capget`, `capset`, `prctl`), supplementary groups (`getgroups`, `setgroups`) and the resource limits that PAM sets. They decide: every privileged operation asks for
   its capability, no longer for uid 0. `su`, `runuser` and `setpriv` work (`distro/privs`). `execve` now sets the saved ids to the effective
