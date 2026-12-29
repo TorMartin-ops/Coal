@@ -2,13 +2,15 @@
  * @file xattr.c
  * @brief Extended attributes kept in the inode, for file systems that set SB_XATTR (tmpfs).
  *
- * Namespaces: user.* on regular files and directories, security.* and trusted.* (the latter for root only). system.* (ACLs) is
- * not supported. The list is short and searched linearly; the inode lock guards it.
+ * Namespaces: user.* on regular files and directories, trusted.* (CAP_SYS_ADMIN only) and security.* (anybody reads,
+ * CAP_SYS_ADMIN writes, CAP_SETFCAP for security.capability). system.* (ACLs) is not supported. The list is short and searched
+ * linearly; the inode lock guards it.
  */
 #include <kernel/fs/vfs/vfs.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/lib/string.h>
 #include <kernel/cpu/linux_abi.h>
+#include <kernel/process/cred.h>
 
 #define XATTR_NAME_MAX 255
 #define XATTR_SIZE_MAX 65536
@@ -37,9 +39,10 @@ static int ns_of(const char *name) {
 }
 
 /* Access to the attribute: user.* follows the file's permissions and only exists on files and directories. */
-static int allowed(struct inode *i, int ns, bool write) {
+static int allowed(struct inode *i, const char *name, int ns, bool write) {
     if (!(i->sb->flags & SB_XATTR)) return -EOPNOTSUPP;
-    if (ns == NS_TRUSTED && fs_uid() != 0) return write ? -EPERM : -ENODATA;
+    if (ns == NS_TRUSTED && !capable(CAP_SYS_ADMIN)) return write ? -EPERM : -ENODATA;
+    if (ns == NS_SECURITY && write && !capable(strcmp(name, "security.capability") ? CAP_SYS_ADMIN : CAP_SETFCAP)) return -EPERM;
     if (ns == NS_USER) {
         if (!S_ISREG(i->mode) && !S_ISDIR(i->mode)) return write ? -EPERM : -ENODATA;
         return inode_permission(i, write ? MAY_WRITE : MAY_READ);
@@ -58,7 +61,7 @@ long vfs_getxattr(struct inode *i, const char *name, void *buf, size_t size) {
     long rc;
 
     if (ns < 0) return ns;
-    if ((rc = allowed(i, ns, false)) != 0) return rc;
+    if ((rc = allowed(i, name, ns, false)) != 0) return rc;
     mutex_lock(&i->lock);
     struct xattr *x = find(i, name);
     if (!x) rc = -ENODATA;
@@ -76,7 +79,7 @@ long vfs_setxattr(struct inode *i, const char *name, const void *val, size_t len
     if (flags & ~(XATTR_CREATE | XATTR_REPLACE) || flags == (XATTR_CREATE | XATTR_REPLACE)) return -EINVAL;
     if (ns < 0) return ns;
     if (len > XATTR_SIZE_MAX) return -E2BIG;
-    if ((rc = allowed(i, ns, true)) != 0) return rc;
+    if ((rc = allowed(i, name, ns, true)) != 0) return rc;
     if (i->sb->flags & SB_RDONLY) return -EROFS;
     char *nm = kmalloc(strlen(name) + 1);
     void *v = kmalloc(len ? len : 1);
@@ -143,7 +146,7 @@ long vfs_listxattr(struct inode *i, char *buf, size_t size) {
         struct xattr *x = i->xattrs;
         for (size_t j = 0; j < k; j++) x = x->next;
         int ns = ns_of(x->name);
-        if (ns == NS_TRUSTED && fs_uid() != 0) continue;
+        if (ns == NS_TRUSTED && !capable(CAP_SYS_ADMIN)) continue;
         size_t l = strlen(x->name) + 1;
         if (size && total + l <= size) memcpy(buf + total, x->name, l);
         total += l;
@@ -158,7 +161,7 @@ long vfs_removexattr(struct inode *i, const char *name) {
     long rc;
 
     if (ns < 0) return ns;
-    if ((rc = allowed(i, ns, true)) != 0) return rc;
+    if ((rc = allowed(i, name, ns, true)) != 0) return rc;
     if (i->sb->flags & SB_RDONLY) return -EROFS;
     mutex_lock(&i->lock);
     struct xattr **pp = &i->xattrs;
