@@ -30,6 +30,8 @@ December 2026, newest first:
   paused for good. `coal_branch_abort` removes the saved device state as well.
 - Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
   outer branch.
+- Gateway: `coal_fork` and `coal_snapshot` during a file transfer. The copy could begin with half a request in agentd, and the fork then failed after 60 s
+  ("agentd did not answer").
 - Gateway: the handle of a background job is `j4f2a9c07-3` instead of `j1-3`, with a random part for each boot, copy and restore, and names that job
   or none. Jobs started in two copies, or before and after a restore or a new boot, had the same handle, and `coal_job_signal` could kill the wrong one.
 - Gateway: the handle of a background job holds in the copies of a VM, after `coal_branch_commit` and after `coal_restore` of a whole-VM

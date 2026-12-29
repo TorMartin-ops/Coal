@@ -21,7 +21,9 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
 
 ## How it works
 
-1. **Freeze.** The parent is paused (QMP `stop`), the guest has been told to `sync`, the disk is switched to a new
+1. **Freeze.** The guest is told to `sync` and the parent is paused (QMP `stop`). From before the `sync` until the state is
+   written the gateway sends nothing else to agentd, so a transfer that is going on waits and no copy begins with half a
+   request. Then the disk is switched to a new
    overlay layer (`blockdev-snapshot-sync`; the old layer is now read-only) and QEMU writes the device state to a file
    (`migrate` to `exec:cat > state`). RAM is not in that stream: the RAM is a `memory-backend-file` on `/dev/shm`
    (`x-ignore-shared`), so the RAM file is the memory. If the parent is to run on, that file is first copied sparsely

@@ -7,6 +7,7 @@ mounted host directory and a file of it that is still on its way.
 The gateway runs in this process, so the test can hold back a chunk and make a fork fail. Output lines "ok <name>" are what the testkit
 counts."""
 import argparse
+import base64
 import hashlib
 import os
 import shutil
@@ -106,6 +107,30 @@ def job_handles(c, a_job, parent_job):
     check("one from after it is refused, although a new job has its number", err and new.split("-")[1] == late.split("-")[1], (new, late, text))
 
 
+def forks_under_upload(c, m):
+    """Forks while another thread uploads without a pause: a copy must not begin with half a frame in agentd."""
+    data, stop = base64.b64encode(os.urandom(6 << 20)).decode(), threading.Event()
+    failed = []
+
+    def upload():
+        while not stop.is_set():
+            err, text, _ = c.tool("coal_write_file", path="/tmp/up", content_base64=data)
+            if err:
+                failed.append(text)
+    t = threading.Thread(target=upload)
+    t.start()
+    time.sleep(0.5)
+    for _ in range(20):
+        err, text, d = c.tool("coal_fork", n=1)
+        if err:
+            failed.append(text)
+            break
+        c.tool("coal_branch_abort")
+    stop.set()
+    t.join()
+    check("twenty forks during uploads", not failed, failed)
+
+
 def run(c, m, proj, tmp):
     err, text, _ = c.tool("coal_boot", forkable=True, memory_mb=256, timeout_s=120)
     if not check("boot as a task", not err, text):
@@ -115,6 +140,7 @@ def run(c, m, proj, tmp):
         return
     c.tool("coal_reboot")                                          # so that the handles are not those of the first start
     failed_forks(c, m, tmp)
+    forks_under_upload(c, m)
 
     err, text, d = c.tool("coal_spawn", command="echo up; sleep 100000")
     job = d.get("job_id")

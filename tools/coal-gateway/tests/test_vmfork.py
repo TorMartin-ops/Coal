@@ -1,18 +1,20 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
 import base64
 import os
+import queue
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from coal_gateway import context, vmfork  # noqa: E402
+from coal_gateway import context, frames, vmfork  # noqa: E402
 
 
 class Sweep(unittest.TestCase):
@@ -274,6 +276,65 @@ class FailedFork(FakeForks):
             with self.subTest(pause_parent=paused), self.assertRaises(vmfork.ToolError):
                 vmfork.fork(self.m, 2, pause_parent=paused)
             self.check_whole()
+
+
+class Link:
+    """agentd's end of a link: it answers every request, and lists the operations in FakeQmp.ran, between the commands to QEMU."""
+
+    def __init__(self):
+        self.answers, self.decoder, self.on = queue.Queue(), frames.Decoder(), {}
+
+    def connect(self, timeout):
+        pass
+
+    def close(self):
+        self.answers.put(b"")
+
+    def recv(self):
+        return self.answers.get()
+
+    def send(self, data):
+        for msg in self.decoder.feed(data):
+            FakeQmp.ran.append(msg["op"])
+            self.on.get(msg["op"], lambda: None)()
+            self.answers.put(frames.encode({"id": msg["id"], "ok": True}))
+
+
+class FreezeAndSenders(FakeForks):
+    def test_nothing_is_sent_between_the_sync_and_the_end_of_the_freeze(self):
+        link = Link()
+        agent = self.m.agent = vmfork.AgentClient(link)
+        self.addCleanup(agent.close)
+        senders = []
+
+        def another_thread_sends():
+            t = threading.Thread(target=agent.send, args=("fs.write",))
+            t.start()
+            senders.append(t)
+            time.sleep(0.2)
+        link.on["exec"] = another_thread_sends                   # the sync has arrived and is not answered yet
+        vmfork.freeze(self.m, "t", keep_running=True)
+        senders[0].join(10)
+        ran = FakeQmp.ran
+        self.assertLess(ran.index("cont"), ran.index("fs.write"), ran)
+
+    def test_a_vm_that_takes_nothing_is_not_frozen(self):
+        self.m.agent = vmfork.AgentClient(Link())
+        self.addCleanup(self.m.agent.close)
+        stuck, free = threading.Event(), threading.Event()
+
+        def sender():
+            with self.m.agent.wlock:
+                stuck.set()
+                free.wait(30)
+        t = threading.Thread(target=sender)
+        t.start()
+        stuck.wait(10)
+        with mock.patch.object(vmfork, "scaled", lambda s: 0.1), self.assertRaisesRegex(vmfork.ToolError, "cannot be copied now"):
+            vmfork.freeze(self.m, "t")
+        free.set()
+        t.join()
+        self.assertEqual(FakeQmp.ran, [])
 
 
 class Fork(FakeForks):

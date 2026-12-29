@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 
-from .agent import AgentClient
+from .agent import AgentClient, scaled
 from .errors import ToolError
 from .transport import parse_address
 
@@ -342,13 +342,18 @@ def freeze(machine, tag, keep_running=False):
     if not machine.running():
         raise ToolError("Coal is not running; call coal_boot")
     wd = machine.workdir
-    q = Qmp(os.path.join(wd, "qmp.sock"))
+    agent = machine.need_agent()
+    # Nothing may be on its way to agentd behind the sync: stopped with half a frame in, a copy waits for a rest that its host never
+    # sends, and takes the pings for it. So other senders wait until the state is written.
+    if not agent.wlock.acquire(timeout=scaled(40)):
+        raise ToolError("the VM does not take what is being sent to it, so it cannot be copied now")
+    q = copy = None
     state = os.path.join(wd, "state-%s" % tag)
-    copy = None
     try:
-        machine.need_agent().request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
+        q = Qmp(os.path.join(wd, "qmp.sock"))
+        agent.request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
         q.cmd("stop")
-        lives = machine.agent.lives()
+        lives = agent.lives()
         top = os.path.join(wd, "layer-%s.qcow2" % tag)
         in_file = not getattr(machine, "ram_private", False)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": in_file}])
@@ -367,15 +372,18 @@ def freeze(machine, tag, keep_running=False):
     except BaseException:                         # whatever failed: the machine must not stay paused, with nobody to resume it
         _unlink(state, copy)                      # first: on a full /dev/shm the machine itself needs the room to go on
         try:
-            q.cmd("cont")
+            if q:
+                q.cmd("cont")
         except (ToolError, OSError):
             pass
         raise
     finally:
-        q.close()
+        agent.wlock.release()
+        if q:
+            q.close()
     f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
     f.ram_copy = bool(keep_running and in_file)
-    f.boot_seq, f.lives = machine.agent.boot_seq, lives
+    f.boot_seq, f.lives = agent.boot_seq, lives
     return f
 
 

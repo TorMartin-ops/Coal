@@ -46,7 +46,7 @@ class AgentClient:
     def __init__(self, transport):
         self.transport = transport
         self.lock = threading.Lock()           # guards the fields below; never held while waiting for the guest
-        self.wlock = threading.Lock()          # serialises frame writes (a write may wait for flow-control credit)
+        self.wlock = threading.RLock()         # serialises frame writes (a write may wait for flow-control credit); a freeze holds it
         self.upload_lock = threading.Lock()    # one chunked upload at a time: agentd holds one, a second would end the first
         self.read_ahead = False                # True: the link holds guest output back for a slow reader, so several replies
                                                # may be on their way at once (a QEMU virtconsole drops what does not fit)
