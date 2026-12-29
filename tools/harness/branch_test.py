@@ -31,6 +31,16 @@ def check(name, cond, detail=""):
         print("FAIL %s %s" % (name, detail), flush=True)
 
 
+def first_logged(bundle):
+    """The first event in QEMU's log after the snapshot was loaded (the kinds of 8.2: replay/replay-internal.h). Up to there every child has the
+    same 28 bytes: header, host clock, init, reset, and the instruction count of the snapshot."""
+    with open(os.path.join(bundle, "rr.bin"), "rb") as f:
+        return f.read(29)[28]
+
+
+CLOCK_TIMERS = 36          # checkpoint "timers of the VM's real-time clock": logged while the guest is held only if one was armed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", required=True)
@@ -65,6 +75,8 @@ def main():
             check("child %s bundle: parent, snapshot hash, own steps only" % name,
                   m["parent"]["bundle"] == os.path.basename(pm["dir"]) and m["parent"]["after_step"] == 2
                   and m["snapshot_sha256"] == snap["sha256"] and len(m["steps"]) == 2 and m["steps"][0]["i"] == 1, str(m.get("parent")))
+            check("child %s logged nothing before its guest ran" % name, first_logged(m["dir"]) != CLOCK_TIMERS,
+                  "the snapshot was loaded with the clock-warp timer armed: its replays can stall (recorder._disarm_warp_timer)")
             kids.append((name, m))
         check("the children do not see each other", "child B" not in kids[0][1]["steps"][0]["stdout"] and "child A" not in kids[1][1]["steps"][0]["stdout"])
         for name, m in kids:

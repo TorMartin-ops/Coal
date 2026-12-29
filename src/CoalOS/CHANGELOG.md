@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Recorder: the replay of a branch (`coal_session_fork`) no longer stops for good at its first instruction. The snapshot held a timer of QEMU's that could fire
+  before the guest ran; it is taken out. Snapshots made before keep it: fork again (`docs/agent-vm/replay.md`).
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
   buffers with its first data and gives them back in `TIME_WAIT`, segments find their connection by hash, and `listen` takes a backlog of up to
   4096 (`difftest/corpus`, program `manysock`).

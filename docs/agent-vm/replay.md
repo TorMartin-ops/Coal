@@ -195,19 +195,30 @@ Background jobs in a recorded session (`spawn`, `job.signal`, `job.wait`) first 
    fork base VMs still use the unix socket (nothing is written to a replayed link that matters; the base VM is not recorded).
    Limit: not impossible, only a megabyte away; a host reader that stalls for that much output would fail the same way.
 
-A replay can also stop on its own. Seen in a `--ci` run on one child bundle: QEMU 8.2 sat with the guest in HLT, 0 % CPU,
-no system call for minutes, and `info replay` showed the same instruction count (10029482) every time it was asked. gdb on
-the stopped process: the vCPU thread waits on a condition variable inside QEMU's TCG code, the main loop in `ppoll` with no
-timeout, nothing of the guest or of the gateway involved. Replaying that one bundle 12 times: 8 stopped (some twice), each
-restart then replayed to the end with the recorded output. Other bundles did not stop in the 16 repeats of
-`replay/mcp_fork` or in the rest of the CI profile, so it depends on the recording (this one starts from a snapshot and its
-first host input comes right after the load). In December 2026 a child in the merge gate stopped in all three attempts, always at
-the snapshot's own instruction count: before its first instruction. What decides it is how the guest starts once the snapshot
-has loaded. QEMU used to start it by itself, which races with the end of the load. Recordings made that way replayed only when
-the replay started by itself too (30 of 30; held with `-S` until our `cont`: 0 of 30), except the one in the gate, which was the
-other way round (14 of 40 against 40 of 40). Recordings and replays from a snapshot are now both held (`"start": "cont"` in the
-manifest): 62 of 62 replayed. Older bundles do not say how they started, so their attempts alternate between the two. What QEMU
-waits for inside was not traced. As a net for the rest, `replay_session` reads the instruction count every
+### Replays of a branch that stopped (fixed)
+
+A replay of a child sometimes stood still for good: guest in HLT, 0 % CPU, the instruction count at the snapshot's own value. The cause is one timer in
+the snapshot (read in the source of 8.2.2, `accel/tcg/icount-common.c`, `util/qemu-timer.c`, `replay/`, and in the logs):
+
+- While an icount guest is idle, QEMU keeps a timer on the host's clock that moves the guest clock to its next timer ("warp"). The base VM is idle when
+  the snapshot is taken, so the snapshot nearly always holds that timer armed, with at most 1 ms to go.
+- The loaded child is held (`-S`) until our `cont`. Its clock stands still, so the timer stays just short of due, and every turn of QEMU's main loop runs the
+  timers and logs one checkpoint and two clock readings. How many sets the log gets is up to the host: 131 to 4790 in the held recordings kept on this machine.
+- After the `cont` either the main loop or the vCPU gets to the timer first. When it was the main loop, the log has the reading that makes the timer due
+  directly behind those sets.
+- A replay takes one set per turn. If its own wait has more turns than the recording's had, it reads on into that reading and fires the timer
+  while the guest is not running. QEMU then drops the warp without reading the clock for it. That reading is the next event in the log, no timer is left to
+  take it, and the main loop and the vCPU wait for each other (seen with gdb: the log stands at that reading, right behind the one that fired the timer).
+
+So the recording was sound but could be replayed only by a QEMU that was held for a shorter time than the recorded one. That is why the same bundle stopped once and
+replayed the next time, and why a busy host mattered. `fork_session` now takes the timer out of the snapshot (`recorder._disarm_warp_timer`,
+16 bytes); QEMU arms it again when the guest runs, and nothing is logged while a child is held. `replay/branches` checks that in the log of every child.
+Snapshots made before keep the timer: fork again.
+
+Until 26 December 2026 a child was started by QEMU itself at the end of the load, with a very short wait: replays that were held then stopped for the same
+reason. Recordings and replays from a snapshot are both held now (`"start": "cont"` in the manifest); bundles that do not say so are tried both ways.
+
+As a net for what we have not seen, `replay_session` reads the instruction count every
 5 s; if it has not moved for 90 s it kills QEMU and replays again, up to 3 attempts, and reports the number of restarts
 (`stalls` in the result, a line in the tool text, `replay_stalls` in the manifest of a session it verified, and a line in the
 output of `replay/mcp_fork`). If all attempts stall the replay is reported as failed. `unit/gateway_replay_stall` tests the

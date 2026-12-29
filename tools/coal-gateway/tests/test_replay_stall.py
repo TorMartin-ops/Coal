@@ -11,6 +11,48 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 from coal_gateway import recorder  # noqa: E402
 
 
+class ClockWarpTimer(unittest.TestCase):
+    """The cause of the stalls: a snapshot that loads with QEMU's clock-warp timer armed (see recorder._disarm_warp_timer)."""
+
+    HEAD = recorder.WARP_TIMER + b"\0\0\0\1"
+
+    def snapshot(self, data):
+        f = tempfile.NamedTemporaryFile()
+        self.addCleanup(f.close)
+        f.write(data)
+        f.flush()
+        return f.name
+
+    def disarm(self, data):
+        path = self.snapshot(data)
+        armed = recorder._disarm_warp_timer(path)
+        with open(path, "rb") as f:
+            return armed, f.read()
+
+    def test_the_timer_is_taken_out_and_nothing_else_changes(self):
+        ram = b"guest memory " + self.HEAD + b"0123456789abcdef" + b" more"          # a guest that holds the same bytes keeps them
+        tail = b'\x7e {"vmsd_name": "timer/icount/warp_timer"}'
+        fields = (883586250).to_bytes(8, "big") + (884563368).to_bytes(8, "big")
+        self.assertEqual(self.disarm(ram + self.HEAD + fields + tail), (True, ram + self.HEAD + b"\xff" * 16 + tail))
+
+    def test_a_timer_that_is_not_armed_stays_so(self):
+        data = b"x" + self.HEAD + b"\xff" * 16 + b"y"
+        self.assertEqual(self.disarm(data), (False, data))
+
+    def test_a_snapshot_of_an_unknown_layout_is_refused(self):
+        for data in (b"no timer here", recorder.WARP_TIMER + b"\0\0\0\2" + bytes(16)):
+            with self.assertRaises(recorder.ToolError):
+                self.disarm(data)
+
+    def test_every_new_snapshot_goes_through_it(self):
+        path = self.snapshot(self.HEAD + bytes(16))
+        s = mock.Mock(dir="/d")
+        with mock.patch("coal_gateway.vmfork.Qmp") as q:
+            q.return_value.cmd.return_value = {"status": "completed"}
+            sha = recorder.Session.take_snapshot(s, path)
+        self.assertEqual(sha, recorder._sha(self.HEAD + b"\xff" * 16), "the hash is that of the file as it is kept")
+
+
 class StartFromASnapshot(unittest.TestCase):
     def args(self, mode, incoming, **kw):
         with tempfile.NamedTemporaryFile() as disk:
