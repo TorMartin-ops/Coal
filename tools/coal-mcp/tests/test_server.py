@@ -135,6 +135,27 @@ class InProcess(unittest.TestCase):
             self.assertIn(want, r["content"][0]["text"])
         self.assertEqual(ran, [])
 
+    def test_env_that_agentd_would_drop_is_refused(self):
+        sent = []
+        agent = type("Agent", (), {"boot_seq": 1, "hello": {}, "request": lambda self, op, **kw: sent.append(kw["env"]) or {}})()
+        m = self.gw.machine
+        m.agent, m.attached = agent, True
+        many, big = {"E%d" % i: "" for i in range(17)}, {"E": "x" * 2048}
+        try:
+            for hello, env, why in (({}, many, "16 entries"), ({}, big, "2 KiB"), ({"env_max": 16}, many, "17 entries and agentd takes 16"),
+                                    ({"env_max": 16}, {"": "x"}, "without a name")):
+                agent.hello = hello
+                for tool in ("coal_run", "coal_spawn"):
+                    r = self.call("tools/call", {"name": tool, "arguments": {"command": "x", "env": env}})["result"]
+                    self.assertTrue(r["isError"])
+                    self.assertIn(why, r["content"][0]["text"])
+            self.assertEqual(sent, [])
+            agent.hello = {"env_max": 512}
+            self.call("tools/call", {"name": "coal_run", "arguments": {"command": "x", "env": dict(many, **big)}})
+            self.assertEqual(sent, [dict(many, **big)])
+        finally:
+            m.agent, m.attached = None, False
+
     def test_a_copy_of_a_copy_is_addressed_by_its_workspace_id(self):
         from coal_gateway import vmfork
         from coal_gateway.machine import Machine

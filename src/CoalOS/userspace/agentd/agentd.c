@@ -544,7 +544,7 @@ static void send_out(void) {
 
 /* --- JSON request parser --------------------------------------------------- */
 
-#define MAX_ENV 16
+#define MAX_ENV 512
 
 struct req {
     char id[24];                   /* raw JSON token echoed back */
@@ -554,8 +554,8 @@ struct req {
     long offset, limit, timeout_ms, mode, head, tail, spill_max, job_id, target, sig,
          mem_mb, nproc, cpu_s, raw;
     int append, more, parents, recursive, raw_reply;
-    const char *env_k[MAX_ENV], *env_v[MAX_ENV];
     int nenv;
+    char *env[MAX_ENV];            /* NAME=value; the last field: parse_req clears what is before it */
 };
 
 enum { K_STR, K_INT, K_BOOL, K_DATA, K_ENV };
@@ -563,7 +563,7 @@ enum { K_STR, K_INT, K_BOOL, K_DATA, K_ENV };
 #define F(name, kind, field) { name, kind, offsetof(struct req, field) }
 static const struct { const char *key; int kind; size_t off; } fields[] = {
     F("op", K_STR, op), F("cmd", K_STR, cmd), F("cwd", K_STR, cwd), F("path", K_STR, path),
-    F("stream", K_STR, stream), F("data", K_DATA, data), F("env", K_ENV, env_k),
+    F("stream", K_STR, stream), F("data", K_DATA, data), F("env", K_ENV, env),
     F("offset", K_INT, offset), F("limit", K_INT, limit), F("timeout_ms", K_INT, timeout_ms),
     F("mode", K_INT, mode), F("head", K_INT, head), F("tail", K_INT, tail),
     F("spill_max", K_INT, spill_max), F("job_id", K_INT, job_id), F("target", K_INT, target),
@@ -760,7 +760,10 @@ static int parse_int(char **p, long *res) {
     return 0;
 }
 
-/* "env": {"NAME":"value", ...}; values must be strings. */
+static const char *parse_err = "malformed JSON";
+
+/* "env": {"NAME":"value", ...}; values must be strings. Each pair becomes NAME=value where it stands in the frame: the quotes and the
+ * colon between the two leave room for that. */
 static int parse_env(char **p, struct req *r) {
     size_t n;
     if (**p != '{') return skip_value(p, 0);
@@ -774,7 +777,12 @@ static int parse_env(char **p, struct req *r) {
         if (*(*p)++ != ':') return -1;
         skip_ws(p);
         if (**p != '"' || !(v = parse_str(p, &n))) return -1;
-        if (r->nenv < MAX_ENV) { r->env_k[r->nenv] = k; r->env_v[r->nenv++] = v; }
+        if (!*k) { parse_err = "env has an entry without a name"; return -1; }
+        if (r->nenv == MAX_ENV) { parse_err = "env has too many entries (env_max in hello)"; return -1; }
+        r->env[r->nenv++] = k;
+        k += slen(k);
+        *k = '=';
+        mcopy(k + 1, v, slen(v) + 1);
         skip_ws(p);
         if (**p == ',') { (*p)++; continue; }
         if (**p == '}') { (*p)++; return 0; }
@@ -782,12 +790,10 @@ static int parse_env(char **p, struct req *r) {
     }
 }
 
-static const char *parse_err = "malformed JSON";
-
 /* line: a frame's body of len bytes, a NUL behind it. */
 static int parse_req(char *line, size_t len, struct req *r) {
     char *p = line;
-    mzero(r, sizeof *r);
+    mzero(r, offsetof(struct req, env));
     mcopy(r->id, "null", 5);
     r->idnum = -1;
     for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++)
@@ -1149,22 +1155,17 @@ static const char *const default_env[] = {
 };
 #define NDEFAULT_ENV ((int)(sizeof default_env / sizeof default_env[0]))
 
-/* NAME=value strings for execve: the defaults, overridden or extended by the request. */
-static void build_env(const struct req *r, char *buf, size_t cap, char **envp) {
+/* The environment for execve: the defaults, overridden or extended by the request. */
+static void build_env(const struct req *r, char **envp) {
     int n = 0;
-    size_t used = 0;
     for (int i = 0; i < NDEFAULT_ENV; i++) envp[n++] = (char *)default_env[i];
     for (int i = 0; i < r->nenv; i++) {
-        size_t kl = slen(r->env_k[i]), vl = slen(r->env_v[i]);
-        if (!kl || used + kl + vl + 2 > cap) continue;
-        char *e = buf + used;
-        mcopy(e, r->env_k[i], kl); e[kl] = '='; mcopy(e + kl + 1, r->env_v[i], vl + 1);
-        used += kl + vl + 2;
+        char *e = r->env[i];
         int k = 0;
         for (; k < n; k++) {
             size_t m = 0;
-            while (m < kl && envp[k][m] == e[m]) m++;
-            if (m == kl && envp[k][kl] == '=') break;
+            while (envp[k][m] == e[m] && e[m] != '=') m++;
+            if (envp[k][m] == e[m]) break;
         }
         if (k == n) n++;                       /* new name: MAX_ENV bounds how many can be added */
         envp[k] = e;
@@ -1206,11 +1207,10 @@ static long count_processes(void) {
  * limits of the request. Returns the pid or -errno.
  */
 static long launch(struct job *j, const struct req *r, int out_fd, int err_fd) {
-    char envbuf[2048];
     char *envp[NDEFAULT_ENV + MAX_ENV + 1];
     unsigned long nproc_limit = 0;
 
-    build_env(r, envbuf, sizeof envbuf, envp);
+    build_env(r, envp);
     if (r->cwd && r->cwd[0]) {                              /* fail here with a proper error, not in the child */
         long d = SYS2(SYS_OPEN, r->cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (d < 0) return d;
@@ -2209,7 +2209,7 @@ static void put_hello(void) {
     puts_(",\"proto\":"); put_num(PROTO_VERSION);
     puts_(",\"agent\":\"agentd\",\"max_frame\":"); put_num(MAX_FRAME);
     put_kv_num("max_jobs", MAX_JOBS); put_kv_num("max_exec", MAX_EXEC);
-    put_kv_num("fs_chunk", FS_CHUNK);
+    put_kv_num("fs_chunk", FS_CHUNK); put_kv_num("env_max", MAX_ENV);
     put_kv_bool("fs_write_offset", 1);                  /* fs.write checks "offset": chunks may be sent ahead of their replies */
     if (!rx_credit) put_kv_bool("fs_write_raw", 1);     /* fs.write takes its data unencoded; a recording's digests are of base64 */
     if (!rx_credit) put_kv_bool("fs_read_raw", 1);      /* and fs.read sends it so when asked with "raw_reply" */

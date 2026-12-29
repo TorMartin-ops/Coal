@@ -143,12 +143,22 @@ def _str(args, key, required=True):
     return v
 
 
-def _env(args):
+def _env(call, args):
     env = args.get("env")
     if env is None:
         return None
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise ToolError("env must be an object of string values")
+    if "" in env:
+        raise ToolError("env has an entry without a name. Nothing was run")
+    most = call.agent().hello.get("env_max")
+    if most is None:                                    # an older agentd: it drops what is over 16 entries or 2048 bytes, and says nothing
+        if len(env) > 16 or sum(len(k.encode()) + len(v.encode()) + 2 for k, v in env.items()) > 2048:
+            raise ToolError("env has more than the agentd of this disk image takes (16 entries, 2 KiB). Nothing was run. Put them in a file "
+                            "that the command reads (. /tmp/env.sh), or make a new image with coal_reset")
+    elif len(env) > most:
+        raise ToolError("env has %d entries and agentd takes %d. Nothing was run. Put them in a file that the command reads (. /tmp/env.sh)"
+                        % (len(env), most))
     return env
 
 
@@ -190,7 +200,7 @@ EXEC_PROPS = {
     "command": {"type": "string", "description": "Shell command line."},
     "cwd": {"type": "string", "description": "Working directory (default /)."},
     "env": {"type": "object", "additionalProperties": {"type": "string"},
-            "description": "Extra environment variables (PAGER=cat EDITOR=true CI=1 TERM=dumb GIT_TERMINAL_PROMPT=0 are preset)."},
+            "description": "Extra environment variables, at most 512 (PAGER=cat EDITOR=true CI=1 TERM=dumb GIT_TERMINAL_PROMPT=0 are preset)."},
     **LIMIT_PROPS}
 
 
@@ -629,7 +639,7 @@ def format_exec(r, timeout_ms):
       task=lambda a: isinstance(a.get("timeout_ms"), (int, float)) and a["timeout_ms"] > LONG_RUN_MS)
 def coal_run(call, a):
     t = _int(a, "timeout_ms", 120000, 100, 600000)
-    fields = _fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(a), timeout_ms=t,
+    fields = _fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(call, a), timeout_ms=t,
                      head=_opt_int(a, "head_bytes", 0, 1 << 20), tail=_opt_int(a, "tail_bytes", 0, 1 << 20),
                      **_limits(a))
     r = call.agent().request("exec", timeout=t / 1000 + 10, cancel=call.cancel, **fields)
@@ -647,7 +657,7 @@ def coal_run(call, a):
        "timeout_ms": {"type": "integer", "description": "Kill the job after this many ms (default: never)."}},
       ["command"], title="Start a background job")
 def coal_spawn(call, a):
-    r = call.agent().request("spawn", **_fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(a),
+    r = call.agent().request("spawn", **_fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(call, a),
                                                 timeout_ms=_opt_int(a, "timeout_ms", 1, 24 * 3600000),
                                                 **_limits(a)))
     h = job_handle(call, r["job_id"])

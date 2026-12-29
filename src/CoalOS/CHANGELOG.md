@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
+  not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
   buffers with its first data and gives them back in `TIME_WAIT`, segments find their connection by hash, and `listen` takes a backlog of up to
   4096 (`difftest/corpus`, program `manysock`).

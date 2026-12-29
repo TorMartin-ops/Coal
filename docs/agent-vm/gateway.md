@@ -263,7 +263,7 @@ Arguments: `command`, `cwd`, `env`, `timeout_ms` (default 120000), `head_bytes` 
 (6000), `mem_mb`, `nproc`, `cpu_s`. Long output is cut to head and tail and the whole stream stays in a
 file in the VM; the note names it, and `coal_read_file` with `offset`/`max_bytes` reads any part of it.
 Commands are non-interactive (stdin `/dev/null`, no terminal, `PAGER=cat EDITOR=true CI=1 TERM=dumb
-GIT_TERMINAL_PROMPT=0`).
+GIT_TERMINAL_PROMPT=0`). `env` takes 512 entries; more is an error and nothing runs.
 
 ## Handles
 
