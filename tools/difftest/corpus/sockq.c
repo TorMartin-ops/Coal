@@ -1,4 +1,4 @@
-/* What clients that wait in the queue of a listener hear when it goes. */
+/* Sockets with something waiting: how many connections a backlog holds, and what clients hear when the listener goes. */
 #include "trace.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -21,6 +21,22 @@ static long bound(int type, struct sockaddr_in *a) {
     K(SYS_getsockname, s, a, &l);
     return s;
 }
+static void backlog(int n, int tries) {
+    struct sockaddr_in a;
+    struct timeval wait = { 0, 200000 };
+    long s = bound(SOCK_STREAM, &a), c[16];
+    int ok = 0;
+    R("listen", K(SYS_listen, s, n));
+    for (int i = 0; i < tries; i++) {
+        c[i] = K(SYS_socket, AF_INET, SOCK_STREAM, 0);
+        K(SYS_setsockopt, c[i], SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
+        ok += K(SYS_connect, c[i], &a, sizeof a) == 0;
+    }
+    NOTE("listen(%d) holds %d of %d", n, ok, tries);
+    for (int i = 0; i < tries; i++) K(SYS_close, c[i]);
+    K(SYS_close, s);
+}
+
 static void listener_goes(void) {
     static long c[MANY];
     struct sockaddr_in a;
@@ -40,6 +56,7 @@ static void listener_goes(void) {
 
 int main(void) {
     init();
+    backlog(0, 3); backlog(1, 4); backlog(5, 8); backlog(-1, 12);
     listener_goes();
     return 0;
 }

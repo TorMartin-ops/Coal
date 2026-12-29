@@ -726,7 +726,7 @@ static void new_connection(struct sock *l, uint32_t src, uint32_t dst, const str
 
     for_each_conn(o)
         if (o->used && o->parent == l && o->state == TCP_SYN_RCVD) pending++;
-    if (pending >= l->backlog) {                        /* SYN flood: make room by dropping the oldest half-open */
+    if (pending > l->backlog) {                         /* SYN flood: make room by dropping the oldest half-open */
         struct tcp_conn *old = NULL;
         for_each_conn(o)
             if (o->used && o->parent == l && o->state == TCP_SYN_RCVD && (!old || SEQ_LT(o->born, old->born))) old = o;

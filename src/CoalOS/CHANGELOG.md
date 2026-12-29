@@ -14,6 +14,8 @@ December 2026, newest first:
   ever (`difftest/corpus`, program `sockq`).
 - Extended attributes: `trusted.*` asks for `CAP_SYS_ADMIN` instead of uid 0, and writing `security.*`, which anybody could do on any file, asks for it too
   (`CAP_SETFCAP` for `security.capability`; `difftest/corpus`, program `xattr`).
+- `listen(N)` holds N + 1 connections and `listen(-1)` as many as there can be, as on Linux; it was N and 1. An `AF_VSOCK` listener with a backlog above 32
+  accepted nobody.
 - `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
   not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its

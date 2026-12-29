@@ -276,7 +276,7 @@ static int vs_listen(struct sock *s, int backlog) {
     if (!rc) {
         v->bound = true;
         v->state = VS_LISTEN;
-        v->backlog = (uint8_t)(backlog < 1 ? 1 : backlog > VSOCK_BACKLOG_MAX ? BACKLOG_MAX : backlog);
+        v->backlog = (uint8_t)(backlog < 1 ? 1 : backlog > VSOCK_BACKLOG_MAX ? VSOCK_BACKLOG_MAX : backlog);
     }
     local_irq_restore(irq);
     return rc;

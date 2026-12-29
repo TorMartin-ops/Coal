@@ -262,6 +262,7 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
     return rc;
 }
 
+/* As on Linux, a backlog of N holds N + 1 connections and a negative one is the largest there is. */
 int sock_listen(struct sock *s, int backlog) {
     if (s->ops) return s->ops->listen(s, backlog);
     uintptr_t irq = local_irq_save();
@@ -269,10 +270,10 @@ int sock_listen(struct sock *s, int backlog) {
 
     if (s->type != SOCK_STREAM || s->tcp) rc = -EOPNOTSUPP;
     else if (!s->listening && (rc = autobind(s)) == 0) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
+        s->backlog = MIN((uint32_t)backlog, (uint32_t)BACKLOG_MAX);
         s->listening = true;
     } else if (s->listening) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
+        s->backlog = MIN((uint32_t)backlog, (uint32_t)BACKLOG_MAX);
     }
     local_irq_restore(irq);
     return rc;
