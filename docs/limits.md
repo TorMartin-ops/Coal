@@ -63,6 +63,13 @@ the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md))
 - A session that mounted host context cannot be forked.
 - The link between host and guest is a pair of FIFOs with 1 MiB of room. If the host stops reading the guest's output for more than that, the recording may not replay; the recorder reports it.
 
+## Verdicts and receipts
+
+- A receipt can be checked only with the same kernel and base image. Both come from a build of this repository; that two machines build the same bytes has not been tested, nor has a check on another CPU model.
+- `coal why` runs each input once. It finds causes in files, seed, start time and variables. It does not search thread orders, and there is no network.
+- A tree of at most about 50 MiB fits into the `python` image. Python packages other than pytest must be part of the tree, or of an image of your own.
+- A guest second is 15.6 million instructions: time limits inside tests can be hit here and not elsewhere.
+
 ## Missing Linux features
 
 Coal has 215 entries in its system call table ([table](../src/CoalOS/docs/syscalls.md)), and some accept only some arguments. These are not in the table:

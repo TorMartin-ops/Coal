@@ -181,7 +181,10 @@ def smoke_tests():
                  tags=("host-io", "network"), qemu=True, count=re.compile(r"^(ok)", re.M)),
             # the command of the README quick start
             host("smoke", "quickstart", ["tools/coal-gateway/examples/quickstart.py", "--build-dir", "{build}"], 60,
-                 tags=("host-io",), qemu=True, count=None)]
+                 tags=("host-io",), qemu=True, count=None),
+            # docs/agent-vm/verdict.md's demo: exits 1 when an edited receipt passes or a step fails
+            host("smoke", "verdict_demo", ["{sh}", "tools/coal-gateway/examples/verdict_demo.sh", "{build}"], 40, tags=("host-io",), qemu=True,
+                 count=None, needs=("e2fsprogs", "strip", "git"))]
 
 
 def net_regressions(text):

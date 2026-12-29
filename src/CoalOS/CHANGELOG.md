@@ -4,6 +4,11 @@
 
 December 2026, newest first:
 
+- Verdicts: `tools/coal verdict` (MCP: `coal_verdict`) runs a test command on a source tree in a fresh guest and writes a receipt of 1 to 1.6 KB;
+  `coal verify` (`coal_verify`) computes it again from the checker's own files and names what differs; `coal why` (`coal_why_flipped`)
+  finds the smallest change, or the seed, start time or variable, that flips the verdict. No recording and no KVM. The guest can be a Linux
+  kernel and image of your own (`docs/agent-vm/verdict.md`).
+- README: "Why Coal" no longer calls exact replay on a kernel of its own unusual. It comes from QEMU, and Picobox does it on KVM.
 - Gateway: a VM is a QEMU `microvm` unless something it needs is only on `pc` or this QEMU has no `microvm`; before, `pc` was the default. Under KVM a
   sandbox starts in 121 ms instead of 178 and takes 33 MiB instead of 61. **`coal_screen` and `coal_keys` now need `coal_boot screen=true`**, and
   without `COAL_NET=open` the guest has no network card. `COAL_MACHINE=pc` gives the old machine. VM snapshots come back on the machine they were

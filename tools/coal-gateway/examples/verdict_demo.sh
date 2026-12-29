@@ -1,7 +1,8 @@
 #!/bin/sh
 # A verdict that somebody else can compute again, and what flips it. Needs a build of Coal, QEMU, git and e2fsprogs.
-#   sh tools/coal-gateway/examples/verdict_demo.sh
+#   sh tools/coal-gateway/examples/verdict_demo.sh [BUILD_DIR]
 set -eu
+[ $# -eq 0 ] || export COAL_BUILD_DIR="$1"
 coal="$(cd "$(dirname "$0")/../../.." && pwd)/tools/coal"
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
