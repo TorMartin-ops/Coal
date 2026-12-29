@@ -202,6 +202,7 @@ class Machine:
         self.qemu_cmd = []
         self.ram_private = False
         self.branch = None                    # vmfork.Branch while children exist
+        self.ctx = None                       # context.ContextMounts: the host directories mounted in this VM
         self.children = {}                    # workspace_id -> child Machine of the branch
         self.last_used = time.monotonic()     # last tool call that reached this VM (a branch with no use is aborted)
 

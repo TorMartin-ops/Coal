@@ -557,6 +557,8 @@ def _kill(m):
     for d in getattr(m, "keep_dirs", []):
         shutil.rmtree(d, ignore_errors=True)
     m.keep_dirs = []
+    if m.ctx:
+        m.ctx.close()
     if m.agent:
         m.agent.close()
     if m.proc is not None and m.proc.poll() is None:
@@ -589,6 +591,8 @@ def fork(machine, n, pause_parent=False):
                 raise ToolError("child %d: agentd did not answer: %s" % (i + 1, c.qemu_fate()))
             notify_cloned(c, generation)
             c.generation = generation
+            if machine.ctx is not None and machine.ctx.client is machine.agent:
+                c.ctx = machine.ctx.for_copy(c.agent)
             kids[i] = c
             times[i] = time.monotonic() - t1
         except ToolError as e:
@@ -664,6 +668,8 @@ def commit(machine, workspace_id):
         _kill(g)
     keep.children, keep.branch = {}, None
     old_agent, old_proc, old_wd = machine.agent, machine.proc, machine.workdir
+    if machine.ctx:
+        machine.ctx.close()
     if old_agent:
         old_agent.close()
     if old_proc is not None and old_proc.poll() is None:
@@ -672,7 +678,7 @@ def commit(machine, workspace_id):
     if old_wd:
         machine.keep_dirs.append(old_wd)               # the child's disk layers and RAM file chain back to it
     for attr in ("proc", "agent", "workdir", "qemu_cmd", "disk_file", "ram_private", "qemu_stderr", "stderr_thread", "generation",
-                 "link_file", "link_name"):
+                 "link_file", "link_name", "ctx"):
         setattr(machine, attr, getattr(keep, attr))
     machine.keep_dirs += keep.keep_dirs
     machine.agent.explain = machine.qemu_fate

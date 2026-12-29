@@ -228,6 +228,7 @@ A host directory is mounted as `/ctx/<name>`. The manifest goes in with `ctx.beg
 | `ctx.data` | `data` (base64 chunk) | accepted only if its sha256 is one agentd asked for |
 | `ctx.refuse` | `path` (chunk sha256), `stream` (why), `mode` (errno) | the waiting open fails at once with that errno |
 | `ctx.status` | `cmd` | `root_id files bytes fetched fetched_files fetched_bytes bad` |
+| `ctx.resend` | | sends the `ctx.need` events of all chunks on their way again (a copied VM has a host that never saw them); `chunks` |
 
 Event `ctx.need`: `mount`, `sha` (the chunk), `size`.
 

@@ -6,7 +6,6 @@ also has structured content. Failures are ToolError. Nothing here knows about JS
 import base64
 import binascii
 import collections
-import difflib
 import json
 import os
 import re
@@ -64,6 +63,7 @@ def closest_name(name, known):
     for k in known:
         if low == k or low in SYNONYMS.get(k, ()) or k.startswith(low + "_") or low.startswith(k + "_"):
             return k
+    import difflib                                   # only for a mistake: ~1 MiB of a gateway process
     stem = low.rsplit("_", 1)[0] + "_"
     near = [k for k in known if k.startswith(stem)] or difflib.get_close_matches(low, known, 1, 0.6)
     return near[0] if near else None
@@ -381,7 +381,7 @@ def coal_context_mount(call, a):
         info = s.mount_context(_str(a, "path"), _str(a, "name"), **kw)
     else:
         m = call.machine
-        if getattr(m, "ctx", None) is None or m.ctx.client is not call.agent():
+        if m.ctx is None or m.ctx.client is not call.agent():
             m.ctx = context.ContextMounts(call.agent())
         info = m.ctx.mount(_str(a, "path"), _str(a, "name"), **kw)
     sk = ", ".join("%s: %d" % kv for kv in info["skipped"].items())
@@ -393,13 +393,7 @@ def coal_context_mount(call, a):
       {"name": {"type": "string", "description": "Mount name."}}, ["name"], title="Context mount status", read_only=True, task="always")
 def coal_context_status(call, a):
     s = getattr(call.machine, "rec_session", None)
-    if s is not None:
-        st = s.context_status(_str(a, "name"))
-    else:
-        ctx = getattr(call.machine, "ctx", None)
-        if ctx is None:
-            raise ToolError("no context mount")
-        st = ctx.status(_str(a, "name"))
+    st = (s.context_status if s is not None else _ctx_for(call).status)(_str(a, "name"))
     return "%d files fetched, %d bytes of %d files (%d bytes), root %s" % (
         st.get("fetched_files", 0), st.get("fetched_bytes", 0), st.get("files", 0), st.get("bytes", 0), st.get("root_id")), st
 
@@ -410,10 +404,12 @@ def _ctx_for(call):
         if s.ctx is None:
             raise ToolError("no context mount in this session")
         return s.ctx
-    ctx = getattr(call.machine, "ctx", None)
-    if ctx is None:
-        raise ToolError("no context mount")
-    return ctx
+    m = call.machine
+    if m.ctx is None:
+        raise ToolError("no context mount in this VM; coal_context_mount makes one")
+    if m.ctx.client is not m.agent:
+        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again")
+    return m.ctx
 
 
 @tool("coal_context_diff", "What the guest changed under a context mount (/ctx/<name>), as a unified diff with its sha256 and the list of "

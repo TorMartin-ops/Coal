@@ -1,4 +1,5 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
+import base64
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from coal_gateway import vmfork  # noqa: E402
+from coal_gateway import context, vmfork  # noqa: E402
 
 
 class Sweep(unittest.TestCase):
@@ -257,11 +258,44 @@ class Fork(FakeForks):
         self.m.agent._dispatch({"event": "hello"})               # the VM starts again: the job is gone
         with self.assertRaisesRegex(vmfork.ToolError, "earlier boot"):
             tools.job_number(tools.Call(self.m, "r"), job)
+        self.end()
+
+    def end(self):
+        """Ends the VM that a commit left as the main one."""
         proc = self.m.proc
         self.m.agent.close()
         proc.kill()
         proc.wait()
         proc.stderr.close()
+
+    def test_context_mounts_follow(self):
+        self.answering()
+        proj, agent = os.path.join(self.root, "proj"), self.m.agent
+        os.mkdir(proj)
+        with open(os.path.join(proj, "a.txt"), "w") as f:
+            f.write("text of a")
+        self.m.ctx = context.ContextMounts(agent, roots=[proj], cas=os.path.join(self.root, "cas"))
+        manifest = context.scan(proj)
+        self.m.ctx.mounts["proj"] = context.Mount("proj", proj, manifest, self.m.ctx.cas)
+        vmfork.fork(self.m, 2)
+        one, two = self.m.children.values()
+        for c in (one, two):
+            self.assertIsNotNone(c.ctx, "the copy has no context mounts")
+            self.assertIs(c.ctx.client, c.agent)
+            self.assertIn(("ctx.resend", {}), c.agent.sent)      # what was on its way when the VM was copied
+        one.agent._dispatch({"event": "ctx.need", "mount": "proj", "sha": manifest["entries"][0]["chunks"][0]})
+        end = time.monotonic() + 10
+        while one.agent.sent[-1][0] != "ctx.data" and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(one.agent.sent[-1], ("ctx.data", {"data": base64.b64encode(b"text of a").decode()}))
+        self.assertNotIn("ctx.data", [op for op, _ in agent.sent + two.agent.sent])
+        one.ctx.mounts["proj"].base["a.txt"] = None              # an apply from one copy: the others still hold the old file
+        self.assertEqual((self.m.ctx.mounts["proj"].base, two.ctx.mounts["proj"].base), ({}, {}))
+        self.m.proc = None
+        vmfork.commit(self.m, one.workspace_id)
+        self.assertIs(self.m.ctx.client, self.m.agent)
+        self.assertEqual(self.m.ctx.mounts["proj"].base, {"a.txt": None})
+        self.end()
 
 
 HOLES = """
