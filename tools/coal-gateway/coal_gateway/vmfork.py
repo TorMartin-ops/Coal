@@ -581,6 +581,17 @@ def _watch_idle(machine, branch, limit):
 
 
 def _kill(m):
+    """Ends a copy and what was copied from it. A fork or a restore that goes on inside it holds its lock, and would leave VMs that nobody
+    reaches: it is waited for. Locks are taken from a VM to its copies, never the other way."""
+    m.lock.acquire()
+    try:
+        m.ended = True
+        _end(m)
+    finally:
+        m.lock.release()
+
+
+def _end(m):
     for g in list(getattr(m, "children", {}).values()):          # a branch opened inside this child goes with it
         _kill(g)
     m.children, m.branch = {}, None
@@ -691,6 +702,11 @@ def commit(machine, workspace_id):
             raise ToolError("%s is a child of %s: commit it there first (workspace_id=%s), then commit %s here"
                             % (workspace_id, owner.workspace_id, owner.workspace_id, owner.workspace_id))
         raise ToolError("unknown workspace_id %r; children: %s" % (workspace_id, ", ".join(machine.children)))
+    with keep.lock:                                    # as in _kill
+        _commit(machine, b, keep)
+
+
+def _commit(machine, b, keep):
     if keep.branch is not None:
         abort(keep)                                    # a branch still open inside the child ends with the commit; the child may be paused for it
     for c in b.children:
@@ -709,6 +725,7 @@ def commit(machine, workspace_id):
     for attr in ("proc", "agent", "workdir", "qemu_cmd", "disk_file", "ram_private", "qemu_stderr", "stderr_thread", "generation",
                  "link_file", "link_name", "ctx"):
         setattr(machine, attr, getattr(keep, attr))
+    keep.ended, keep.proc, keep.workdir = True, None, None      # a call that still waits for its lock must not fork or restore it
     machine.keep_dirs += keep.keep_dirs
     machine.agent.explain = machine.qemu_fate
     machine.branch, machine.children = None, {}

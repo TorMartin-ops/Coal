@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
-from coal_gateway import mcp, tasks                        # noqa: E402
+from coal_gateway import mcp, tasks, vmfork                # noqa: E402
 from coal_gateway.machine import Machine                   # noqa: E402
 from coal_gateway.runlog import RunLog                     # noqa: E402
 
@@ -100,6 +100,31 @@ def commit_paused_copy(c):
     err, text, _ = c.tool("coal_branch_commit", child=a)
     check("a copy that its own fork paused is committed", not err, text)
     check("and runs", c.sh("echo on", timeout_ms=5000) == "on")
+
+
+def abort_during_inner_fork(c, m):
+    """The outer branch is aborted while a fork inside one of its copies is loading."""
+    a = c.tool("coal_fork", n=1)[2]["children"][0]
+    inner, spawn, spawned = [], vmfork.spawn_child, threading.Event()
+
+    def spawn_child(*args, **kw):
+        inner.append(spawn(*args, **kw))
+        spawned.set()
+        return inner[-1]
+    vmfork.spawn_child = spawn_child
+    pids = []
+    try:
+        t = threading.Thread(target=lambda: c.tool("coal_fork", n=1, workspace_id=a))
+        t.start()
+        if spawned.wait(60):
+            pids = [x.proc for x in inner if x.proc]
+        err, text, _ = c.tool("coal_branch_abort")
+        t.join()
+    finally:
+        vmfork.spawn_child = spawn
+    check("an abort while a copy is being copied leaves no QEMU", not err and pids and all(p.poll() is not None for p in pids), (text, len(pids)))
+    for p in pids:
+        p.kill()
 
 
 def job_handles(c, a_job, parent_job):
@@ -208,6 +233,7 @@ def run(c, m, proj, tmp):
     check("nothing is left to apply", c.diff() == {}, c.diff())
     job_handles(c, a_job, parent_job)
     commit_paused_copy(c)
+    abort_during_inner_fork(c, m)
 
 
 def main():

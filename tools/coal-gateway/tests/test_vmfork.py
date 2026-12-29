@@ -407,6 +407,57 @@ class Fork(FakeForks):
         self.assertEqual(list(self.m.children.values()), [child, other])
         self.assertIsNone(other.proc.poll(), "the other copy was ended")
 
+    def end_during_an_inner_fork(self, end):
+        """Forks a copy, calls end(copy) while a fork inside the copy is half done, and returns the inner fork's VMs and the copy."""
+        self.answering()
+        self.m.fork(1)
+        child = list(self.m.children.values())[0]
+        load, spawn, loading, inner = vmfork.load_child, vmfork.spawn_child, threading.Event(), []
+
+        def spawned(*a, **kw):
+            inner.append(spawn(*a, **kw))
+            return inner[-1]
+
+        def slow(frozen, c):
+            loading.set()
+            time.sleep(0.4)
+            return load(frozen, c)
+
+        def forks():
+            try:
+                child.fork(2)
+            except vmfork.ToolError:
+                pass
+        with mock.patch.multiple(vmfork, load_child=slow, spawn_child=spawned):
+            t = threading.Thread(target=forks)
+            t.start()
+            loading.wait(10)
+            end(child)
+            t.join()
+        self.assertEqual(len(inner), 2)
+        for c in inner:
+            if c.proc is not None:
+                self.addCleanup(vmfork._kill, c)
+        return inner, child
+
+    def test_an_abort_during_an_inner_fork_leaves_no_vm(self):
+        inner, child = self.end_during_an_inner_fork(lambda child: self.m.branch_abort())
+        self.assertEqual([c.proc for c in inner + [child]], [None] * 3, "VMs that no workspace_id reaches still run")
+        for start in (lambda: child.fork(1), child.boot, child.need_agent):
+            with self.assertRaisesRegex(vmfork.ToolError, "has ended"):
+                start()                                          # a call that had waited for the abort
+
+    def test_a_commit_during_an_inner_fork_leaves_no_vm(self):
+        def commit(child):
+            self.m.proc = None
+            self.m.branch_commit(child.workspace_id)
+        inner, child = self.end_during_an_inner_fork(commit)
+        self.assertEqual([c.proc for c in inner], [None] * 2, "VMs that no workspace_id reaches still run")
+        self.assertIsNone(self.m.proc.poll(), "the kept copy was ended")
+        with self.assertRaisesRegex(vmfork.ToolError, "has ended"):
+            child.fork(1)
+        self.end()
+
     def test_context_mounts_follow(self):
         self.answering()
         proj, agent = os.path.join(self.root, "proj"), self.m.agent
