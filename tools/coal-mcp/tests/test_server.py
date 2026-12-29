@@ -133,6 +133,13 @@ class InProcess(unittest.TestCase):
             self.assertIn(want, r["content"][0]["text"])
         self.assertEqual(ran, [])
 
+    def test_structured_diff_holds_the_diff(self):
+        d = {"diff_sha256": "ab", "changes": [{"path": "a", "status": "modified"}], "unsupported": [], "diff": "--- a/a\n+++ b/a\n+new\n"}
+        self.gw.machine.ctx = type("Ctx", (), {"client": None, "diff": lambda self, name: d})()
+        r = self.call("tools/call", {"name": "coal_context_diff", "arguments": {"name": "proj"}})["result"]
+        self.assertEqual(r["structuredContent"], d)
+        self.assertIn(d["diff"], r["content"][0]["text"])
+
     def test_every_listed_argument_is_accepted(self):
         for t in self.tools.TOOLS:
             t.check_names(dict.fromkeys(t.listing()["inputSchema"]["properties"]))
@@ -366,6 +373,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("exited, exit code 0", text)
         err, text = self.c.tool("coal_job_output", job_id=handle)
         self.assertIn("started\nfinished", text)
+        self.assertEqual(self.c.result("coal_job_output", job_id=handle)["structuredContent"]["text"], "started\nfinished\n")
         err, text = self.c.tool("coal_job_output", job_id=handle, offset=8)
         self.assertTrue(text.endswith("finished\n"), text)
         err, text = self.c.tool("coal_job_status", job_id=handle, release=True)

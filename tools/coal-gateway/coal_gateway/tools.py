@@ -426,7 +426,8 @@ def coal_context_diff(call, a):
     head = "%d changed file%s; diff sha256 %s" % (n, "" if n == 1 else "s", d["diff_sha256"])
     if d["unsupported"]:
         head += "\nnot written back: " + "; ".join(d["unsupported"])
-    return head + ("\n\n" + d["diff"] if n else ""), {"diff_sha256": d["diff_sha256"], "changes": d["changes"], "unsupported": d["unsupported"]}
+    return head + ("\n\n" + d["diff"] if n else ""), {"diff_sha256": d["diff_sha256"], "changes": d["changes"], "unsupported": d["unsupported"],
+                                                       "diff": d["diff"]}      # a client may show the model this part only
 
 
 @tool("coal_context_apply", "Write the reviewed changes of a context mount to the host. Requires the sha256 of the diff coal_context_diff showed "
@@ -699,7 +700,7 @@ def coal_job_output(call, a):
     r = call.agent().request("job.tail", job_id=job_number(call, _str(a, "job_id")),
                              stream=a.get("stream", "stdout"), offset=_int(a, "offset", 0, 0, (1 << 31) - 1),
                              limit=_int(a, "max_bytes", 32768, 1, 90000))
-    data = {k: r[k] for k in ("offset", "len", "next_offset", "size", "eof")}
+    data = {k: r[k] for k in ("offset", "len", "next_offset", "size", "eof", "text")}
     return "%s: %d bytes from offset %d, next_offset %d%s\n%s" % (
         a.get("stream", "stdout"), r["len"], r["offset"], r["next_offset"],
         " (end of output)" if r["eof"] else "", r["text"]), data
