@@ -1,6 +1,6 @@
 """Why did the verdict flip? Changes one thing at a time between a side that fails and a side that passes, and reruns the command.
 
-    why_flipped(guest, Side(tree, case), Side(tree, case))   the smallest set of changes that still flips the verdict: changed files, then
+    why_flipped(guest, Side(tree, case), Side(tree, case))   a minimal set of changes that gives the same failure: changed files, then
                                                              changed blocks of lines in them, seed, clock and environment variables
     probe(guest, tree, case, seeds, clocks, env)             no passing side: which seeds, start times or variables change the verdict
 

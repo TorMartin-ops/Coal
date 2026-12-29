@@ -1,4 +1,4 @@
-"""A test verdict that anyone can compute again: one command on one source tree in a fresh one-CPU guest, with nothing from the host.
+"""A test verdict that can be computed again: one command on one source tree in a fresh one-CPU guest, with nothing from the host.
 
     run(coal_guest(build), tree, Case("python3 -m pytest -q"))  ->  Outcome (exit code, output, guest instruction count)
     make_receipt(...)  ->  about 1 KB of JSON                    verify(receipt, ...)  ->  {"same": bool, "differences": [...]}

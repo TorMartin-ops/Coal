@@ -68,9 +68,12 @@ the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md))
 
 ## Verdicts and receipts
 
-- A receipt can be checked only with the same kernel and base image. Both come from a build of this repository; that two machines build the same bytes has not been tested, nor has a check on another CPU model.
+- A receipt can be checked only with the same kernel and base image. Both come from a build of this repository. Builds in two directories of one host give the same bytes; two machines, another CPU model, another QEMU version and other versions of the compiler, `nasm`, binutils or e2fsprogs have not been tested.
+- `SAME` does not cover the contents of files that were left out of the tree: submodules, links that leave the tree and files that look like secrets (tracked ones only for the MCP tools). The answer names them and the receipt counts them. Files that git ignores are only named.
+- A directory and its commit have different hashes when git changes files on checkout (`eol=crlf`, LFS) or in a sparse checkout. Compare `DIR@REV` with `DIR@REV` then.
+- `coal why` finds a minimal set of changes that gives the same failure on the passing side; that is not always the cause. It knows a failure by exit status, failed tests and error messages, and says when it had only the exit status. A renamed file is one deleted and one added file to it, so its answer can be a whole file.
 - `coal why` runs each input once. It finds causes in files, seed, start time and variables. It does not search thread orders, and there is no network.
-- A tree of at most about 50 MiB fits into the `python` image. Python packages other than pytest must be part of the tree, or of an image of your own.
+- A tree of at most about 50 MiB and about 11,000 files fits into the `python` image. Python packages other than pytest must be part of the tree, or of an image of your own.
 - A guest second is 15.6 million instructions: time limits inside tests can be hit here and not elsewhere.
 
 ## Missing Linux features

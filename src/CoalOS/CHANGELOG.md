@@ -4,9 +4,11 @@
 
 December 2026, newest first:
 
-- Verdicts: `tools/coal verdict` (MCP: `coal_verdict`) runs a test command on a source tree in a fresh guest and writes a receipt of 1 to 1.6 KB;
+- The same sources give the same user programs, disk image and loaded kernel in any build directory: paths in macros start at the source tree. The Python test
+  image no longer holds caches with the time of its unpacking.
+- Verdicts: `tools/coal verdict` (MCP: `coal_verdict`) runs a test command on a source tree in a fresh guest and writes a receipt of 1.2 to 2.1 KB;
   `coal verify` (`coal_verify`) computes it again from the checker's own files and names what differs; `coal why` (`coal_why_flipped`)
-  finds the smallest change, or the seed, start time or variable, that flips the verdict. No recording and no KVM. The guest can be a Linux
+  finds a minimal set of changes that gives the same failure, or the seed, start time or variable that flips the verdict. No recording and no KVM. The guest can be a Linux
   kernel and image of your own (`docs/agent-vm/verdict.md`).
 - README: "Why Coal" no longer calls exact replay on a kernel of its own unusual. It comes from QEMU, and Picobox does it on KVM.
 - Recorder: the replay of a branch (`coal_session_fork`) no longer stops for good at its first instruction. The snapshot held a timer of QEMU's that could fire

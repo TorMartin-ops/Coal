@@ -40,7 +40,7 @@ sed -i 's/return sum(items)/return sum(list(items))/; s/weight < 10/weight <= 9/
 sed -i 's/title/capitalize/' "$d/shop/label.py"
 save "$d/shop" "a refactoring that also breaks something"
 
-say "1. The author: one verdict on two commits, and a receipt of about 1.5 KB"
+say "1. The author: one verdict on two commits, and a receipt of about 2 KB"
 "$coal" verdict --base "$d/shop@HEAD" --tree "$d/shop@HEAD~1" -o "$d/receipt.json" "$test"
 
 say "2. Somebody else, with a clone of their own"

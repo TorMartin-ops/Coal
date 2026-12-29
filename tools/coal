@@ -3,7 +3,7 @@
 
     coal verdict --tree DIR [--base DIR] [--overlay PATH] [-o RECEIPT] COMMAND     run it, write a receipt
     coal verify RECEIPT --tree DIR [--base DIR]                                    run it again here; exit 0 same, 1 different, 2 cannot tell
-    coal why --fails DIR --passes DIR COMMAND                                      the smallest change that flips the verdict
+    coal why --fails DIR --passes DIR COMMAND                                      a minimal change that flips the verdict
     coal why --fails DIR COMMAND                                                   which seed, start time or variable flips it
 
 One guest runs at a time: a run waits for other Coal guests of this user. A tree is a directory (in a git repository: the files git does not ignore) or DIR@REVISION."""

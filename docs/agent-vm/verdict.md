@@ -1,8 +1,11 @@
-# Verdicts that anyone can compute again
+# Verdicts that can be computed again
 
-`coal verdict` runs a test command on a source tree in a fresh guest and writes a receipt, a JSON file of 1.0 to 1.6 KB. Somebody else runs
-`coal verify` with that file and *their own* copy of the sources, and gets the same output, exit code and instruction count, or the name of
-what differs. `coal why` asks the next question: which change, seed, start time or variable flips the verdict?
+`coal verdict` runs a test command on a source tree in a fresh guest and writes a receipt, a JSON file of 1.2 to 2.1 KB. Somebody else runs
+`coal verify` with that file, *their own* copy of the sources and *their own* build of Coal, and gets the same output, exit code and
+instruction count, or the name of the field that differs. `coal why` asks the next question: which change, seed, start time or variable flips the verdict?
+
+What has been measured: builds in two directories of one host, with one version of every tool. **Another host CPU, another QEMU version, another
+compiler and another e2fsprogs have not been tested.**
 
 There is no recording in this, no KVM and no trust in the person who made the receipt.
 
@@ -19,22 +22,34 @@ changed block of four that broke the test.
 
 ```sh
 # "fails on the old code, passes on the new": the new test is put on the old tree too
-tools/coal verdict --base .@main --tree . --overlay tests/test_cart.py -o cart.json 'python3 -m pytest -q'
-tools/coal verify cart.json --base .@main --tree .               # exit status 0: same, 1: different, 2: cannot be checked here
-tools/coal why --fails . --passes .@main 'python3 -m pytest -q'  # the smallest change that flips it
+tools/coal verdict --base .@main --tree . --overlay tests/test_cart.py -o ../cart.json 'python3 -m pytest -q'
+tools/coal verify ../cart.json --base .@main --tree .               # exit status 0: same, 1: different, 2: cannot be checked here
+tools/coal why --fails . --passes .@main 'python3 -m pytest -q'  # a minimal change that flips it
 tools/coal why --fails . --try-env TZ=Asia/Tokyo 'python3 -m pytest -q tests/test_day.py'      # one tree: which setting matters?
 ```
 
 `tools/coal` needs Python 3.9+, QEMU, `e2fsprogs` and a build of Coal; no MCP client. An agent calls `coal_verdict`, `coal_verify` and
 `coal_why_flipped` ([gateway.md](gateway.md)); trees must then lie inside `COAL_CONTEXT_ROOTS`. Receipts go to `~/coal-bundles/receipts`
-(`COAL_RECEIPT_DIR`).
+(`COAL_RECEIPT_DIR`). A receipt is refused as a file inside a directory that it is about: it would change the tree whose hash it holds. If it was put there
+later, `verify` leaves that one file out and says so.
 
-**A tree** is a directory or `DIR@REVISION`. In a git repository it is the files that git does not ignore; elsewhere it is every file. Caches
-(`__pycache__`, `.pytest_cache`), links that leave the tree and what the secrets filter of [context.md](context.md) withholds are left out. The hash covers paths, contents,
-links and the executable bit, not times or owners. At most 256 MiB, and it must fit into the image (about 50 MiB are free in `python`).
+**A tree** is a directory or `DIR@REVISION`. In a git repository it is the files that git does not ignore; elsewhere it is every file. The hash covers paths, contents,
+links and the executable bit, not times or owners. At most 256 MiB, and it must fit into the image: the `python` image has room for about 50 MiB and about 11,000 files.
+
+**Left out**, and named in the answer (`LEFT OUT of tree: ...`): submodules, other repositories inside the tree, links that leave it, files that a sparse checkout lacks, and
+files that look like secrets (the filter of [context.md](context.md): `credentials.*`, `*.pem`, `token` and so on). On the command line that filter spares
+files that git tracks, since they are part of the source; the MCP tools withhold those too, and the receipt says which rule was used (`secrets_filter`). In a directory
+that is no repository nothing is tracked, so the filter applies to every file. The receipt holds
+the number of files left out and a hash of their *names*, not of their contents. So `SAME` says nothing about the contents of a file that was left out.
+Files that git ignores are named in the answer but not counted in the receipt, since they are the business of each machine: when the test needs one (a generated
+`_version.py`), it fails here. Caches (`__pycache__`, `*.pyc`, `.pytest_cache`) are dropped without a word unless git tracks them.
+
+A directory is read as it lies on the disk. With `.gitattributes eol=crlf`, `core.autocrlf` or a filter (LFS) that is not what the commit holds, and `DIR` and `DIR@REV` have
+different hashes. In a sparse checkout they differ too. Use `DIR@REV` on both sides then.
 
 **The guest** has one CPU, a RAM root, no network, no disk and no input. The tree lies in `/tree`, and the command runs there as root under `/bin/sh`.
-`--image python` (the default) has Python 3.12, pytest 8.3.4 and Coal's shell and tools; `--image base` has only the latter. Both are kept in `~/.cache/coal-verdict` under the hash of what they are made from.
+`--image python` (the default) has Python 3.12, pytest 8.3.4 and Coal's shell and tools; `--image base` has only the latter. Both are kept in `~/.cache/coal-verdict` under the hash of what they are made from. One guest runs at a time: a run waits for other Coal guests of the
+same user, and the answer gives that waiting apart from the seconds of the run.
 
 ## Why the bits are the same
 
@@ -42,27 +57,37 @@ This is QEMU's doing, not the kernel's. With `-accel tcg,thread=single -icount s
 Nothing arrives from the host: the tree is in the image before power-on, the calendar starts at a fixed time (`-rtc base=...,clock=vm`), and
 random numbers come from a seed (`coal.seed`). Files get one fixed time stamp. **A Linux guest gives the same property**, see below.
 
-Pytest's own durations are therefore part of the output that is compared: `1 passed in 12.42s` is guest time, the same everywhere.
+Pytest's own durations are therefore part of the output that is compared: `1 passed in 12.42s` is guest time, not host time.
+
+**Two people need the same kernel and image, byte for byte.** Each builds them from the same commit, in any directory: no path of the build directory gets into the disk or the loaded part
+of the kernel, and verdicts start a bare copy of the kernel without symbols and debug information. `replay/verdict_elsewhere` builds the
+sources a second time in another directory, with another umask and temporary directory and with its own Python image, and checks a receipt there. The versions of the compiler, `nasm`, `ld`,
+`strip` and e2fsprogs can change the bytes. They are in the receipt, and `verify` shows them when kernel or image differ.
 
 ## What a receipt says
 
 | Field | Meaning |
 |---|---|
-| `guest` | names and SHA-256 of the kernel and the base image, the QEMU version, and `args_sha256`: QEMU's command line (without host paths) and the script that runs in the guest |
+| `guest` | names and SHA-256 of the kernel and the base image, the versions of QEMU and e2fsprogs, `built_with` (the tools that made kernel and image), and `args_sha256`: QEMU's command line (without host paths) and the script that runs in the guest |
 | `case` | command, seed, start clock, environment, memory, time limit in guest seconds |
-| `runs` | one entry, or two (base tree, tree): hash of the file list and number of files, exit code, whether the time ran out, SHA-256 and the last 240 characters of the output, guest instructions |
-| `overlay` | paths taken from the new tree in the base run |
+| `secrets_filter` | `untracked` (command line) or `all` (MCP tools): which files the secrets filter looked at |
+| `runs` | one entry, or two (base tree, tree): hash of the file list and number of files, number of files left out and hash of their names, exit code, whether the time ran out, SHA-256 and the last 240 characters of the output, guest instructions |
+| `overlay` | paths taken from the new tree in the base run, without those that change nothing |
 
 `guest_insn` is guest time divided by 64 ns: instructions executed, and the time the guest slept.
 
-`coal verify` believes none of it. It hashes the checker's kernel, image and trees, runs the command, and compares every field; an unknown field is refused. What it answers:
+`coal verify` believes none of it. It hashes the checker's kernel, image and trees, runs the command, and compares. Its answer begins with the result and then shows what the receipt is about: command,
+image, seed, clock and environment. **Read them**: a receipt for `pytest || true` is `SAME` too. A receipt with an unknown field, a field that is there twice, a value of the wrong type or more than 1 MiB is refused.
+(`coal_verify` gets the receipt as an object that its caller has parsed, so there a field that was there twice has gone unnoticed.)
 
 - **another tree, command or setting**: different, the field is named and nothing is run. A tree has one hash, so the file that differs is not named;
-- **another result**: different, for example `runs[0].exit_code: the receipt says 0, here it is 1`;
-- **another kernel or image**: not checked (exit status 2). Both people need the same build. A build is meant to give the same bytes everywhere, but that has not been tested on a second machine;
-- **another QEMU version**: it runs. The same bits count as the same; other bits are "not checked", because QEMU may be the reason.
+- **another exit status**: `DIFFERENT VERDICT: the receipt says exit status 0, here it is exit status 1`, whatever QEMU is used;
+- **another output or instruction count**: different, for example `runs[0].guest_insn: the receipt says ...`;
+- **another kernel or image**: not checked (exit status 2), with the build tools of both sides;
+- **another QEMU or e2fsprogs version**: it runs. The same bits count as the same; other bits are "not checked", because the version may be the reason. No two versions have been compared so far;
+- **claims that no run can confirm**: the author's versions of QEMU, e2fsprogs and the build tools, and what was left out there. Where they are not true here the answer is `SAME ... EXCEPT these claims`, and lists them.
 
-A receipt says that this command gives this result on this tree. It does not say that the test is a good one: `true` passes everywhere. Read the command, and prefer receipts that
+A receipt says that this command gives this result on this tree. It does not say that the test is a good one: `true` passes everywhere. Prefer receipts that
 fail on the old tree. It is not signed; it does not need to be, since the checker computes it.
 
 The command in a receipt comes from somebody else and runs in your guest, without network and with only your tree in it. Coal is
@@ -72,12 +97,24 @@ The command in a receipt comes from somebody else and runs in your guest, withou
 
 **Two sides** (`--fails`, `--passes`; `fails_with` and `passes_with` in the MCP tool also give the sides different seeds, clocks and variables). The search
 is delta debugging (Zeller's `ddmin`): first over changed files and settings, then over the changed blocks of lines in the files that remain. It answers with
-a set that makes the passing side fail with the same exit code, and of which nothing can be left out. That is minimal, not always the smallest that exists. Mixtures that fail with
-another exit code (a half-applied rename, say) are counted apart. Two more questions are asked at the end: does the failing side pass *without* the set (if not, there is a second problem), and
-does the answer hold under three other seeds?
+a set that makes the passing side fail *in the same way*, and of which nothing can be left out. That is minimal, not always the smallest that exists.
+
+"In the same way" is decided from the output, because exit status 1 means nearly anything: the exit status, the failed tests and the error messages must agree (pytest, unittest, Python
+exceptions, `not ok`, Go's `--- FAIL`, compiler errors; addresses are removed). So half of a renaming, which fails with an `AttributeError` of its own, is not taken for the failure. The fallbacks are stated in the answer:
+
+- messages that change with the seed or with every change: only the names of the failed tests and the kinds of errors are compared;
+- an output without any such line: only the exit status is compared, and the answer begins with `UNCERTAIN`;
+- no part of the difference gives this failure: `NOTHING WAS NARROWED DOWN`, and all of it is listed.
+
+Two more questions are asked at the end: does the failing side pass *without* the set, and does the answer hold under three other seeds? If not, or if the runs were used up, the answer begins with
+`UNCERTAIN` and the reason. The last lines of both failures are printed one after the other: **compare them**. The answer is a set of changes that is enough
+for this failure on the passing side, not a proof of what is wrong with the code. A renamed file counts as one deleted and one added file, and the added one as one block, so the answer can be a whole file.
+A file with thousands of changed blocks takes long before the first run (10,000 blocks: 16 s).
 
 **One side** (`--fails` alone). One setting at a time is changed: ten seeds, five start times (late evening, month end, year end, leap day) and the variables you name. When the clock matters,
 the start time at which the verdict changes is searched to a minute. The program reads its clock some guest seconds after the start, so the text gives both numbers.
+
+**The seed also moves timing**: it sets Python's hash seed, and with it how long everything takes. When the verdict moves with the seed the answer therefore says "random numbers, or timing".
 
 **Chance is not a cause.** For a test that depends on random numbers any change may move the verdict, and with one run per question that looks like
 a cause. So a clock, a variable or a code change that flips the verdict is run again under three other seeds, and is called chance when it does not hold there. A test that fails half of the time
@@ -111,7 +148,8 @@ from PID 1's memory, which Coal's kernel prevents, so on Linux a hostile test ca
 ## Measured
 
 29 December 2026, one host (2 cores, shared with other builds), QEMU 8.2.2, Coal and a small Linux 6.8 (`tinyconfig` plus what the programs need, built
-by hand). The project has six pytest tests with sqlite, files, threads and a child process. The Linux rows are from a manual run and are not part of the test kit.
+by hand). The project has six pytest tests with sqlite, files, threads and a child process. The Linux rows are from a manual run and are not part of the test kit. All rows but
+that of the receipts are from before `coal why` compared error messages, which adds up to one run per search.
 
 | | Coal | Linux small |
 |---|---|---|
@@ -119,14 +157,26 @@ by hand). The project has six pytest tests with sqlite, files, threads and a chi
 | The same with two busy loops on the host | 5 of 5 equal to the idle runs | not run |
 | One pytest verdict, image and boot included | 4.2 to 4.3 s | 6.8 to 7.0 s |
 | Its guest instructions (failing side) | 884 M | 908 M |
-| Receipt with one verdict, with two | 1124, 1509 bytes | 1146, 1531 bytes |
+| Receipt with one verdict, with two (another small project, in the present format) | 1174, 1753 bytes | not measured |
 | `verify` of a receipt with two verdicts | 8.2 s | 13.9 s |
 | Which of 3 changed files breaks pytest, controls included | 13 runs, 54 s | 13 runs, 97 s |
 | A test that fails after 23:00 (3 seeds, 3 start times, a variable, search to a minute) | 22 runs, 21 s | 22 runs, 61 s |
 | A test that fails for some seeds (12 seeds, 3 start times, a variable) | 15 runs, 11 s | 15 runs, 39 s |
 
 Of a verdict's time, power-on to a finished `true` is 0.25 s; the rest is Python and pytest. A snapshot after boot could save at most that, so there is none.
-All runs were on one host: the same bits on another CPU model are expected (TCG emulates its own) but **have not been tested**.
+All runs were on one host: the same bits on another CPU model are expected (TCG emulates its own) but **have not been tested**, and neither has another QEMU version.
 
-Tests: `smoke/verdict_demo`, `replay/verdict` (planted causes: one of 12 files, one of 6 blocks, two blocks and two variables that only flip together, a clock, a seed, and a variable that must
-not be blamed; edited receipts) and `unit/gateway_verdict`.
+`coal why` on real projects, each with its own test suite: the failing side is the older source with the newer tests, or the newer source with a known bug put back. One host, 29 December 2026.
+
+| Project | Answer | Runs |
+|---|---|---|
+| toolz 0.11.2 -> 0.12.1, bug #387 put back, 16 changed files | the block with the bug; no doubt stated | 21 |
+| Markdown 3.5.2 / 3.6, 19 files | the changed blocks of `abbr` and `toc` that give the same four failures; `UNCERTAIN`, because the old `toc` fails in other ways without them | 62 |
+| freezegun 1.4.0 / 1.5.1, 12 files | the two lines that give the same four failures; `UNCERTAIN`, because one of the four tests still fails without them (not looked into) | 21 |
+| inflection 0.4.0 -> 0.5.1, a bug put back, 9 files | the right file, all 426 lines of it, because the file was renamed; `UNCERTAIN` | 15 |
+| cachetools 5.0.0 / 5.3.3, 16 files, 18 failing tests | 36 of 38 changed blocks in two files: they give the same failure, but that is **no useful answer**; `UNCERTAIN`, the runs were used up | 120 |
+
+So one of five gave a single cause without a doubt. Two versions that differ in many features have many causes, and the answer is then long.
+
+Tests: `smoke/verdict_demo`, `replay/verdict` (planted causes: one of 12 files, one of 6 blocks, two blocks and two variables that only flip together, a wrong constant beside a renamed function, a clock, a seed, and a
+variable that must not be blamed; edited receipts), `replay/verdict_elsewhere` (two builds) and `unit/gateway_verdict`.
