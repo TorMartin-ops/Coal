@@ -46,7 +46,7 @@ The mounts follow `coal_fork`: each copy has them on its own link, with its own 
 for the chunks that were on their way (`ctx.resend`). The copy that `coal_branch_commit` keeps goes on with its own. Every copy mounts the same host
 directory: once one of them has applied a change to a file, another that changed the same file is refused ("changed on host since it was mounted"), and
 a stub of it that was never fetched anywhere can no longer be read. A diff must be made in the VM it is applied from. Mounts end with `coal_boot` and
-`coal_restore`.
+`coal_restore`; mount again, after `coal_restore` under another name, because the restored guest still has those of its snapshot.
 
 ## Live, on a distro root (`distro/context`)
 

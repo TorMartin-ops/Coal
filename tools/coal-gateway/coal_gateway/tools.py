@@ -869,19 +869,28 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
         run()
 
 
-def _mode(a, agent=None, path=None):
-    """The permissions to give a file: the `mode` argument, else those of the file at `path` that is about to be replaced, else 0644."""
-    mode = a.get("mode")
-    if mode is None:
-        try:
-            old = agent.request("fs.stat", path=path) if agent else {}
-        except AgentError:                                       # most often: there is no such file yet
-            old = {}
-        return old["mode"] & 0o777 if old.get("type") == "file" else 0o644
+def _mode(mode):
     try:
         return int(mode, 8) if isinstance(mode, str) else int(mode)
     except ValueError:
         raise ToolError("mode must be an octal string or an integer")
+
+
+def _write_mode(a, agent, path):
+    """(permissions, note) for the file that is about to be written at `path`: the `mode` argument, else those of the file it replaces, else
+    0644. The new content does not get a setuid, setgid or sticky bit by itself, and a symbolic link is replaced, not followed: the note says so."""
+    if a.get("mode") is not None:
+        return _mode(a["mode"]), ""
+    try:
+        old = agent.request("fs.stat", path=path)
+    except AgentError:                                           # most often: there is no such file yet
+        return 0o644, ""
+    if old.get("type") == "symlink":
+        return 0o644, "; it replaces a symbolic link, whose target is unchanged"
+    if old.get("type") != "file":
+        return 0o644, ""
+    mode = old["mode"] & 0o777
+    return mode, "; its mode was %o and is now %o, give mode=\"%o\" to keep it" % (old["mode"], mode, old["mode"]) if old["mode"] != mode else ""
 
 
 @tool("coal_write_file", "Write a file in the Coal OS file system. Provide exactly one of content, "
@@ -894,7 +903,7 @@ def _mode(a, agent=None, path=None):
        "content_base64": {"type": "string", "description": "Binary content, base64 encoded."},
        "host_path": {"type": "string", "description": "Host file to upload."},
        "append": {"type": "boolean", "description": "Append instead of truncating."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced, else 644."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced without setuid, setgid and sticky, else 644."}},
       ["path"], title="Write file in Coal OS", destructive=True, idem=True)
 def coal_write_file(call, a):
     path = _str(a, "path")
@@ -911,8 +920,9 @@ def coal_write_file(call, a):
     else:
         data = hostfiles.read_host_file(_str(a, "host_path"))
     append, agent = bool(a.get("append", False)), call.agent()
-    write_bytes(agent, path, data, _mode(a, None if append else agent, path), append)      # an append leaves the mode alone
-    return "wrote %d bytes to %s" % (len(data), path)
+    mode, note = (_mode(0o644 if a.get("mode") is None else a["mode"]), "") if append else _write_mode(a, agent, path)       # an append leaves the mode alone
+    write_bytes(agent, path, data, mode, append)
+    return "wrote %d bytes to %s%s" % (len(data), path, note)
 
 
 @tool("coal_download", "Download a URL on the HOST (http and https) and write it into the Coal file system. "
@@ -923,7 +933,7 @@ def coal_write_file(call, a):
        "path": {"type": "string", "description": "Absolute destination path inside Coal."},
        "max_bytes": {"type": "integer", "description": "Abort above this size (default 16 MiB, max 256 MiB)."},
        "timeout_s": {"type": "integer", "description": "Network timeout in seconds (default 30)."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced, else 644."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced without setuid, setgid and sticky, else 644."}},
       ["url", "path"], title="Download a URL into Coal OS", destructive=True, idem=True)
 def coal_download(call, a):
     url, path = _str(a, "url"), _str(a, "path")
@@ -932,8 +942,9 @@ def coal_download(call, a):
     if not re.match(r"https?://", url, re.I):
         raise ToolError("url must start with http:// or https://")
     data = hostfiles.fetch(url, timeout, limit)
-    write_bytes(call.agent(), path, data, _mode(a, call.agent(), path))
-    return "downloaded %d bytes from %s to %s" % (len(data), url, path)
+    mode, note = _write_mode(a, call.agent(), path)
+    write_bytes(call.agent(), path, data, mode)
+    return "downloaded %d bytes from %s to %s%s" % (len(data), url, path, note)
 
 
 @tool("coal_ls", "List a directory in Coal OS in ls -l style (type/mode, uid, gid, size, name).",
@@ -969,7 +980,7 @@ def coal_stat(call, a):
       ["path"], title="Make a directory in Coal OS", idem=True)
 def coal_mkdir(call, a):
     path = _str(a, "path")
-    call.agent().request("fs.mkdir", path=path, parents=bool(a.get("parents", False)), mode=_mode({"mode": a.get("mode", 0o755)}))
+    call.agent().request("fs.mkdir", path=path, parents=bool(a.get("parents", False)), mode=_mode(0o755 if a.get("mode") is None else a["mode"]))
     return "created " + path
 
 

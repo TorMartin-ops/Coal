@@ -265,6 +265,9 @@ file in the VM; the note names it, and `coal_read_file` with `offset`/`max_bytes
 Commands are non-interactive (stdin `/dev/null`, no terminal, `PAGER=cat EDITOR=true CI=1 TERM=dumb
 GIT_TERMINAL_PROMPT=0`). `env` takes 512 entries; more is an error and nothing runs.
 
+`coal_write_file` and `coal_download` without `mode` give a file the permissions of the one it replaces, without setuid, setgid and sticky
+bits. A symbolic link at the path is replaced by a file with mode 0644 and its target stays as it is. The result says when either happened.
+
 ## Handles
 
 The server keeps no session; state lives behind explicit handles passed as ordinary arguments.

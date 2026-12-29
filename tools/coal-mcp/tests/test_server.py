@@ -352,10 +352,24 @@ class EndToEnd(unittest.TestCase):
             err, text = self.c.tool("coal_write_file", path=path, content="#!/bin/sh\necho hi\n", **args)
             self.assertFalse(err, text)
             self.assertEqual(oct(mode()), oct(want), "after a write with %s" % args)
+            self.assertNotIn("mode", text)
         link = os.path.join(self.tmp, "link.sh")                 # a link is replaced as before, not given the link's own 0777
         os.symlink(path, link)
         err, text = self.c.tool("coal_write_file", path=link, content="x")
         self.assertEqual((os.path.islink(link), oct(os.stat(link).st_mode & 0o7777)), (False, oct(0o644)), text)
+        self.assertIn("replaces a symbolic link", text)
+
+    def test_a_setuid_bit_is_not_dropped_in_silence(self):
+        path = os.path.join(self.tmp, "su")
+        for kept in (0o4755, 0o2755, 0o6711):
+            with open(path, "w") as f:
+                f.write("old")
+            os.chmod(path, kept)
+            err, text = self.c.tool("coal_write_file", path=path, content="new")
+            self.assertEqual(os.stat(path).st_mode & 0o7777, kept & 0o777, text)
+            self.assertIn('its mode was %o and is now %o, give mode="%o" to keep it' % (kept, kept & 0o777, kept), text)
+            err, text = self.c.tool("coal_write_file", path=path, content="new", mode="%o" % kept)
+            self.assertEqual((os.stat(path).st_mode & 0o7777, "mode" in text), (kept, False), text)
 
     def test_run_kills_the_whole_process_group_on_timeout(self):
         err, text = self.c.tool("coal_run", command="sleep 3137 & sleep 3138 | sleep 3139", timeout_ms=500)

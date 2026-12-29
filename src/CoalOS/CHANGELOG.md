@@ -23,7 +23,8 @@ December 2026, newest first:
   `timeout` or `working_dir` ran with the defaults and reported success. A client that sends stray arguments must drop them.
 - Gateway: the structured result of `coal_job_output` has the output (`text`) and that of `coal_context_diff` the diff (`diff`). A client that shows
   only the structured part had the model approve a diff it had not seen.
-- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit.
+- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit. Setuid,
+  setgid and sticky are dropped, and a symbolic link is replaced by a file with 0644; the result says so in both cases.
 - Gateway: a VM booted, restored or forked by a call that ran as an MCP task, or over HTTP, was killed when that call was over (the parent-death
   signal goes by thread). One thread that lives as long as the gateway now starts every VM.
 - Gateway: a `coal_fork` that fails (no room in `/dev/shm`, a copy that cannot be started) leaves the VM running and removes its files. The VM stayed
