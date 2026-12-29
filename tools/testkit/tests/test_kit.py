@@ -399,7 +399,8 @@ class RecordRunCannotWedgeTheSlot(unittest.TestCase):
 
     def test_record_and_replay(self):
         qemu.STALL_S = 60.0
-        spec = qemu.GuestSpec(argv=os.environ.get("COAL_RR_ARGV", "/usr/bin/hello").split(), budget_s=600)
+        spec = qemu.GuestSpec(argv=os.environ.get("COAL_RR_ARGV", "/usr/bin/hello").split(), budget_s=600,
+                              key=qemu.new_key())          # the same in both, as a bundle keeps it
         work = tempfile.mkdtemp()
         rec = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="record",
                              rrfile=os.path.join(work, "rr.bin"), workdir=work, keep=True, wall_s=1500)
