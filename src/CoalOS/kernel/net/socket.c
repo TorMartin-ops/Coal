@@ -600,6 +600,7 @@ int sock_getopt(struct sock *s, int level, int name, void *val, size_t *len) {
 
 static ssize_t sockfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
     (void)pos;
+    if (!len) return 0;                                 /* read, unlike recv, neither waits nor takes a datagram */
     return sock_recv(v->data, buf, len, 0, NULL);
 }
 

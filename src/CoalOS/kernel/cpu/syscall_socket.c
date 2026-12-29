@@ -346,7 +346,6 @@ static long inet_recvmsg(struct sock *s, uintptr_t umsg, uint32_t flags) {
     if (!kbuf) { kfree(iov); return -ENOMEM; }
     bool stream = s->type == SOCK_STREAM, errq = !s->ops && (flags & MSG_ERRQUEUE);
     if (errq) r = sock_recv_err(s, kbuf, len, &sa, &ee);
-    else if (stream && !len) r = 0;
     else r = sock_recv(s, kbuf, len, (int)(stream ? flags : flags | MSG_TRUNC), &sa);
     size_t got = r < 0 ? 0 : (size_t)r < len ? (size_t)r : len;
     for (size_t i = 0, pos = 0; r >= 0 && pos < got; i++) {
