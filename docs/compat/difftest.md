@@ -17,7 +17,7 @@ syscall directory per boot, against `ltp_known_failures.txt` in the same way.
 - `difftest.py` builds each `corpus/*.c` (static musl, raw `syscall`), runs it on the host and in Coal, normalises pids, addresses and times, and diffs the trace lines. A divergence is classified as *missing syscall* (Coal returns ENOSYS), *wrong errno*, *wrong semantics* (same call, different result) or *crash* (signal or missing output).
 - `fuzz.py` generates seeded random file/descriptor scripts for `corpus/fsops.c`, runs host and Coal, and shrinks each new divergence signature (`op:host:coal`) with ddmin to a minimal script.
 - `external/build.sh [OUTDIR]` builds the external suites reproducibly (sources cached in `~/.cache/coal-difftest`). `external/ltp.py` runs every test on the host (private PID namespace) and in Coal, and counts pass/fail/brok/conf per syscall.
-- Everything that boots Coal takes the host-wide slot (`flock /tmp/coal-testkit/slots/0`) through `machine.py`. Suites are plain Python modules with `run(machine, ...)` returning JSON, so a test kit can call them later.
+- Everything that boots Coal takes the host-wide slot (`flock /tmp/coal-testkit-$(id -u)/0`) through `machine.py`. Suites are plain Python modules with `run(machine, ...)` returning JSON, so a test kit can call them later.
 
 ## libc-test
 

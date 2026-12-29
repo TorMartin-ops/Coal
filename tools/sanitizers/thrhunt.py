@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hunts a hang in the thread tests: one debug-kernel guest runs the thread programs over and over with a short deadline.
 
-  flock /tmp/coal-testkit/slots/0 thrhunt.py BUILD_DIR [--rounds N] [--deadline S] [--progs a,b] [--prefix kernel_test,sec_test]
+  flock /tmp/coal-testkit-$(id -u)/0 thrhunt.py BUILD_DIR [--rounds N] [--deadline S] [--progs a,b] [--prefix kernel_test,sec_test]
 
 On a test that fails or stops answering: NMI (the kernel dumps every thread), then the kernel log tail and /proc/stalldump are
 printed and the exit status is 1. Exit 0 when every round passed."""

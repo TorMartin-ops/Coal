@@ -28,7 +28,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
    change what the guest sees. Disk writes go to a private snapshot overlay.
 3. **Isolated.** Each QEMU has its own temp directory (overlay, serial log, pidfile) and its own process group. It is
    stopped only through its own pid. Nothing in the kit finds processes by name; `pkill qemu` is never the answer.
-4. **Admitted.** Every QEMU start, from `coaltest` or from the gateway, first takes a slot of the host-wide
+4. **Admitted.** Every QEMU start, from `coaltest` or from the gateway, first takes a slot of the user's
    semaphore (below). Several agents or sessions on one small host queue instead of overloading it.
 5. **No retries, ever.** A test runs once per requested repetition. A failure is a failure. `--repeat N` runs each test
    N times with the same seed and demands identical verdicts and, for deterministic tests, identical normalised serial
@@ -75,9 +75,11 @@ makes the list stale and fails it too. After a deliberate change run the test wi
 
 ## Admission control
 
-`/tmp/coal-testkit/slots/0 .. N-1`, N = `max(1, nproc - 1)` (override: `COAL_TESTKIT_SLOTS`). A guest holds an
+`/tmp/coal-testkit-UID/0 .. N-1`, N = `max(1, nproc - 1)` (override: `COAL_TESTKIT_SLOTS`). A guest holds an
 exclusive `flock` on a free slot file for the whole life of its QEMU: a non-blocking try over all slots, then a blocking
-wait on slot 0. From a shell, `flock /tmp/coal-testkit/slots/0 CMD` takes part. `coaltest --slots` shows which are busy.
+wait on slot 0. From a shell, `flock /tmp/coal-testkit-$(id -u)/0 CMD` takes part. `coaltest --slots` shows which are busy.
+The directory belongs to one user (mode 0700, made by the first run; one that somebody else can write to is refused), so two users of a host do not
+queue for each other. `COAL_TESTKIT_SLOT_DIR` names another directory; a slot file that is a symbolic link is refused there too.
 A process tree holds one slot: `coaltest` sets `COAL_TESTKIT_SLOT_HELD` for host tests that start QEMU themselves, and the
 gateway's `Machine` (and the test fixtures in `tools/coal-gateway/tests/support.py`) take a slot only when it is not
 set. `tools/testkit/testkit/slots.py` has no dependencies so other tools can import it.

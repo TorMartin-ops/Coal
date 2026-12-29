@@ -749,13 +749,14 @@ def _read_chunks(agent, path, offset, limit):
 
 
 @tool("coal_read_file", "Read a file from the Coal OS file system. Text is returned as is, binary as base64. With save_to the "
-      "bytes are written to that path on the HOST, overwriting an existing file: only inside the gateway's allowed host roots "
-      "(COAL_HOST_ROOTS) and never a path the secrets filter withholds.",
+      "bytes are written to that path on the HOST: only inside the gateway's allowed host roots (COAL_HOST_ROOTS), never inside "
+      ".git or to a path the secrets filter withholds, and an existing file only with overwrite.",
       {"path": {"type": "string", "description": "Absolute path inside Coal."},
        "offset": {"type": "integer", "description": "Start offset in bytes."},
        "max_bytes": {"type": "integer", "description": "Bytes to read (default 65536, max 4 MiB; with save_to the default is the whole file)."},
        "encoding": {"type": "string", "enum": ["utf-8", "base64"], "description": "Force base64 output."},
-       "save_to": {"type": "string", "description": "Host path to write the bytes to instead of returning them (overwrites)."}},
+       "save_to": {"type": "string", "description": "Host path to write the bytes to instead of returning them. It appears when all of them have arrived."},
+       "overwrite": {"type": "boolean", "description": "Let save_to replace an existing file (default false)."}},
       ["path"], title="Read file in Coal OS (save_to writes a host file)", destructive=True)
 def coal_read_file(call, a):
     path, offset, save = _str(a, "path"), _int(a, "offset", 0, 0, (1 << 31) - 1), _str(a, "save_to", False)
@@ -763,13 +764,10 @@ def coal_read_file(call, a):
     if save:
         limit = _int(a, "max_bytes", 0, 1, 1 << 31) if a.get("max_bytes") is not None else None
         total, size = 0, None
-        try:
-            with hostfiles.open_host_output(save) as f:
-                for piece, size in _read_chunks(agent, path, offset, limit):
-                    f.write(piece)
-                    total += len(piece)
-        except OSError as e:
-            raise ToolError("cannot write host file: %s" % e)
+        with hostfiles.host_output(save, bool(a.get("overwrite", False))) as f:
+            for piece, size in _read_chunks(agent, path, offset, limit):
+                f.write(piece)
+                total += len(piece)
         return "saved %d bytes to %s (file size %s)" % (total, save, size)
     data, size = b"", None
     for piece, size in _read_chunks(agent, path, offset, _int(a, "max_bytes", 65536, 1, MAX_READ)):

@@ -1,5 +1,6 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,6 +79,27 @@ class Sweep(unittest.TestCase):
         p.wait()
 
 
+class Uris(unittest.TestCase):
+    def test_paths_in_a_migration_uri_are_quoted(self):
+        """QEMU gives them to a shell, and the build directory is part of them."""
+        d = tempfile.mkdtemp(prefix="coal it's $(touch x) ")
+        self.addCleanup(shutil.rmtree, d, True)
+        for n in ("qmp.sock", "com2.sock"):
+            open(os.path.join(d, n), "w").close()
+        uris = []
+
+        def cmd(name, **kw):
+            if "uri" in kw:
+                uris.append(kw["uri"])
+            return {"status": "completed"}
+        vm = mock.Mock(forkable=True, workdir=d, disk_file="d", memory_mb=1, link_file="com2.sock", fork_t0=0, ram_private=True)
+        with mock.patch.object(vmfork, "Qmp", lambda path: mock.Mock(cmd=cmd)), mock.patch.object(vmfork, "AgentClient"), \
+                mock.patch("coal_gateway.machine.holds_back"):
+            frozen = vmfork.freeze(vm, "t")
+            vmfork.load_child(frozen, vm)
+        self.assertEqual([shlex.split(u[len("exec:"):]) for u in uris], [["cat", ">", frozen.state], ["cat", frozen.state]])
+
+
 HOLES = """
 import ctypes, time, os
 c = ctypes.CDLL(None)
@@ -131,7 +153,7 @@ class Shim(unittest.TestCase):
             self.assertIsNone(vmfork.shim_env("/usr/bin/qemu-system-x86_64-microvm"))       # boots, only without the trim
             with self.assertRaises(vmfork.ToolError):
                 vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")
-            for old in ("private_map.so", "qemu_shim_2.so"):        # these let a copy punch holes into the RAM file the others read
+            for old in ("private_map.so", "qemu_shim_2.so", "qemu_shim_4.so"):        # these let a copy punch holes into the RAM file the others read
                 open(os.path.join(self.dir, "coal-gateway", old), "w").close()
             with self.assertRaises(vmfork.ToolError):
                 vmfork.shim_env("/usr/bin/qemu-system-x86_64", "/ram")
@@ -152,6 +174,50 @@ for name in ("fallocate64", "fallocate"):
             out = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True, timeout=60,
                                  env=dict(os.environ, LD_PRELOAD=vmfork.shim_path(), COAL_PRIVATE_MAP=ram))
             self.assertEqual(out.stdout.split(), ["0", whole, "0", whole], out.stderr)
+
+    def writer(self, path, **env):
+        """A program that maps `path` shared, as QEMU does its RAM file, writes to it and waits."""
+        code = "import mmap, os, sys; m = mmap.mmap(os.open(sys.argv[1], os.O_RDWR), 65536); m[0:3] = b'new'; print(1, flush=True); sys.stdin.read()"
+        p = subprocess.Popen([sys.executable, "-c", code, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, **env))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.stdout.close)
+        self.assertEqual(p.stdout.readline(), b"1\n")
+        return p.pid
+
+    def ram_behind_a_link(self):
+        os.mkdir(os.path.join(self.dir, "real"))
+        os.symlink("real", os.path.join(self.dir, "link"))
+        ram = os.path.join(self.dir, "link", "ram")
+        with open(ram, "wb") as f:
+            f.write(b"x" * 65536)
+        return ram
+
+    def test_the_file_is_private_also_when_its_path_has_a_link(self):
+        ram = self.ram_behind_a_link()
+        pid = self.writer(ram, LD_PRELOAD=vmfork.shim_path(), COAL_PRIVATE_MAP=ram)
+        with open(ram, "rb") as f:
+            self.assertEqual(f.read(3), b"xxx", "the program wrote into the file that others read")
+        vmfork.check_private(pid, ram)
+
+    def test_a_vm_without_the_shim_is_refused(self):
+        ram = self.ram_behind_a_link()
+        pid = self.writer(ram, LD_PRELOAD="/no such/shim.so", COAL_PRIVATE_MAP=ram)
+        with self.assertRaisesRegex(vmfork.ToolError, "does not map .* copy-on-write.*XDG_CACHE_HOME"):
+            vmfork.check_private(pid, ram)
+        with self.assertRaisesRegex(vmfork.ToolError, "does not map"):              # one that does not map it at all
+            vmfork.check_private(os.getpid(), ram)
+
+    def test_a_child_is_checked_before_it_gets_its_state(self):
+        ram, said = self.ram_behind_a_link(), []
+        proc = mock.Mock(pid=self.writer(ram), poll=lambda: None)
+        child = mock.Mock(workdir=self.dir, link_file="link", proc=proc, fork_t0=0)
+        open(os.path.join(self.dir, "qmp.sock"), "w").close()
+        qmp = mock.Mock(cmd=lambda name, **kw: said.append(name))
+        with mock.patch.object(vmfork, "Qmp", lambda path: qmp), self.assertRaisesRegex(vmfork.ToolError, "does not map"):
+            vmfork.load_child(vmfork.Frozen("state", ram, "disk", True, 1, self.dir), child)
+        self.assertEqual(said, [])
 
     def test_a_hole_in_the_file_costs_one_page_not_two(self):
         code = """import ctypes, mmap, os, re, sys

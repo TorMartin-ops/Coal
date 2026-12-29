@@ -2,6 +2,7 @@
 import ctypes
 import os
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -136,6 +137,12 @@ def machine_kind():
     if kind not in MACHINES:
         raise ToolError("COAL_MACHINE must be one of %s, got %r" % (", ".join(MACHINES), kind))
     return kind
+
+
+def ata_disk_args(disk):
+    """The disk on the first ATA channel. The format is named: with -hda QEMU guesses it from the first bytes, which the guest writes,
+    and an image header can name other files of the host."""
+    return ["-drive", "file=%s,format=raw,if=ide,index=0,media=disk" % disk.replace(",", ",,")]
 
 
 def free_pages_args(bus, modern):
@@ -276,7 +283,7 @@ class Machine:
             args += ["-drive", "file=%s,if=none,id=root,format=%s" % (disk, disk_format),
                      "-device", "virtio-blk-%s,drive=root%s" % (bus, modern)]
         else:
-            args += ["-hda", disk]
+            args += ata_disk_args(disk)
         if "port" in v:
             args += ["-device", "virtio-serial-%s,max_ports=2%s" % (bus, modern),
                      "-chardev", "socket,id=agent0,path=%s,server=on,wait=off" % com2,
@@ -383,7 +390,7 @@ class Machine:
                     cmdline.append("coal.freepages=" + wait)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
             else:
-                cmd += ["-cdrom", iso, "-hda", disk, "-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
+                cmd += ["-cdrom", iso] + ata_disk_args(disk) + ["-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
             if snapshot:
                 cmd.append("-snapshot")
             cmd += os.environ.get("COAL_QEMU_ARGS", "").split()
@@ -394,7 +401,7 @@ class Machine:
             try:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=qemu_child_setup(small_pages=forkable and "kvm" in accel), start_new_session=True, env=vmfork.shim_env(qemu))
+                                             preexec_fn=qemu_child_setup(small_pages=forkable and "kvm" in accel), start_new_session=True, env=qemu_env(vmfork.shim_env(qemu)))
             except OSError:
                 self._release_slot()
                 raise
@@ -677,13 +684,23 @@ def _drain(pipe, lines):
 PR_SET_PDEATHSIG, PR_SET_THP_DISABLE = 1, 41
 
 
+QEMU_ENV = ("PATH", "HOME", "LANG", "TMPDIR", "LD_LIBRARY_PATH", "QEMU_MODULE_DIR", "LD_PRELOAD", "COAL_PRIVATE_MAP", "COAL_TRIM_MS")
+
+
+def qemu_env(env=None):
+    """The part of an environment (default: ours) that QEMU gets. The rest may hold API keys, which a QEMU bug would give to the guest."""
+    env = os.environ if env is None else env
+    return {k: env[k] for k in QEMU_ENV if k in env}
+
+
 def qemu_child_setup(small_pages):
-    """What QEMU's process does before it becomes QEMU: ask for SIGKILL if this server dies without cleanup and, with
-    small_pages, for no transparent huge pages. Those round QEMU's heap and the screen's memory up to 2 MiB pieces; a VM whose
+    """What QEMU's process does before it becomes QEMU: leave no core dump (it holds the guest's memory), ask for SIGKILL if this
+    server dies without cleanup and, with small_pages, for no transparent huge pages. Those round QEMU's heap and the screen's memory up to 2 MiB pieces; a VM whose
     RAM is a file on tmpfs gains nothing from them under KVM. A VM with ordinary RAM keeps them, and so does TCG, whose translation
     buffer is faster with them."""
     def setup():
         try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             libc = ctypes.CDLL("libc.so.6", use_errno=True)
             libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
             if small_pages:

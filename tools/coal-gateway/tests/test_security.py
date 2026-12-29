@@ -119,6 +119,62 @@ class HostFiles(unittest.TestCase):
         with open(victim, "rb") as f:
             self.assertEqual(f.read(), b"keep")
 
+    def save(self, target, data=b"guest", **args):
+        return call_tool("coal_read_file", FakeAgent(data), path="/x", save_to=target, **args)
+
+    def test_a_directory_that_may_be_mounted_may_not_be_written(self):
+        """Its changes come back through a reviewed diff only."""
+        out = os.path.join(self.root, "out.bin")
+        with mock.patch.dict(os.environ, {"COAL_CONTEXT_ROOTS": self.root}):
+            del os.environ["COAL_HOST_ROOTS"]
+            with self.assertRaisesRegex(ToolError, "set COAL_HOST_ROOTS.*coal_context_apply"):
+                self.save(out)
+            self.assertFalse(os.path.exists(out))
+            with open(out, "wb") as f:
+                f.write(b"mine")
+            agent = FakeAgent()
+            call_tool("coal_write_file", agent, path="/x", host_path=out)       # reading it is what a mount allows too
+            self.assertEqual(agent.written["/x"], b"mine")
+
+    def test_save_to_never_writes_into_git(self):
+        hooks = os.path.join(self.root, "repo", ".git", "hooks")
+        os.makedirs(hooks)
+        os.symlink(hooks, os.path.join(self.root, "innocent"))
+        for target in (os.path.join(hooks, "x"), os.path.join(self.root, "innocent", "x")):
+            with self.assertRaisesRegex(ToolError, "inside a .git directory"):
+                self.save(target)
+        self.assertEqual(os.listdir(hooks), [])
+
+    def test_save_to_replaces_a_file_only_when_asked(self):
+        out = os.path.join(self.root, "tool.sh")
+        with open(out, "wb") as f:
+            f.write(b"mine")
+        os.chmod(out, 0o750)
+        with self.assertRaisesRegex(ToolError, "pass overwrite=true"):
+            self.save(out)
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(), b"mine")
+        self.save(out, overwrite=True)
+        with open(out, "rb") as f:
+            self.assertEqual((f.read(), os.stat(out).st_mode & 0o777), (b"guest", 0o750))
+
+    def test_a_save_that_fails_leaves_what_was_there(self):
+        class Dies(FakeAgent):
+            def request(self, op, timeout=None, **kw):
+                if kw["offset"]:
+                    raise ToolError("connection to Coal was lost")
+                return dict(super().request(op, **kw), eof=False, size=1 << 20)
+
+        old, new = os.path.join(self.root, "old"), os.path.join(self.root, "new")
+        with open(old, "wb") as f:
+            f.write(b"mine")
+        for target in (old, new):
+            with self.assertRaisesRegex(ToolError, "connection to Coal was lost"):
+                call_tool("coal_read_file", Dies(b"g" * 9), path="/x", save_to=target, overwrite=True)
+        with open(old, "rb") as f:
+            self.assertEqual(f.read(), b"mine")
+        self.assertEqual(sorted(os.listdir(self.root)), [".ssh", "old"])
+
     def test_host_path_rules(self):
         ok = os.path.join(self.root, "prog")
         with open(ok, "wb") as f:

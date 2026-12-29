@@ -15,7 +15,8 @@ the design in `reports/replay_bundles.md` (mode A: RAM root).
 | `inputs/NN.bin` | the script and every file that was put into the root image |
 | `record/serial.log` | the serial output of the recording |
 
-The guest boots from a RAM root made of the build's pristine disk image plus the inputs (no host block device: QEMU 8.2.2's
+The guest boots from a RAM root made of the build's pristine disk image (`disk.pristine.img`, never the `disk.img` that a VM
+writes to; a build directory without it is refused) plus the inputs (no host block device: QEMU 8.2.2's
 `blkreplay` hangs). The command is `/cmd.sh`, started by init like a test (`coal.test=`). A bundle replays only against
 the kernel and disk image it was recorded with; `coal_replay` refuses another build instead of replaying it wrongly.
 

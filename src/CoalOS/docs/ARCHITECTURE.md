@@ -240,7 +240,7 @@ Consistency model. There is no journal, so the driver orders its writes:
 Image build (`scripts/mkext2.py`, CMake): `mke2fs -d` on a staging tree, then `debugfs` fixes owners and times, with a
 fixed UUID, hash seed and `SOURCE_DATE_EPOCH`, so the image is byte-identical for the same tree and needs no root. The
 size is the cache variable `COAL_ROOT_SIZE_MB` (default 256, sparse). `e2fsck -fn` verifies every image of the build.
-`disk.img` is the ext2 root; `disk-fat.img` is the FAT16 root for the FAT suite. The virtio-blk disk is the default
+`disk.img` is the ext2 root; `disk.pristine.img` is the same image, which no VM writes to; `disk-fat.img` is the FAT16 root for the FAT suite. The virtio-blk disk is the default
 machine; `root=` and `rootfstype=` select another disk or file system.
 
 - devfs on `/dev`: `console`, `tty`, `null`, `zero`, `random`, `urandom`, `ttyS0` (kernel log), `ttyS1`

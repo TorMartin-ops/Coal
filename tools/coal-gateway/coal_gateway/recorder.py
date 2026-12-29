@@ -22,7 +22,7 @@ import tempfile
 import time
 
 from .errors import ToolError
-from .machine import one_cpu_for_recording
+from .machine import one_cpu_for_recording, qemu_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "tools", "testkit"))
@@ -55,13 +55,13 @@ def sha256_file(path):
 
 
 def _images(build_dir):
+    """The kernel and the disk a fresh guest starts from: never disk.img, which holds what earlier VMs wrote to it."""
     kernel = os.path.join(build_dir, "kernel.bin")
-    for name in ("disk.pristine.img", "disk.img"):
-        disk = os.path.join(build_dir, name)
-        if os.path.exists(disk):
-            break
-    else:
-        raise ToolError("no disk image in %s; build first" % build_dir)
+    disk = os.path.join(build_dir, "disk.pristine.img")
+    if not os.path.exists(disk):
+        raise ToolError("no disk.pristine.img in %s. Call coal_build, which makes it and keeps disk.img and the files on it unless a program "
+                        "changed; for a build directory made elsewhere copy the file from there. disk.img is not used instead: "
+                        "a VM may have written to it" % build_dir)
     if not os.path.exists(kernel):
         raise ToolError("no kernel.bin in %s; build first" % build_dir)
     return kernel, disk
@@ -133,10 +133,11 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     qemu = _qemu()
     kernel, disk = _images(build_dir)
     root = dest or bundle_root()
-    os.makedirs(root, exist_ok=True)
+    os.makedirs(root, mode=0o700, exist_ok=True)
     name = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6]
     d = os.path.join(root, name)
-    os.makedirs(os.path.join(d, "inputs"))
+    os.mkdir(d, 0o700)                        # commands, files and output, perhaps with secrets in them
+    os.mkdir(os.path.join(d, "inputs"))
     manifest = {"format": FORMAT, "kind": "run", "command": command, "seed": seed, "memory_mb": memory_mb, "budget_s": budget_s,
                 "kernel_sha256": sha256_file(kernel), "disk_sha256": sha256_file(disk), "shift": qemu.DEFAULT_SHIFT,
                 "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -202,6 +203,20 @@ def load(d):
     return m
 
 
+def _input(d, entry):
+    """The bytes of one entry of a manifest's input list. The bundle may be somebody else's: only its own files, as they were recorded."""
+    if not re.fullmatch(r"inputs/\d+\.bin", entry["file"]):
+        raise ToolError("the bundle names an input outside itself: %r" % entry["file"])
+    try:
+        with open(os.path.join(d, entry["file"]), "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
+            data = f.read()
+    except OSError as e:
+        raise ToolError("cannot read an input of the bundle: %s" % e)
+    if _sha(data) != entry["sha256"]:
+        raise ToolError("%s is not what the bundle was recorded with" % entry["file"])
+    return data
+
+
 def replay(build_dir, d):
     """Replays a bundle and compares. Returns {"identical": bool, "differences": [...], "output": str, "guest_ns": int}.
 
@@ -226,8 +241,7 @@ def replay(build_dir, d):
         raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
     files = {}
     for i in m["inputs"]:
-        with open(os.path.join(d, i["file"]), "rb") as f:
-            files[i["path"]] = f.read()
+        files[i["path"]] = _input(d, i)
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),
@@ -386,9 +400,9 @@ class Session:
         self.kernel, self.disk = _images(build_dir)
         self.build_dir = build_dir
         root = dest or bundle_root()
-        os.makedirs(root, exist_ok=True)
+        os.makedirs(root, mode=0o700, exist_ok=True)
         self.dir = os.path.join(root, "session-" + time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6])
-        os.makedirs(self.dir)
+        os.mkdir(self.dir, 0o700)                 # what a bundle holds, and the QMP socket, is for this user only
         self.manifest = {"format": FORMAT, "kind": "session", "seed": seed, "memory_mb": memory_mb,
                          "kernel_sha256": sha256_file(self.kernel), "disk_sha256": sha256_file(self.disk),
                          "shift": self.qemu.DEFAULT_SHIFT, "session_args": SESSION_ARGS, "rr_tick_ms": 1, "link": "ttyS1",
@@ -422,7 +436,7 @@ class Session:
         from .transport import make_pipe_link
         pipe_fds = make_pipe_link(os.path.join(self.dir, "link")) if self.mode == "record" else None
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
-                                     stderr=subprocess.STDOUT, start_new_session=True)
+                                     stderr=subprocess.STDOUT, start_new_session=True, env=qemu_env())
         sock = os.path.join(self.dir, "link.sock")
         end = time.monotonic() + 30
         while pipe_fds is None and not os.path.exists(sock) and time.monotonic() < end:
@@ -759,7 +773,7 @@ def _replay_once(args, rep, snap):
     REPLAY_STALL_S seconds is killed and tried again."""
     with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                             start_new_session=True, preexec_fn=_on_one_cpu())
+                             start_new_session=True, preexec_fn=_on_one_cpu(), env=qemu_env())
     sock = os.path.join(rep, "qmp.sock")
     try:
         if snap and not _cont(sock, p):
@@ -882,7 +896,7 @@ def fork_session(build_dir, parent_dir, after_step=None, timeout=600):
     kernel, disk = _images(build_dir)
     _check_build(m, kernel, disk)
     root = os.path.dirname(os.path.abspath(parent_dir))
-    os.makedirs(os.path.join(root, "snapshots"), exist_ok=True)
+    os.makedirs(os.path.join(root, "snapshots"), mode=0o700, exist_ok=True)
     work = tempfile.mkdtemp(prefix="coal-fork-")
     base = None
     try:

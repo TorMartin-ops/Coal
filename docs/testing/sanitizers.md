@@ -47,8 +47,8 @@ companion `tools/sanitizers/irqstate.py` lists every global with the interrupt s
 
 ## Running
 
-    flock /tmp/coal-testkit/slots/0 python3 tools/sanitizers/suite.py BUILD_DIR      # whole test set, JSON result
-    flock /tmp/coal-testkit/slots/0 python3 tools/sanitizers/selftest.py BUILD_DIR   # 21 deliberate bugs
+    flock /tmp/coal-testkit-$(id -u)/0 python3 tools/sanitizers/suite.py BUILD_DIR      # whole test set, JSON result
+    flock /tmp/coal-testkit-$(id -u)/0 python3 tools/sanitizers/selftest.py BUILD_DIR   # 21 deliberate bugs
 
 The suite runs kernel_test, fault_test, syscall_test, libc_test, fs_stress, applet_test, sh_test and memtest and
 lists every sanitizer report found in the kernel log. The self-test uses the debug-only system call 0x1000 (user

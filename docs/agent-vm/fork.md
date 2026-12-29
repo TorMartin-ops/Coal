@@ -30,7 +30,8 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
    frozen layer, its RAM is the parent's RAM file. QEMU 8.2 maps a file-backed RAM block `MAP_SHARED` (and the
    migration code needs it to be shared to skip the RAM stream), which would let children write into each other's
    memory. A small `LD_PRELOAD` shim (compiled once into `~/.cache/coal-gateway`) turns that one mapping into
-   `MAP_PRIVATE`. The host then shares every page copy-on-write: a child pays only for the pages it touches.
+   `MAP_PRIVATE`. Before a child runs, the gateway reads in `/proc/PID/maps` that it did, and refuses the child if not (a shim that the
+   loader could not load is ignored silently). The host then shares every page copy-on-write: a child pays only for the pages it touches.
 3. **Notify.** After a child is running, the gateway writes through agentd (no agentd change): fresh host entropy to
    `/dev/urandom`, and `generation unix_s unix_ns` to `/dev/vmgen`. The guest reseeds the kernel RNG, bumps its
    generation (`/proc/vmgen`: `generation N`, `restores M`), and steps the realtime clock to the host's time.
@@ -110,8 +111,10 @@ generation. The run is deterministic apart from timing.
 - The shim is a workaround for QEMU 8.2 (no mapped-ram, and ignore-shared needs a shared block). It needs gcc once.
 - The whole family runs under the parent's admission slot, so n children do not wait for n slots; their total
   host load is the family's.
-- Snapshots are tied to the QEMU command line and the kernel they were taken with; restore under a different build
-  is not supported.
+- Snapshots are tied to the devices and the kernel they were taken with; restore under a different build is not supported. Of the
+  stored QEMU command line only the known device arguments are used. The program, the paths, the network mode (`COAL_NET`) and
+  `COAL_QEMU_ARGS` are those of the gateway that restores, so a snapshot taken with an open network comes back restricted in a
+  restricted gateway. A snapshot with other devices than this gateway gives is refused, and the message names the setting.
 - Host-side data (the RAM file on `/dev/shm`, the children's overlays) is removed on shutdown; a gateway that is killed
   can leave directories named `coal-*` in `/dev/shm`.
 

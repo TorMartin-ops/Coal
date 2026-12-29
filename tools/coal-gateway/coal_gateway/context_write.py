@@ -12,6 +12,7 @@ mounted with.
 Every refusal is a ToolError that names the path and the reason; all selected paths are checked before the first write, so a refusal
 leaves the host tree untouched. Each file is written atomically (temp file in the same directory, fsync, rename). The host side checks:
   - the path stays inside the mount root: no "..", no absolute path, no symlink anywhere on the way (O_NOFOLLOW per component);
+  - the name has no control characters and is no alias of another one on Windows file systems (odd_name);
   - the path is not withheld by the secrets filter or excluded by the mount, new files included (a guest-created .env stays in the guest);
   - modified or deleted: the host file is a regular file whose chunk hashes are still those of the manifest ("changed on host");
   - added: nothing exists at that path on the host.
@@ -24,7 +25,7 @@ import stat
 import time
 import fnmatch
 
-from .context import CHUNK, denied, sha256_bytes
+from .context import CHUNK, in_git, odd_name, sha256_bytes, why_not_written
 from .errors import ToolError
 from .frames import data_of, read_fields
 
@@ -127,10 +128,6 @@ def _base_content(m, e):
     return b"".join(m.chunk(c) for c in e.get("chunks", []))
 
 
-def _in_git(rel):
-    return any(p.lower() == ".git" for p in rel.split("/"))
-
-
 def diff(mounts, name):
     m = mounts.mounts.get(name)
     if m is None:
@@ -143,8 +140,11 @@ def diff(mounts, name):
         g = guest[rel]
         t = g.get("type")
         b = base_entry(m, rel)
-        if _in_git(rel):                                        # repository state stays in the guest (see _check_path)
+        if in_git(rel):                                        # repository state stays in the guest (see _check_path)
             git_skipped = True
+            continue
+        if odd_name(rel):
+            unsupported.append("%r: %s" % (rel, odd_name(rel)))
             continue
         if t == "dir":
             if b is not None and b["type"] != "dir":
@@ -170,7 +170,7 @@ def diff(mounts, name):
         changes[rel] = {"status": "added" if b is None else "modified", "data": data, "mode": g.get("mode", 0o644) & 0o777,
                         "old": None if b is None else _base_content(m, b)}
     for rel, e in sorted(m.by_path.items()):
-        if e["type"] != "file" or rel in changes or _in_git(rel):
+        if e["type"] != "file" or rel in changes or in_git(rel) or odd_name(rel):
             continue
         b = base_entry(m, rel)
         if b is not None and b["type"] == "file" and rel not in guest:
@@ -203,11 +203,9 @@ def _check_path(m, rel):
     parts = rel.split("/")
     if not rel or rel.startswith("/") or "\0" in rel or any(p in ("", ".", "..") for p in parts):
         _refuse(rel, "not a path inside the mount root")
-    if _in_git(rel):
-        _refuse(rel, "inside a .git directory (hooks and repository state are never written back)")
-    why = denied(rel, False, m.allow)
+    why = why_not_written(rel, m.allow)
     if why:
-        _refuse(rel, "withheld by the secrets filter (%s)" % why)
+        _refuse(rel, why)
     if any(fnmatch.fnmatchcase(p, pat) or fnmatch.fnmatchcase(rel, pat) for pat in m.exclude for p in parts):
         _refuse(rel, "excluded from this mount")
     return parts

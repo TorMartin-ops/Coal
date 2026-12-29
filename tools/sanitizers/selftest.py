@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression test of the debug kernel's sanitizers: provoke each bug with `ksan_test` and check the report.
 
-  flock /tmp/coal-testkit/slots/0 selftest.py BUILD_DIR      (BUILD_DIR configured with COAL_PROFILE=test)
+  flock /tmp/coal-testkit-$(id -u)/0 selftest.py BUILD_DIR      (BUILD_DIR configured with COAL_PROFILE=test)
 
 Prints one JSON object {"passed", "cases": [{"op", "name", "ok", "detail"}]}; exit status 0 when every case passed.
 Fatal cases (the report ends in a panic) each boot a fresh guest.

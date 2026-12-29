@@ -3,11 +3,13 @@
 The guest mounts the manifest as a tree of lazy files (see docs/agent-vm/context.md) and asks for chunks by sha256 when a
 file is opened; every chunk is verified against the manifest in the guest. This module never writes to the host tree.
 """
+import contextlib
 import fnmatch
 import hashlib
 import base64
 import os
 import queue
+import re
 import stat
 import tempfile
 import threading
@@ -26,15 +28,17 @@ DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.
               "id_ecdsa*", "id_ed25519*", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
               "credentials.*", "secrets", "secrets.*", "*.kdbx", "*.gpg", "*.asc", "token", "*.token", "kubeconfig",
               ".dockercfg", "terraform.tfstate*", "*.tfvars", "login.keychain*", "cookies.sqlite", "logins.json", "key4.db",
-              ".pgpass", ".htpasswd", "*.ovpn", "*.ppk", ".boto", ".s3cfg", ".vault-token", "service-account*.json"]
-DENY_PATHS = [".git/config", ".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
+              ".pgpass", ".htpasswd", "*.ovpn", "*.ppk", ".boto", ".s3cfg", ".vault-token", "service-account*.json",
+              ".envrc", "local.settings.json", ".bash_history", ".zsh_history"]
+DENY_PATHS = [".git/config", ".git/config.worktree", ".git/modules/*/config", ".git/modules/*/config.worktree", ".git/worktrees/*/config.worktree",
+              ".docker/config.json", ".config/gcloud", ".config/gcloud/*", ".claude/.credentials.json", ".config/gh/hosts.yml", ".m2/settings.xml"]
 # A mount may re-admit ordinary patterns with allow=[...] (.env.example). Key material and cloud credentials are never re-admitted:
 # a path with any component (or tail) matching these stays withheld whatever allow says.
 NEVER_ALLOW = ["*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.p12", "*.pfx", "*.kdbx", "*.ppk", ".ssh", ".gnupg",
                ".git-credentials", ".netrc", "_netrc", "*.jks", "*.keystore", ".aws", ".azure", ".kube", ".password-store", "keyrings",
                "credentials", "credentials.*", "kubeconfig", ".dockercfg", ".pgpass", ".vault-token", "service-account*.json",
                "terraform.tfstate*", "login.keychain*", "key4.db", "logins.json"]
-NEVER_ALLOW_PATHS = [".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
+NEVER_ALLOW_PATHS = [".docker/config.json", ".config/gcloud", ".config/gcloud/*", ".claude/.credentials.json", ".config/gh/hosts.yml"]
 
 
 def sha256_bytes(b):
@@ -92,6 +96,31 @@ def denied(rel, is_dir, allow=()):
         if fnmatch.fnmatchcase(low, a) or fnmatch.fnmatchcase(base, a):
             return None
     return why
+
+
+def in_git(rel):
+    return any(p.lower() == ".git" for p in rel.split("/"))
+
+
+# Control characters, line separators and the marks that change the direction of text: such a name adds lines to a diff or shows another one.
+ODD_CHARS = re.compile("[\0-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def odd_name(rel):
+    """Why the guest's name for a file is not used on the host, or None."""
+    if ODD_CHARS.search(rel):
+        return "a control or text direction character in the name"
+    if any(p.endswith((".", " ")) or re.fullmatch(r"git~\d+", p.lower()) for p in rel.split("/")):
+        return "a name that Windows file systems take for another one (a dot or space at the end, GIT~1)"
+    return None
+
+
+def why_not_written(rel, allow=()):
+    """Why bytes from the guest are never written to the host path `rel` (relative to its root), or None."""
+    if in_git(rel):
+        return "inside a .git directory (hooks and repository state are never written back)"
+    why = denied(rel, False, allow)
+    return "withheld by the secrets filter (%s)" % why if why else odd_name(rel)
 
 
 def _file_chunks(path):
@@ -213,7 +242,9 @@ class Mount:
         self.base = {}                                        # path -> entry (None: deleted) left by write-back applies
         self.allow, self.exclude = (), ()                     # the mount's own patterns, applied again to write-back
         self.served = {}                                      # chunk sha256 -> count (the host's own account of what left)
-        os.makedirs(cas_dir, exist_ok=True)
+        os.makedirs(cas_dir, mode=0o700, exist_ok=True)
+        with contextlib.suppress(PermissionError):
+            os.chmod(cas_dir, 0o700)                          # copies of the files; made 0755 by older gateways
 
     def _cas_path(self, sha):
         return os.path.join(self.cas, sha[:2], sha)

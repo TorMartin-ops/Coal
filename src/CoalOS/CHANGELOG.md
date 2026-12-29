@@ -4,6 +4,30 @@
 
 December 2026, newest first:
 
+- The secrets filter also withholds `.envrc`, the configuration of git submodules and worktrees, the credential files of `gh` and under `.claude`, `.m2/settings.xml`,
+  `local.settings.json` and shell histories.
+- Write-back leaves files in the guest whose names have control or text direction characters (they could forge lines of the diff) or that Windows
+  file systems take for another name (`GIT~1`, `.git.`); `coal_context_diff` lists them.
+- A replay bundle's input list can no longer name a file outside the bundle, and the inputs must be as recorded. A build directory with a space or
+  a shell character in its path no longer breaks snapshots and forks.
+- New replay bundles and the context cache are readable by their user only (mode 0700). Bundles from before keep their mode.
+- QEMU gets a few named variables of the gateway's environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `LD_LIBRARY_PATH`, `QEMU_MODULE_DIR`), not
+  the API keys an MCP client may have there, and leaves no core dump.
+- Without virtio devices the ATA disk is opened as a raw image; QEMU guessed the format from bytes that the guest can write.
+- Gateway: a message from the guest that cannot be handled ends the link with a reason; calls no longer wait for their timeout. The transfer and frame
+  sizes agentd announces are kept within bounds.
+- `coal_restore` no longer runs the command line stored in a VM snapshot: the program, the paths, the network mode and `COAL_QEMU_ARGS` are the
+  gateway's own. A snapshot taken with `COAL_NET=open` came back with an open network in a restricted gateway. Existing snapshots work; one with
+  arguments the gateway does not know is refused.
+- A copy or a restored VM runs only when QEMU maps the saved memory copy-on-write, which the gateway now checks. The shim that asks for it did
+  nothing when the path had a symbolic link in it or the loader could not load it, and VMs then wrote into each other's memory and the snapshot.
+- Recorded runs and sessions start from `disk.pristine.img`, which the build now makes. In an ordinary build directory they used `disk.img` and so
+  whatever an earlier VM had changed on it. A build directory from before needs one `coal_build`, which leaves `disk.img` alone.
+- `coal_read_file` with `save_to` needs `COAL_HOST_ROOTS`: a directory that may only be mounted (`COAL_CONTEXT_ROOTS`) is no longer writable
+  past the reviewed diff. It refuses `.git`, replaces an existing file only with `overwrite=true`, and the file appears when all bytes are there.
+- Admission slots lie in a directory of the user (`/tmp/coal-testkit-UID/`, mode 0700) instead of the shared `/tmp/coal-testkit/slots/`, and a slot
+  file that is a symbolic link is refused: another local user could have had a file of yours overwritten and made mode 0666. A checkout from before
+  this and one from after do not queue for each other; `COAL_TESTKIT_SLOT_DIR` sets a common directory.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is

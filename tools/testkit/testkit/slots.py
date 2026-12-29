@@ -1,8 +1,9 @@
-"""Host-wide admission control: a flock-based semaphore every QEMU start must pass.
+"""Admission control: a flock-based semaphore every QEMU start of this user must pass.
 
-The slots are the files /tmp/coal-testkit/slots/0 .. N-1 (N = max(1, nproc - 1), or $COAL_TESTKIT_SLOTS). A guest
+The slots are the files /tmp/coal-testkit-UID/0 .. N-1 (N = max(1, nproc - 1), or $COAL_TESTKIT_SLOTS). A guest
 takes an exclusive flock on a free slot file for the whole life of its QEMU: a non-blocking try over all slots, then a
-blocking wait on slot 0. `flock /tmp/coal-testkit/slots/0 CMD` is therefore a valid way to take part from a shell.
+blocking wait on slot 0. `flock /tmp/coal-testkit-$(id -u)/0 CMD` is therefore a valid way to take part from a shell.
+The directory is the user's own (0700): in one that others can write to, a slot file could be a link to any of our files.
 
 A process tree holds one slot. coaltest sets COAL_TESTKIT_SLOT_HELD for the test it started, so a tool that is
 itself admitted (the gateway) does not queue for a second slot and deadlock on a one-slot host. This module imports
@@ -13,6 +14,7 @@ import errno
 import fcntl
 import json
 import os
+import stat
 import time
 
 HELD_ENV = "COAL_TESTKIT_SLOT_HELD"
@@ -20,7 +22,7 @@ DEFAULT_LEASE_S = int(os.environ.get("COAL_TESTKIT_LEASE", "1800"))      # longe
 
 
 def slot_dir():
-    return os.environ.get("COAL_TESTKIT_SLOT_DIR", "/tmp/coal-testkit/slots")
+    return os.environ.get("COAL_TESTKIT_SLOT_DIR") or "/tmp/coal-testkit-%d" % os.getuid()
 
 
 def slot_count():
@@ -30,15 +32,32 @@ def slot_count():
         return max(1, (os.cpu_count() or 2) - 1)
 
 
+def _make_dir():
+    """The slot directory. The default one is refused when somebody else has made it or can write to it; the one named by
+    $COAL_TESTKIT_SLOT_DIR is the operator's choice."""
+    d = slot_dir()
+    if os.environ.get("COAL_TESTKIT_SLOT_DIR"):
+        os.makedirs(d, exist_ok=True)
+        return d
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(d, 0o700)
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise OSError("%s is not a private directory of this user: remove it, or set COAL_TESTKIT_SLOT_DIR to another directory" % d)
+    return d
+
+
 def _open_slot(n):
-    path = os.path.join(slot_dir(), str(n))
-    os.makedirs(slot_dir(), exist_ok=True)
-    for d in (os.path.dirname(slot_dir()), slot_dir()):
-        with contextlib.suppress(OSError):
-            os.chmod(d, 0o1777)                  # shared by every user of the host
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-    with contextlib.suppress(OSError):
-        os.fchmod(fd, 0o666)
+    path = os.path.join(_make_dir(), str(n))
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise OSError("slot file %s is a symbolic link: remove it" % path)
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("slot file %s is not a regular file: remove it" % path)
     return fd
 
 

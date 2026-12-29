@@ -16,6 +16,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -32,13 +33,11 @@ SHIM_SOURCE = r"""
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
-#include <limits.h>
 #include <malloc.h>
 #include <pthread.h>
-#include <stdio.h>
 
 /* COAL_PRIVATE_MAP=PATH: mappings of that file become MAP_PRIVATE (copy-on-write) instead of MAP_SHARED.
    A write to a private page that is a hole in the file would first make the page in the file and then copy it, so memory that no
@@ -50,15 +49,9 @@ static char *ram, *ram_end;
 
 static int is_target(int fd) {
     const char *want = getenv("COAL_PRIVATE_MAP");
-    char link[64], path[PATH_MAX];
-    ssize_t n;
+    struct stat a, b;
 
-    if (!want || fd < 0) return 0;
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    n = readlink(link, path, sizeof path - 1);
-    if (n < 0) return 0;
-    path[n] = 0;
-    return strcmp(path, want) == 0;
+    return want && fd >= 0 && stat(want, &a) == 0 && fstat(fd, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
 static int empty_holes(char *at, size_t len, int prot, int fd, off_t off) {
@@ -157,8 +150,8 @@ def fork_root():
 def shim_path():
     """The compiled LD_PRELOAD shim (built once per user, next to the other gateway state)."""
     d = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "coal-gateway")
-    so = os.path.join(d, "qemu_shim_4.so")                       # a new number when SHIM_SOURCE changes
-    src = os.path.join(d, "qemu_shim_4.c")
+    so = os.path.join(d, "qemu_shim_5.so")                       # a new number when SHIM_SOURCE changes
+    src = os.path.join(d, "qemu_shim_5.c")
     if os.path.exists(so):
         return so
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -358,7 +351,7 @@ def freeze(machine, tag, keep_running=False):
         # the frozen layer is the file the disk was on until now; the new overlay is `top`
         frozen_disk = machine.disk_file
         machine.disk_file = top
-        q.cmd("migrate", uri="exec:cat > %s" % state)
+        q.cmd("migrate", uri="exec:cat > " + shlex.quote(state))
         _wait_migration(q, "completed")
         ram = os.path.join(wd, "ram")
         if keep_running and in_file:
@@ -402,15 +395,38 @@ def child_command(machine, workdir, frozen_disk, ram_file, private):
     return out + ["-S", "-incoming", "defer"]
 
 
+def check_private(pid, ram):
+    """Raises ToolError unless process `pid` maps the file `ram` copy-on-write only. The shim is a request to the loader, which
+    ignores it without an error when it cannot load it; the VM would then write into memory that others read."""
+    want, inode, shared = os.path.realpath(ram), os.stat(ram).st_ino, []
+    try:
+        with open("/proc/%d/maps" % pid) as f:
+            for line in f:
+                w = line.rstrip("\n").split(None, 5)
+                if int(w[4]) == inode or w[5:] == [want]:       # some file systems show another inode here than stat does
+                    shared.append(w[1][3] != "p")
+    except OSError as e:
+        raise ToolError("cannot read how QEMU maps the VM's memory: %s" % e)
+    if not shared or any(shared):
+        raise ToolError("QEMU does not map %s copy-on-write, so this VM would change the memory of others; it was not started. The shim %s "
+                        "did not load: set XDG_CACHE_HOME to a directory on a file system that allows programs, with no space or colon in "
+                        "its path" % (ram, shim_path()))
+
+
 def start_child(machine, frozen, index, kind="fork"):
     """Starts one VM from `frozen` and returns a Child. The caller owns it from here."""
-    return load_child(frozen, spawn_child(machine, frozen, index, kind))
+    child = spawn_child(machine, frozen, index, kind)
+    try:
+        return load_child(frozen, child)
+    except BaseException:
+        _kill(child)
+        raise
 
 
 def spawn_child(machine, frozen, index, kind="fork"):
     """Starts the child's QEMU, paused and waiting for its state. Call it from the thread that lives as long as the
     gateway: QEMU dies with the thread that started it (PR_SET_PDEATHSIG is per thread)."""
-    from .machine import Machine, _drain, qemu_child_setup
+    from .machine import Machine, _drain, qemu_child_setup, qemu_env
     import collections
     import threading
     t0 = time.monotonic()
@@ -432,7 +448,7 @@ def spawn_child(machine, frozen, index, kind="fork"):
     child.link_file, child.link_name = machine.link_file, machine.link_name      # the clone's agentd is on the same link
     child.ws_override = "%s-%s%d" % (machine.workspace_id, kind[0], index)
     child.proc = subprocess.Popen(qemu_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                  preexec_fn=qemu_child_setup(small_pages="kvm" in qemu_cmd), start_new_session=True, env=env)
+                                  preexec_fn=qemu_child_setup(small_pages="kvm" in qemu_cmd), start_new_session=True, env=qemu_env(env))
     child.qemu_stderr = collections.deque(maxlen=20)
     child.stderr_thread = threading.Thread(target=_drain, args=(child.proc.stderr, child.qemu_stderr), daemon=True)
     child.stderr_thread.start()
@@ -453,8 +469,10 @@ def load_child(frozen, child):
         time.sleep(0.005)
     q = Qmp(os.path.join(wd, "qmp.sock"))
     try:
+        if frozen.ram_in_file:
+            check_private(child.proc.pid, frozen.ram)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": frozen.ram_in_file}])
-        q.cmd("migrate-incoming", uri="exec:cat %s" % frozen.state)
+        q.cmd("migrate-incoming", uri="exec:cat " + shlex.quote(frozen.state))
         _wait_migration_incoming(q)
         t_loaded = time.monotonic()
         q.cmd("cont")
@@ -688,9 +706,71 @@ def save(machine, name, dest):
     return time.monotonic() - t0
 
 
+WD = "/coal-snapshot"                             # stands for the work directory in a command line taken from a snapshot
+_SOCK = r"%s/(com2|ttyS1)\.sock,server=on,wait=off" % WD
+_MODERN = r"(,disable-legacy=on)?"
+# What a forkable VM's command line consists of (Machine.boot): option -> its values, as a pattern. None takes no value.
+_KNOWN = {
+    "-no-shutdown": None, "-nodefaults": None, "-no-user-config": None, "-snapshot": None,
+    "-display": r"none", "-m": r"\d+", "-smp": r"\d+", "-accel": r"kvm|tcg", "-cpu": r"host",
+    "-global": r"virtio-mmio\.force-legacy=false", "-append": r"[\w./:= -]+",
+    "-pidfile": WD + r"/qemu\.pid", "-serial": r"file:%s/com1\.log|unix:%s" % (WD, _SOCK),
+    "-monitor": r"unix:%s/monitor\.sock,server=on,wait=off" % WD, "-qmp": r"unix:%s/qmp\.sock,server=on,wait=off" % WD,
+    "-chardev": r"socket,id=\w+,path=%s|null,id=hvc0" % _SOCK,
+    "-device": "|".join((r"virtio-blk-(pci|device),drive=root" + _MODERN, r"virtio-serial-(pci|device)(,max_ports=2)?" + _MODERN,
+                         r"virtserialport,chardev=\w+,nr=1,name=coal\.agent", r"virtconsole,chardev=\w+(,nr=0)?",
+                         r"isa-serial,chardev=com2,index=1", r"virtio-balloon-(pci|device),free-page-reporting=on" + _MODERN,
+                         r"virtio-rng-pci" + _MODERN, r"vhost-vsock-pci,guest-cid=\d+" + _MODERN)),
+}
+
+
+def _card(nic):
+    m = re.search(r"(?:^|,)model=([\w.-]+)", nic)
+    return "none" if nic == "none" else m.group(1) if m else "e1000"
+
+
+def stored_command(meta, build_dir):
+    """The QEMU command line for a snapshot. The stored one says which devices the saved state belongs to and nothing more: the program,
+    the paths, the network and COAL_QEMU_ARGS are this gateway's own, and an argument no VM of ours has is refused. The
+    snapshot may be from a gateway with another policy, or from somebody else."""
+    from .machine import MICROVM, accel_args, nic_arg
+    extra = os.environ.get("COAL_QEMU_ARGS", "").split()
+    old = [str(a).replace(meta["workdir"], WD) for a in meta["cmd"]]
+    if extra and old[-len(extra):] == extra:
+        old = old[:-len(extra)]
+    name = "qemu-system-x86_64" + ("-microvm" if os.path.basename(old[0]) == "qemu-system-x86_64-microvm" else "")
+    qemu = shutil.which(name)
+    if qemu is None:
+        raise ToolError("%s is not installed; this snapshot needs it" % name)
+    out, args = [qemu], iter(old[1:])
+    for opt in args:
+        val = None if opt in _KNOWN and _KNOWN[opt] is None else next(args, "")
+        if opt == "-nic":
+            if val != "none":                                 # none is less than any policy gives
+                if _card(nic_arg()) != _card(val):
+                    raise ToolError("the snapshot has a network card (%s) and this gateway gives its VMs %s: restore it with the COAL_NIC it "
+                                    "was taken with, or take it again" % (_card(val), _card(nic_arg())))
+                val = nic_arg()
+        elif opt == "-kernel":
+            val = os.path.join(build_dir, "kernel.bin")
+        elif opt == "-object" and re.fullmatch(r"memory-backend-file,id=ram0,size=\d+M,mem-path=.+,share=on", val):
+            val = re.sub(r"mem-path=.+", "mem-path=%s/ram,share=on" % WD, val)
+        elif opt == "-drive" and re.fullmatch(r"file=.+,if=none,id=root,format=qcow2", val):
+            val = "file=%s/disk.qcow2,if=none,id=root,format=qcow2" % WD
+        elif opt == "-machine" and val in ("pc,memory-backend=ram0", MICROVM + ",memory-backend=ram0"):
+            pass
+        elif opt not in _KNOWN or (_KNOWN[opt] is not None and not re.fullmatch(_KNOWN[opt], val)):
+            raise ToolError("the snapshot was taken with the QEMU argument %r, which this gateway does not use: set COAL_QEMU_ARGS to what it "
+                            "was then, or take the snapshot again" % " ".join(a for a in (opt, val) if a))
+        if opt == "-accel" and val == "kvm" and "kvm" not in accel_args():
+            raise ToolError("the snapshot was taken under KVM, which this gateway does not use now (COAL_ACCEL, /dev/kvm)")
+        out += [opt] if val is None else [opt, val]
+    return out + extra
+
+
 def load(machine, src):
     """Replaces the running VM (if any) by the one in snapshot directory `src`. Returns seconds to agentd-ready."""
-    from .machine import Machine
+    from .machine import LINK_FILE, SERIAL_FILE, Machine
     with open(os.path.join(src, "meta.json")) as f:
         meta = json.load(f)
     k = os.path.join(machine.build_dir, "kernel.bin")
@@ -698,9 +778,12 @@ def load(machine, src):
         raise ToolError("the kernel changed since this snapshot was taken; it cannot be restored")
     t0 = time.monotonic()
     shell = Machine(attach=None, virtio="")
-    shell.virtio, shell.workdir, shell.qemu_cmd, shell.memory_mb = machine.virtio, meta["workdir"], meta["cmd"], meta["memory_mb"]
+    shell.virtio, shell.workdir, shell.memory_mb = machine.virtio, WD, meta["memory_mb"]
+    shell.qemu_cmd = stored_command(meta, machine.build_dir)
     shell.build_dir = machine.build_dir
     shell.link_file = meta.get("link_file", shell.link_file)        # absent in snapshots from before the fallback link
+    if shell.link_file not in (LINK_FILE, SERIAL_FILE):
+        raise ToolError("the snapshot names an unknown agent link: %r" % shell.link_file)
     shell.link_name = meta.get("link_name", machine.link_name)
     frozen = Frozen(os.path.join(src, "state"), os.path.join(src, "ram") if meta["ram_in_file"] else None,
                     os.path.join(src, "disk.qcow2"), meta["ram_in_file"], meta["memory_mb"], src)

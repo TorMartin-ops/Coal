@@ -16,6 +16,17 @@ def scaled(seconds):
         return seconds
 
 
+def checked_hello(msg):
+    """agentd's hello with its two sizes in the range that works. The guest sent it: any program there can write to the link."""
+    out = dict(msg)
+    for key, low, high in (("fs_chunk", 1 << 10, 192 << 10), ("max_frame", 4 << 10, 256 << 10)):
+        if type(out.get(key)) is int:
+            out[key] = min(max(out[key], low), high)
+        else:
+            out.pop(key, None)                 # absent: its readers have defaults
+    return out
+
+
 class _Pending:
     __slots__ = ("done", "response")
 
@@ -90,6 +101,8 @@ class AgentClient:
             reason = "read failed: %s" % e
         except AttributeError:
             reason = "connection closed locally"
+        except Exception as e:                 # noqa: BLE001 - whatever the guest sent, the callers must hear that the link ended
+            reason = "bad message from agentd: %s: %s" % (type(e).__name__, str(e)[:200])
         with self.lock:
             self.end_reason = reason
             self.connected = False
@@ -107,7 +120,7 @@ class AgentClient:
         if "event" in msg:
             with self.cond:
                 if msg["event"] == "hello":
-                    self.hello = msg
+                    self.hello = checked_hello(msg)
                     self.boot_seq += 1
                     self.cond.notify_all()
                 listeners = list(self.listeners)
@@ -252,7 +265,7 @@ def wait_any_ready(clients, timeout, alive=lambda: True):
                 if not winner.hello:                   # its hello event went out before this end was connected
                     described = winner.request("hello", timeout=2.0)
                     with winner.lock:
-                        winner.hello = winner.hello or {k: v for k, v in described.items() if k not in ("id", "ok")}
+                        winner.hello = winner.hello or checked_hello({k: v for k, v in described.items() if k not in ("id", "ok")})
                 return winner
             except ToolError:
                 pass

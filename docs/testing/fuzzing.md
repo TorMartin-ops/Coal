@@ -17,7 +17,7 @@
 
 ## Running
 
-    flock /tmp/coal-testkit/slots/0 python3 tools/fuzz/fuzz.py --build BUILD_DIR --out OUT --seconds 540
+    flock /tmp/coal-testkit-$(id -u)/0 python3 tools/fuzz/fuzz.py --build BUILD_DIR --out OUT --seconds 540
 
 BUILD_DIR is a `COAL_PROFILE=test` build. State (corpus, virgin map, stats, crashes) persists in OUT, so repeated
 chunks continue the same campaign; keep each chunk at 10 minutes or less per slot. `OUT/coverage.csv` records

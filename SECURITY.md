@@ -19,7 +19,8 @@ through its console, its disk image, the second serial port and ports you forwar
 inside the VM (`agentd`, the in-VM agent, runs commands as root by design; the VM is the sandbox) and
 read or write any file in the VM. `coal_read_file` (`save_to`) and `coal_write_file` (`host_path`) also
 read and write host files with the privileges of the user running the server, but only under the roots in
-`COAL_HOST_ROOTS` (else `COAL_CONTEXT_ROOTS`; neither set: off) and never a path the secrets filter withholds.
+`COAL_HOST_ROOTS` (not set: `save_to` is off, `host_path` may read under `COAL_CONTEXT_ROOTS`), never a path the secrets
+filter withholds, and `save_to` never inside `.git` or over an existing file unless the call says `overwrite`.
 `coal_download` fetches public addresses only unless `COAL_NET=open`. The guest's network is restricted
 (no host, no LAN, no internet) unless `COAL_NET=open`. Only connect MCP clients you trust.
 

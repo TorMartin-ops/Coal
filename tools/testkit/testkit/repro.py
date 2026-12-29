@@ -35,8 +35,8 @@ cd "$(dirname "$0")" || exit 1
 rm -rf replay && mkdir replay
 export TMPDIR="$PWD/replay"
 LIMIT="${{COAL_REPLAY_TIMEOUT:-900}}"
-SLOT="${{COAL_TESTKIT_SLOT_DIR:-/tmp/coal-testkit/slots}}/0"
-mkdir -p "$(dirname "$SLOT")"
+SLOT="${{COAL_TESTKIT_SLOT_DIR:-/tmp/coal-testkit-$(id -u)}}/0"
+mkdir -p -m 700 "$(dirname "$SLOT")"
 if [ -n "$COAL_TESTKIT_SLOT_HELD" ]; then ADMIT=""; else ADMIT="flock $SLOT"; fi     # a tool that already holds a slot must not queue for another
 if [ "$1" = gdb ]; then
     PORT=$((20000 + $$ % 20000))

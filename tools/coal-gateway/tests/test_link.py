@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from coal_gateway import machine as machine_mod  # noqa: E402
 from coal_gateway.agent import AgentClient, scaled, wait_any_ready  # noqa: E402
+from coal_gateway.errors import ToolError  # noqa: E402
 from coal_gateway.frames import Decoder  # noqa: E402
 from coal_gateway.machine import DEFAULT_VIRTIO, Machine, holds_back, parse_virtio  # noqa: E402
 from coal_gateway.transport import parse_address  # noqa: E402
@@ -87,6 +88,26 @@ class LinkChoice(unittest.TestCase):
         self.addCleanup(lambda: [g.close() for g in guests])            # runs after the clients are closed
         self.addCleanup(lambda: [c.close() for c in clients])
         return guests, clients
+
+    def test_a_message_that_cannot_be_handled_ends_the_link_with_a_reason(self):
+        for bad in (b'{"event":"rx","n":"x"}', b'{"id":[1],"ok":true}', b'{"a":' + b"[" * 100000 + b"]" * 100000 + b"}"):
+            here, guest = socket.socketpair()
+            link = mock.Mock(recv=lambda: here.recv(1 << 20), send=here.sendall, close=here.close, credited=lambda n: None)
+            client = AgentClient(link)
+            sent = client.send("ping")
+            guest.sendall(struct.pack("<I", len(bad)) + bad)
+            start = time.monotonic()
+            with self.subTest(bad=bad[:30]), self.assertRaisesRegex(ToolError, "connection to Coal was lost: bad message from agentd"):
+                client.result(sent, timeout=5)
+            self.assertLess(time.monotonic() - start, 4)
+            self.assertFalse(client.connected)
+            guest.close()
+
+    def test_sizes_the_guest_announces_are_bounded(self):
+        for sizes, want in (((-1, "x"), (1024, None)), ((1 << 40, 0), (196608, 4096)), ((True, None), (None, None)), ((131072, 262144), (131072, 262144))):
+            client = AgentClient(None)
+            client._dispatch({"event": "hello", "fs_chunk": sizes[0], "max_frame": sizes[1]})
+            self.assertEqual((client.hello.get("fs_chunk"), client.hello.get("max_frame")), want)
 
     def test_the_default_is_a_serial_port_beside_the_virtio_disk(self):
         self.assertEqual(parse_virtio(DEFAULT_VIRTIO), {"blk": 3, "port": 3})

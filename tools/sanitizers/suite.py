@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the in-guest test programs on a build and report JSON, flagging sanitizer reports in the kernel log.
 
-  flock /tmp/coal-testkit/slots/0 suite.py BUILD_DIR [--cmdline "coal.kfence=50"] [--only kernel_test,fs_stress]
+  flock /tmp/coal-testkit-$(id -u)/0 suite.py BUILD_DIR [--cmdline "coal.kfence=50"] [--only kernel_test,fs_stress]
 
 Result (stdout, one JSON object): {"passed": bool, "tests": [{"name", "ok", "seconds", "exit_code", "tail"}],
 "kernel_reports": [lines], "boot_seconds": n}. Exit status 0 when every test passed and the kernel log has no
