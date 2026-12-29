@@ -47,6 +47,12 @@ static void name_mapping(mm_struct_t *mm, uintptr_t at, size_t len, int fd, long
     sys_file_put(sf);
 }
 
+/* Mappings are gone: a removed shared memory segment or a deleted file that only they held is freed before the call returns. */
+static void free_unmapped(void) {
+    shm_reap();
+    mc_close_unlinked();
+}
+
 /* Anonymous memory; a regular file is mapped from its page cache (pages come in on first touch and are shared by every
  * mapping of the file); anything else that has a read operation is copied in at once. */
 long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, long off) {
@@ -121,12 +127,14 @@ long sc_mmap(uintptr_t addr, size_t len, uint32_t prot, uint32_t flags, int fd, 
             at = mm_mmap_file(mm, addr, len, vm, &fm);
         }
         if (at < 0) mc_map_put(ino);                                /* the VMA did not take over the count */
+        if (flags & MAP_FIXED) free_unmapped();
         return at;
     }
     vm |= file ? (VM_ANONYMOUS | VM_READ | VM_WRITE) : 0;
     if (flags & MAP_FIXED) {
         if (!user_range(addr, len)) return -EINVAL;
         at = mm_map_fixed(mm, addr, len, vm);
+        free_unmapped();
     } else {
         at = mm_mmap_anon(mm, addr, len, vm);
     }
@@ -154,8 +162,7 @@ long sc_munmap(uintptr_t addr, size_t len) {
     if (!user_range(addr, PAGE_ALIGN_UP(len))) return -EINVAL;
     flush_shared_range(addr, addr + PAGE_ALIGN_UP(len));                                /* shared file mappings keep what was written */
     long rc = remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
-    shm_reap();
-    mc_close_unlinked();                                    /* the last mapping of a deleted file: its space is free on return */
+    free_unmapped();
     return rc;
 }
 

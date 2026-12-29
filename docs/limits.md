@@ -85,6 +85,9 @@ Missing, and no program we tried needed it (each has a fallback): `rseq`, `io_ur
 Other gaps:
 
 - Network: one e1000 NIC, only on the `pc` machine, so by default a sandbox has no network card ([gateway.md](agent-vm/gateway.md)). IPv4 only, no virtio-net, no firewall. `coalbox wget` has no TLS; programs that bring their own do. A UDP datagram is at most 1472 bytes, also on loopback (`EMSGSIZE`). TCP has no window scaling. The buffers of all TCP connections together take at most a quarter of memory; a write beyond that is `ENOBUFS`.
+- Many TCP connections make each new one slower: opening one, choosing its port and counting the listener's half-open ones look through the whole
+  table (at most 8192), with interrupts off. A connect, accept and close took 1.0 ms of guest time with no other connection held and 6.8 ms with 1,600
+  (TCG, 64 ns per instruction, 29 December 2026); on Linux the time does not grow. Data on open connections is not affected.
 - Capabilities are per thread and decide what is allowed, but files have none, and there is no way to gain any but being uid 0. Root has all of them but `CAP_SYS_RESOURCE`: nobody can raise a hard resource limit (`ulimit -n` stops at 4096). `/proc/<pid>/status` shows the first 64 supplementary groups.
 - `/proc/stat` and `getrusage` count all CPU time as user time.
 - A System V segment lives on `/dev/shm`: it counts against that file system's size, and `/dev/shm` cannot be unmounted while one exists.

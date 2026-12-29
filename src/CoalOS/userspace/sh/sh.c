@@ -73,18 +73,19 @@ int main(int argc, char **argv) {
     const char *command = NULL;
     int login = argv[0][0] == '-', want_command = 0, i = 1;
     var_import();
-    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        if (!strcmp(argv[i], "--")) {
+    for (; i < argc && (argv[i][0] == '-' || argv[i][0] == '+'); i++) {
+        int on = argv[i][0] == '-';
+        if (!strcmp(argv[i], "--") || !strcmp(argv[i], "-")) {  /* both end the options */
             i++;
             break;
         }
         for (const char *o = argv[i] + 1; *o; o++) {
             if (*o == 'c') want_command = 1;
-            else if (*o == 'e') opt_errexit = 1;
-            else if (*o == 'x') opt_xtrace = 1;
+            else if (*o == 'e') opt_errexit = on;
+            else if (*o == 'x') opt_xtrace = on;
             else if (*o == 'l') login = 1;
             else {
-                fprintf(stderr, "sh: -%c: unsupported option\nusage: sh [-ex] [-c command [name]] [file] [args]\n", *o);
+                fprintf(stderr, "sh: %c%c: unsupported option\nusage: sh [-ex] [+ex] [-c command [name]] [file] [args]\n", argv[i][0], *o);
                 return 2;
             }
         }

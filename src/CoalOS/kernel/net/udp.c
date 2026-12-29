@@ -30,7 +30,7 @@ bool udp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
         return true;
     }
     struct sock *to = NULL;                     /* a connected socket hears its peer only, and is preferred for it */
-    for_each_sock(s) {
+    if (dport) for_each_sock(s) {               /* port 0 is what a socket without a port has */
         if (s->type != SOCK_DGRAM || s->lport != dport || (s->laddr && s->laddr != dst)) continue;
         if (s->connected && (s->raddr != src || s->rport != ntohs(u->sport))) continue;
         if (!to || (s->connected && !to->connected)) to = s;

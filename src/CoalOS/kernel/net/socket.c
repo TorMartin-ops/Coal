@@ -409,6 +409,8 @@ ssize_t sock_send(struct sock *s, const void *buf, size_t len, int flags, const 
     else if (!s->connected) return -EDESTADDRREQ;
     if (len > (s->type == SOCK_DGRAM ? UDP_PAYLOAD_MAX : IP_PAYLOAD_MAX)) return -EMSGSIZE;
 
+    if (to && !dport && s->type == SOCK_DGRAM) return -EINVAL;
+
     if ((rc = wait_configured(dst)) != 0) return rc;
     irq = local_irq_save();
     if (s->type == SOCK_DGRAM && s->err) {
@@ -454,12 +456,14 @@ ssize_t sock_recv(struct sock *s, void *buf, size_t len, int flags, struct socka
             if (rc >= 0) fill_from(from, s->raddr, s->rport);
         }
     } else {
-        while (!s->rxq) {
-            if (s->err) { rc = -s->err; s->err = 0; break; }        /* ICMP error for a connected socket */
+        while (!s->err && !s->rxq) {
             if (nonblocking(s, flags)) { rc = -EAGAIN; break; }
             if ((rc = sock_wait(s, &w)) != 0) break;
         }
-        if (s->rxq) {
+        if (s->err) {                                   /* reported before the datagrams that wait: an ICMP error, or see sc_recvmmsg */
+            rc = -s->err;
+            s->err = 0;
+        } else if (s->rxq) {
             struct dgram *d = s->rxq;
             rc = d->len < len ? d->len : (ssize_t)len;
             memcpy(buf, d->data, (size_t)rc);

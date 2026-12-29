@@ -136,5 +136,11 @@ int main(int argc, char **argv) {
     long q = K(SYS_shmget, IPC_PRIVATE, 4096, 0600);
     CHILD(at(q, 0, 0); K(SYS_shmctl, q, RMID, 0); NOTE("removed in a child: %lu", nattch(q)));
     R("shmctl(STAT, gone with the child)", K(SYS_shmctl, q, STAT, &d));
+    q = K(SYS_shmget, IPC_PRIVATE, 4096, 0600);
+    long over = at(q, 0, 0);
+    K(SYS_shmctl, q, RMID, 0);
+    tr("mmap(FIXED, over the last attachment)", K(SYS_mmap, over, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == over ? 0 : -EINVAL, NULL);
+    R("shmctl(STAT, gone with it)", K(SYS_shmctl, q, STAT, &d));
+    R("shmget(size -1)", K(SYS_shmget, IPC_PRIVATE, -1L, 0600));
     return 0;
 }

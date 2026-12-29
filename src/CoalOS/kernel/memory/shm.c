@@ -36,6 +36,7 @@
 
 #define SHMMNI      4096
 #define SHM_MAX     (MM_MMAP_LIMIT - MM_MMAP_BASE)
+#define SIZE_LIMIT  (UINT64_MAX - (1ull << 24))     /* Linux's default shmmax */
 #define SEQ_SHIFT   15                      /* id = slot + (sequence number << 15), as on Linux */
 #define SEQ_MAX     0xFFFF
 
@@ -158,7 +159,7 @@ static long new_segment(int32_t key, size_t size, uint32_t mode) {
     uint32_t slot = 0;
     long rc;
 
-    if (!size) return -EINVAL;
+    if (!size || size > SIZE_LIMIT) return -EINVAL;
     if (size > SHM_MAX) return -ENOMEM;
     if (g_count >= SHMMNI) return -ENOSPC;
     s = kmalloc(sizeof(*s));

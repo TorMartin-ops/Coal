@@ -306,6 +306,7 @@ static long inet_sendmsg(struct sock *s, uintptr_t umsg, uint32_t flags) {
     size_t len;
     long total = 0, r = load_msg(umsg, &m, &iov, &len);
 
+    if (!m.namelen) m.name = 0;                     /* no address, as on Linux */
     if (!r && m.name) r = get_addr(m.name, m.namelen, &sa);
     if (!r && s->type != SOCK_STREAM) {
         total = send_gathered(s, &m, iov, len, (int)flags, m.name ? &sa : NULL);
@@ -473,6 +474,8 @@ long sc_recvmmsg(uint32_t fd, uintptr_t uvec, uint32_t vlen, uint32_t flags, uin
             if (!left) break;
         }
     }
+    struct sock *s = sock_of(sf);
+    if (done && r < 0 && r != -EAGAIN && s && s->type == SOCK_DGRAM && !s->ops) s->err = (int)-r;      /* the next call reports it */
     sys_file_put(sf);
     if (!done) return r;
     if (utimeout) {

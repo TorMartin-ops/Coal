@@ -17,6 +17,10 @@ December 2026, newest first:
 - `listen(N)` holds N + 1 connections and `listen(-1)` as many as there can be, as on Linux; it was N and 1. An `AF_VSOCK` listener with a backlog above 32
   accepted nobody.
 - `read` of 0 bytes on a socket returns 0 at once. It waited for data, and took a waiting datagram.
+- Smaller differences from Linux: a pending error of a UDP socket is reported before the datagrams that wait, and `recvmmsg` keeps an error met after the first
+  message for the next call; `sendto` to port 0 is `EINVAL`, and nothing is delivered to a socket without a port; a `sendmsg` name of length 0 is no
+  name; `shmget` of an impossible size is `EINVAL`; a removed segment is freed when its last attachment is mapped over. `sh` takes `-` as the end of
+  its options and `+e`, `+x`.
 - `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
   not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
