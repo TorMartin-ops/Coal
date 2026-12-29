@@ -6,7 +6,7 @@ INSTRUCTIONS = (
     "commands run as root inside the VM, which is the sandbox. Call coal_guide once for the system guide "
     "(layout, commands, limits). Start with coal_boot, then use coal_run, coal_read_file, coal_write_file, "
     "coal_ls, coal_ps, coal_sysinfo; coal_spawn starts a long command as a job you poll with coal_job_status and coal_job_output; coal_kernel_log shows what the kernel printed. "
-    "coal_screen and coal_keys show the console and type on it, for interactive programs such as /usr/bin/snake; they need coal_boot with screen=true. "
+    "coal_screen and coal_keys show the console and type on it, for interactive programs such as /usr/bin/snake; they need coal_boot screen=true. "
     "Changes persist on the disk image across reboots. Before risky changes run coal_snapshot; "
     "coal_restore or coal_reset undo any mistake. Never overwrite /sbin/init, /sbin/agentd or /bin/sh "
     "without a snapshot: agentd and the shell are how you reach the VM. Call coal_shutdown when finished.")
@@ -14,7 +14,8 @@ INSTRUCTIONS = (
 GUIDE = """Coal OS system guide
 
 WHAT IT IS
-A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), single CPU, no SMP, no users (everything is root). Boot to agentd takes about half a second;
+A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), single CPU, no network card by
+default (see THE MACHINE), no SMP, no users (everything is root). Boot to agentd takes about half a second;
 512 MiB RAM by default, about 1.7 MB in use after boot.
 
 FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
@@ -27,7 +28,7 @@ FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and 
                  output (grep -rn --include, -E/-F, -w -o -A/-B/-C; sed -n/-i/-E with s///g, addresses and the
                  usual commands; find -o -not -path -prune -exec ... {} ; and +, -print0; xargs -0 -n -I;
                  tar -czf/-xzf; diff -u); grep -P, sed's e command, tar -j/-J and git/python are not there.
-                 edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys (coal_boot screen=true);
+                 edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys;
                  top refreshes ps every second (q quits); nc -w SECS gives up when idle; chmod and ln -s report
                  when the file system cannot do them; df needs statfs or /proc/mounts
   /bin/sh        a POSIX-style shell: if/elif/else, while/until, for, case, functions, $(...) and backticks, ( )
@@ -60,14 +61,18 @@ TCP streams, UDP, raw ICMP). No threads/clone, ptrace, symlinks, chmod/chown.
 Unimplemented calls return -ENOSYS.
 
 NETWORK
-By default the VM is a small machine without a network card. With COAL_NET=open on the gateway it gets an e1000 on QEMU user networking.
 TCP, UDP, ICMP over IPv4; DHCP at boot (falls back to 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
 Commands: ifconfig, ping -c N host, nslookup name, wget [-O file] http://host/path, nc host port, nc -l port.
 Coal speaks plain HTTP only: wget refuses https://. Use coal_download (the host fetches http and https, then
-writes the file into Coal) for HTTPS. By default the guest reaches neither the host nor its LAN nor the internet (a VM that has a card
-all the same, as with coal_boot screen=true, has it with restrict=on). With COAL_NET=open it is NAT'ed: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
+writes the file into Coal) for HTTPS. By default the network is restricted (QEMU user networking with
+restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
+it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
 connects in unless QEMU forwards a port.
 No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
+
+THE MACHINE
+A QEMU microvm: no screen, no keyboard, no network card (127.0.0.1 works). coal_boot screen=true gives a VM with a screen and a keyboard for
+coal_screen and coal_keys; stop a running one with coal_shutdown first. COAL_NET=open on the gateway gives it a network card.
 
 LIMITS
 ext2 volume (256 MiB sparse image). 32 descriptors per process. coal_run keeps the first 2000 and the last 6000
@@ -92,6 +97,6 @@ coal_snapshot NAME  saves the disk (runs sync first); on a VM booted with forkab
 NAME resumes it in about a tenth of a second.  coal_fork N  makes N copies of a forkable VM to try things in parallel (workspace_id
 names each child); coal_branch_commit CHILD keeps one, coal_branch_abort drops them all.  coal_restore otherwise puts the disk back and reboots.
 coal_reset  rebuilds the pristine image from the sources and reboots.  coal_reboot keeps the disk.
-If agentd does not answer: coal_kernel_log shows the state (coal_screen too, on a VM with a screen); coal_restore/coal_reset recovers
+If agentd does not answer: coal_kernel_log and coal_screen show the state; coal_restore/coal_reset recovers
 even a broken /sbin/init. coal_boot with snapshot=true discards all disk writes when the VM stops.
 """
