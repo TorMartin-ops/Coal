@@ -11,6 +11,8 @@ December 2026, newest first:
 - Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit.
 - Gateway: a VM booted, restored or forked by a call that ran as an MCP task, or over HTTP, was killed when that call was over (the parent-death
   signal goes by thread). One thread that lives as long as the gateway now starts every VM.
+- Gateway: a `coal_fork` that fails (no room in `/dev/shm`, a copy that cannot be started) leaves the VM running and removes its files. The VM stayed
+  paused for good. `coal_branch_abort` removes the saved device state as well.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is

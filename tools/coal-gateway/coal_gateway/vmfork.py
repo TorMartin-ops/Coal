@@ -347,10 +347,11 @@ def freeze(machine, tag, keep_running=False):
         raise ToolError("Coal is not running; call coal_boot")
     wd = machine.workdir
     q = Qmp(os.path.join(wd, "qmp.sock"))
+    state = os.path.join(wd, "state-%s" % tag)
+    copy = None
     try:
         machine.need_agent().request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
         q.cmd("stop")
-        state = os.path.join(wd, "state-%s" % tag)
         top = os.path.join(wd, "layer-%s.qcow2" % tag)
         in_file = not getattr(machine, "ram_private", False)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": in_file}])
@@ -362,14 +363,15 @@ def freeze(machine, tag, keep_running=False):
         _wait_migration(q, "completed")
         ram = os.path.join(wd, "ram")
         if keep_running and in_file:
-            ram = os.path.join(wd, "ram-%s" % tag)
+            ram = copy = os.path.join(wd, "ram-%s" % tag)
             _copy_sparse(os.path.join(wd, "ram"), ram)
         if keep_running:
             q.cmd("cont")
-    except ToolError:
+    except BaseException:                         # whatever failed: the machine must not stay paused, with nobody to resume it
+        _unlink(state, copy)                      # first: on a full /dev/shm the machine itself needs the room to go on
         try:
             q.cmd("cont")
-        except ToolError:
+        except (ToolError, OSError):
             pass
         raise
     finally:
@@ -377,6 +379,15 @@ def freeze(machine, tag, keep_running=False):
     f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
     f.ram_copy = bool(keep_running and in_file)
     return f
+
+
+def _unlink(*paths):
+    for p in paths:
+        try:
+            if p:
+                os.unlink(p)
+        except OSError:
+            pass
 
 
 def resume(machine):
@@ -409,11 +420,19 @@ def start_child(machine, frozen, index, kind="fork"):
 
 def spawn_child(machine, frozen, index, kind="fork"):
     """Starts the child's QEMU, paused and waiting for its state."""
+    wd = tempfile.mkdtemp(prefix="coal-%s%d-" % (kind, index), dir=fork_root())
+    try:
+        return _spawn_in(wd, machine, frozen, index, kind)
+    except BaseException:
+        shutil.rmtree(wd, ignore_errors=True)
+        raise
+
+
+def _spawn_in(wd, machine, frozen, index, kind):
     from .machine import Machine, _drain, qemu_child_setup, start_process
     import collections
     import threading
     t0 = time.monotonic()
-    wd = tempfile.mkdtemp(prefix="coal-%s%d-" % (kind, index), dir=fork_root())
     os.chmod(wd, 0o700)
     stamp_owner(wd)
     disk = os.path.join(wd, "disk.qcow2")
@@ -581,8 +600,7 @@ def fork(machine, n, pause_parent=False):
         try:
             spawned.append(spawn_child(machine, frozen, i + 1))
         except BaseException:
-            for c in spawned:
-                _kill(c)
+            _undo(machine, frozen, spawned, pause_parent)
             raise
     threads = [threading.Thread(target=one, args=(i,)) for i in range(n)]
     for t in threads:
@@ -590,13 +608,10 @@ def fork(machine, n, pause_parent=False):
     for t in threads:
         t.join()
     if errors:
-        for c in spawned:
-            _kill(c)
-        if pause_parent:
-            try:
-                resume(machine)
-            except ToolError:
-                pass
+        try:
+            _undo(machine, frozen, spawned, pause_parent)
+        except ToolError as e:
+            errors.append("and the parent does not go on: %s" % e)
         raise ToolError("fork failed: " + "; ".join(errors[:3]))
     machine.branch = Branch(frozen, kids, {"freeze_s": t_frozen - t0, "child_ready_s": times, "total_s": time.monotonic() - t0})
     machine.branch.parent_paused = pause_parent
@@ -611,15 +626,16 @@ def abort(machine):
     b = machine.branch
     if b is None:
         raise ToolError("no branch is open")
-    for c in b.children:
-        _kill(c)
     machine.branch, machine.children = None, {}
-    if b.frozen.ram_copy:
-        try:
-            os.unlink(b.frozen.ram)
-        except OSError:
-            pass
-    if b.parent_paused:
+    _undo(machine, b.frozen, b.children, b.parent_paused)
+
+
+def _undo(machine, frozen, children, paused):
+    """Ends the children of a fork, whether it was finished or not, removes what they were made of and lets a paused parent go on."""
+    for c in children:
+        _kill(c)
+    _unlink(frozen.state, frozen.ram if frozen.ram_copy else None)
+    if paused:
         resume(machine)
         try:
             notify_cloned(machine, machine.generation)   # the parent's clock stood still while it was paused
@@ -657,7 +673,9 @@ def commit(machine, workspace_id):
 
 
 def _copy_sparse(src, dst):
-    subprocess.run(["cp", "--sparse=always", src, dst], check=True)
+    p = subprocess.run(["cp", "--sparse=always", src, dst], capture_output=True, text=True)
+    if p.returncode:
+        raise ToolError("cannot copy the VM's memory: %s" % p.stderr.strip()[-300:])
 
 
 def save(machine, name, dest):

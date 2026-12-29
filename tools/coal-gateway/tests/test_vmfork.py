@@ -127,6 +127,89 @@ class StartProcess(unittest.TestCase):
         os.waitpid(child, 0)
 
 
+class FakeQmp:
+    """QEMU's QMP socket as far as a fork uses it; `ran` lists the commands of all connections."""
+
+    ran = []
+
+    def __init__(self, path, timeout=30.0):
+        self.status = {}
+
+    def cmd(self, name, **args):
+        self.ran.append(name)
+        if name == "migrate":
+            with open(args["uri"].split("> ")[1], "w") as f:
+                f.write("state")
+        return {"status": "completed"} if name == "query-migrate" else {"status": "running"}
+
+    def close(self):
+        pass
+
+
+class FailedFork(unittest.TestCase):
+    """A fork that fails must leave the VM running, with no branch and nothing left in /dev/shm."""
+
+    def setUp(self):
+        from coal_gateway.machine import Machine
+        self.root = tempfile.mkdtemp(prefix="vmfork-fail-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        wd = os.path.join(self.root, "coal-mcp-x")
+        os.mkdir(wd)
+        with open(os.path.join(wd, "ram"), "w") as f:
+            f.write("ram")
+        m = self.m = Machine(attach=None)
+        m.build_dir, m.workdir, m.forkable, m.disk_file, m.qemu_cmd = self.root, wd, True, os.path.join(wd, "top0.qcow2"), ["qemu"]
+        m.running = lambda: True
+        m.agent = mock.Mock()
+        FakeQmp.ran = []
+        for name, value in (("Qmp", FakeQmp), ("fork_root", lambda: self.root), ("make_overlay", lambda *a, **k: None),
+                            ("shim_env", lambda *a: None)):
+            p = mock.patch.object(vmfork, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.before = self.files()
+
+    def files(self):
+        return sorted(os.path.join(d, f) for d, dirs, names in os.walk(self.root) for f in dirs + names if f != "workspace_id")
+
+    def runs(self):
+        return FakeQmp.ran.count("cont") >= FakeQmp.ran.count("stop") and FakeQmp.ran[-1] == "cont"
+
+    def check_whole(self):
+        self.assertTrue(self.runs(), "the VM stays paused: %s" % FakeQmp.ran)
+        self.assertIsNone(self.m.branch)
+        self.assertEqual(self.files(), self.before)
+
+    def test_no_room_for_the_copy_of_the_memory(self):
+        full = subprocess.CompletedProcess([], 1, "", "cp: error writing 'ram': No space left on device")
+
+        def cp(cmd, check=False, **kw):
+            with open(cmd[-1], "w") as f:
+                f.write("half")
+            if check:                                            # as subprocess.run does
+                raise subprocess.CalledProcessError(1, cmd)
+            return full
+        with mock.patch.object(vmfork.subprocess, "run", cp), self.assertRaises(Exception) as e:
+            vmfork.fork(self.m, 2)
+        self.check_whole()
+        self.assertIsInstance(e.exception, vmfork.ToolError)     # a tool result, not an internal error of the server
+        self.assertIn("No space left", str(e.exception))
+
+    def test_a_child_that_cannot_be_started(self):
+        for paused in (True, False):
+            with self.subTest(pause_parent=paused), self.assertRaises(FileNotFoundError):
+                self.m.qemu_cmd = ["/no/such/qemu"]
+                vmfork.fork(self.m, 2, pause_parent=paused)
+            self.check_whole()
+
+    def test_a_child_that_does_not_answer(self):
+        self.m.qemu_cmd = [shutil.which("true")]                 # it starts and ends at once
+        for paused in (True, False):
+            with self.subTest(pause_parent=paused), self.assertRaises(vmfork.ToolError):
+                vmfork.fork(self.m, 2, pause_parent=paused)
+            self.check_whole()
+
+
 HOLES = """
 import ctypes, time, os
 c = ctypes.CDLL(None)
