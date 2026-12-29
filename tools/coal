@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""coal: a test verdict that can be computed again, and questioned. Python's standard library and QEMU only (docs/agent-vm/verdict.md).
+
+    coal verdict --tree DIR [--base DIR] [--overlay PATH] [-o RECEIPT] COMMAND     run it, write a receipt
+    coal verify RECEIPT --tree DIR [--base DIR]                                    run it again here; exit 0 same, 1 different, 2 cannot tell
+    coal why --fails DIR --passes DIR COMMAND                                      the smallest change that flips the verdict
+    coal why --fails DIR COMMAND                                                   which seed, start time or variable flips it
+
+A tree is a directory (in a git repository: the files git does not ignore) or DIR@REVISION."""
+import argparse
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "tools", "coal-gateway"), os.path.join(ROOT, "tools", "testkit")]
+from coal_gateway import cause, trees, verdict, verdict_text  # noqa: E402
+from coal_gateway.errors import ToolError  # noqa: E402
+
+
+def variable(text):
+    name, eq, value = text.partition("=")
+    if not eq:
+        raise argparse.ArgumentTypeError("NAME=VALUE")
+    return name, value
+
+
+def build_dir():
+    known = [os.environ.get("COAL_BUILD_DIR")] + [os.path.join(ROOT, "build", d) for d in ("coal-mcp", "", "testkit")]
+    for d in filter(None, known):
+        if os.path.exists(os.path.join(d, "kernel.bin")) and os.path.exists(os.path.join(d, "disk.pristine.img")):
+            return d
+    raise ToolError("no build of Coal found: cmake -S src/CoalOS -B build && cmake --build build (or --build-dir)")
+
+
+def guest(a, image=None):
+    return verdict.guest_from_file(a.guest) if a.guest else verdict.coal_guest(a.build_dir or build_dir(), image or a.image)
+
+
+def case(a):
+    return verdict.Case(a.command, a.seed, a.clock, dict(a.env), a.memory_mb, a.timeout_s).check()
+
+
+def do_verdict(a):
+    g, c, tree = guest(a), case(a), trees.read(a.tree)
+    sides = [("tree", tree)]
+    if a.overlay and not a.base:
+        raise ToolError("--overlay needs --base")
+    if a.base:
+        sides.insert(0, ("base", verdict.with_overlay(trees.read(a.base), tree, a.overlay)))
+    runs = [(name, side, verdict.run(g, side, c)) for name, side in sides]
+    print(verdict_text.verdict(c, [(name, o) for name, _, o in runs]))
+    path = verdict.save(verdict.make_receipt(g, c, [(side, o) for _, side, o in runs], a.overlay), a.output)
+    print("receipt: %s (%d bytes)" % (path, os.path.getsize(path)))
+    return 0
+
+
+def do_verify(a):
+    r = verdict.load(a.receipt)
+    if not a.guest and r["guest"]["image"] not in verdict.IMAGES:
+        raise ToolError("the receipt is about another guest (%s, %s): describe yours with --guest" % (r["guest"]["name"], r["guest"]["image"]))
+    v = verdict.verify(r, guest(a, r["guest"]["image"]), trees.read(a.tree), trees.read(a.base) if a.base else None)
+    print(verdict_text.verified(v))
+    return {True: 0, False: 1, None: 2}[v["same"]]
+
+
+def do_why(a):
+    g, c = guest(a), case(a)
+    say = (lambda text: print(text, file=sys.stderr, flush=True)) if not a.quiet else None
+    failing = trees.read(a.fails)
+    if a.passes:
+        r = cause.why_flipped(g, cause.Side(failing, c), cause.Side(trees.read(a.passes), c), a.max_runs, say)
+        print(verdict_text.flipped(r))
+        sides = [(failing, r["failing"], c), (trees.read(a.passes), r["passing"], c)]
+    else:
+        env = {}
+        for name, value in a.try_env:
+            env.setdefault(name, []).append(value)
+        r = cause.probe(g, failing, c, a.try_seed or tuple(range(1, 11)), a.try_clock or cause.CLOCKS, env, a.max_runs, say)
+        print(verdict_text.probed(r))
+        sides = [(s.tree, o, s.case) for s, o in zip(r["pair"], r["outcomes"])] if r["pair"] else []
+    for word, (tree, outcome, c) in zip(("failing", "passing"), sides):
+        print("receipt of the %s side: %s" % (word, verdict.save(verdict.make_receipt(g, c, [(tree, outcome)]))))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="coal", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="what", required=True)
+    machine = argparse.ArgumentParser(add_help=False)
+    machine.add_argument("--build-dir", help="where Coal was built (default: the first of $COAL_BUILD_DIR, build/coal-mcp, build)")
+    machine.add_argument("--guest", metavar="FILE", help="another kernel and image, described in a JSON file")
+    how = argparse.ArgumentParser(add_help=False)
+    how.add_argument("command", help="shell text, run in the root of the tree")
+    how.add_argument("--image", choices=verdict.IMAGES, default="python", help="python: Python 3.12 and pytest; base: Coal's own shell and tools")
+    how.add_argument("--seed", type=int, default=1)
+    how.add_argument("--clock", default=verdict.CLOCK, help="the guest's clock at power-on, UTC (default %(default)s)")
+    how.add_argument("--env", type=variable, action="append", default=[], metavar="NAME=VALUE")
+    how.add_argument("--memory-mb", type=int, default=256)
+    how.add_argument("--timeout-s", type=int, default=600, help="guest seconds of 15.6 million instructions (default %(default)s)")
+    p = sub.add_parser("verdict", parents=[machine, how], help="run a command on a tree and write a receipt")
+    p.add_argument("--tree", required=True, metavar="DIR[@REV]")
+    p.add_argument("--base", metavar="DIR[@REV]", help="run it on this older tree first; the receipt then holds both verdicts")
+    p.add_argument("--overlay", action="append", default=[], metavar="PATH", help="take this path from --tree in the --base run (a new test on old code)")
+    p.add_argument("-o", "--output", metavar="FILE", help="where the receipt goes")
+    p = sub.add_parser("verify", parents=[machine], help="compute a receipt again from your own files")
+    p.add_argument("receipt")
+    p.add_argument("--tree", required=True, metavar="DIR[@REV]")
+    p.add_argument("--base", metavar="DIR[@REV]")
+    p = sub.add_parser("why", parents=[machine, how], help="what flips the verdict")
+    p.add_argument("--fails", required=True, metavar="DIR[@REV]")
+    p.add_argument("--passes", metavar="DIR[@REV]")
+    p.add_argument("--try-seed", type=int, action="append", metavar="N")
+    p.add_argument("--try-clock", action="append", metavar="TIME")
+    p.add_argument("--try-env", type=variable, action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--max-runs", type=int, default=cause.MAX_RUNS)
+    p.add_argument("--quiet", action="store_true", help="no line per run on stderr")
+    a = ap.parse_args()
+    try:
+        return {"verdict": do_verdict, "verify": do_verify, "why": do_why}[a.what](a)
+    except ToolError as e:
+        print("coal: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
