@@ -60,10 +60,30 @@ How the link is made recordable (QEMU 8.2.2):
   of the command, of stdout and of stderr, and `ns`, the guest clock at the end of the step. In icount mode the clock is
   the instruction counter shifted (`ns >> shift` is the instruction count, kept per step as `end_insn`).
 
-What a session replay compares: the whole console, byte for byte (kernel log and audit lines), and for every step the
-audit line against the manifest (command hash, exit code, sizes, output hashes, clock). When the recording ends, the
+What a session replay compares: the whole console, byte for byte (kernel log and audit lines), and every field of every step
+(next section). When the recording ends, the
 gateway first cross-checks the guest's hashes against what it saw on the link (so a bug in either side shows at once),
 then replays the bundle once; a bundle that does not replay is kept with an `error` in its manifest.
+
+## What the manifest claims
+
+The recording is evidence of itself only. The manifest beside it is text that anybody can edit, so a replay compares what it says
+and reports an edit as DIFFERS with the name of the field (`tools/coal-gateway/coal_gateway/claims.py`):
+
+- Refused before anything runs: another kernel, disk image, snapshot, clock shift or set of guest options.
+- Compared with the bundle's own inputs and recorded console, also before anything runs: the command and input files of a single
+  command, seed, time limit, the manifest of a context mount. The kernel prints the options it was started with when it runs a test or a recording.
+- Compared with the replay: exit code, output, guest time and root image of a single command. For a session: which requests the guest received and
+  in which order, and for each step the command, exit code, stdout and stderr as the agent saw them (also when cut short), working directory, sizes, hashes, clock,
+  paths, modes, contents and job numbers. QEMU writes the guest's half of the link again during a replay, so agentd's own answers are there to compare with.
+- A field that the replay does not know (`env`, say) is a difference. A second result line for one request, printed by a program in
+  the guest, is one too, also at the end of a recording.
+- Cannot be checked, and named in the result (`not_checked`): `created`, `parent`, `snapshot_hello`, the notes of the recorder, and the `seed` of a branch.
+
+A request that failed is kept as a step with its `error`. Bundles made before December 2026 name another kernel and disk image than the
+current ones and are refused for that; with their own build they are held to the same rules.
+
+This makes the manifest as good as the recording, not better. Whoever makes a bundle chooses what to record, and can write `rr.bin` by hand.
 
 Test: `coaltest replay/sessions` records five steps (one reads the clock, one writes a file a later step reads, one fails),
 replays ten times and requires equal console hashes, step hashes and instruction counts; it also checks that a bundle of
@@ -74,8 +94,7 @@ another kernel, or recorded with other guest options, is refused.
 - A single-command bundle (`coal_record_run`) and a session both run in a fresh RAM-root guest; the link is serial, 12
   bytes per credit, so large inputs are slow to send. Step output is hashed in full but the manifest keeps what the agent
   returned (head and tail, as usual).
-- Only exec steps are verified by hash for now; other agent operations (file reads and writes) leave an audit line with
-  their id and clock but no result hash.
+- File reads, listings and waits for a job are not steps: they leave an audit line with their id and clock, and the manifest says nothing of them.
 - No network, no persistent disk: the root is in RAM and gone afterwards.
 - Branches of a finished session are `coal_session_fork` (below); `coal_fork` forks the running VM (see [fork.md](fork.md)).
 

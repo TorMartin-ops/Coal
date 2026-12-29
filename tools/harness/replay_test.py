@@ -54,6 +54,16 @@ def main():
                 check("%s: replay %d identical (serial bytes, exit code, instruction count)" % (name, n), r["identical"],
                       "; ".join(r["differences"]))
                 check("%s: replay %d output equals the recorded output" % (name, n), r["output"] == m["result"]["output"])
+        # the manifest is text beside the recording: what it claims must be what the replay shows
+        for field, edit in (("command", lambda b: b.update(command="python3 -m pytest -q")), ("seed", lambda b: b.update(seed=2)),
+                            ("exit_code", lambda b: b["result"].update(exit_code=0)), ("output", lambda b: b["result"].update(output="412 passed")),
+                            ("root_sha256", lambda b: b.update(root_sha256="0" * 64))):
+            b = recorder.load(m["dir"])
+            edit(b)
+            recorder._write(m["dir"], b)
+            r = recorder.replay(a.build_dir, m["dir"])
+            check("an edited %s is reported by name" % field, not r["identical"] and any(x.startswith(field + ":") for x in r["differences"]), str(r["differences"]))
+            recorder._write(m["dir"], m)
         # recordings of one command may differ (host timing reaches the guest during a recording: that is why it is
         # recorded); what must never differ is a replay of one recording. Needs a bundle to refuse for the next check.
         m1 = recorder.record_run(a.build_dir, CASES[1][1], {}, dest=dest)

@@ -2646,6 +2646,7 @@ static void audit_request(const struct req *r) {
         if (r->data) { sha_field(x, sizeof x, "data", r->data, r->data_len); num_field(x, sizeof x, "dlen", r->data_len); }
         if (r->job_id >= 0) num_field(x, sizeof x, "job", (unsigned long long)r->job_id);
         if (r->sig >= 0) num_field(x, sizeof x, "sig", (unsigned long long)r->sig);
+        if (r->mode >= 0 && seq(r->op, "fs.write")) num_field(x, sizeof x, "mode", (unsigned long long)r->mode);
         if (r->append) cat(x, sizeof x, " append=1");
         if (r->more) cat(x, sizeof x, " more=1");
     }

@@ -28,7 +28,7 @@ Two things, in this order:
 - The kernel is one address space with one big lock around almost all of it, written in C, about 37,700 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
 - Side channels, resource exhaustion by the guest (a guest can use all the CPU and memory it was given), and denial of service against the gateway by a hostile guest are not defended against beyond a few caps. A hostile guest can make recordings fail to replay.
 - The network stack has no firewall and has not been fuzzed or reviewed in depth against hostile peers.
-- Replay bundles are not signed. A bundle is trusted input: do not replay bundles from people you do not trust (see the open items below).
+- Replay bundles are not signed. A replay reports a manifest that was edited, not a recording that was made up. A bundle is trusted input: do not replay bundles from people you do not trust (see the open items below).
 
 ## Defaults
 
