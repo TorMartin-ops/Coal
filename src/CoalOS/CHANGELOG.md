@@ -4,6 +4,9 @@
 
 December 2026, newest first:
 
+- `coal_restore` no longer runs the command line stored in a VM snapshot: the program, the paths, the network mode and `COAL_QEMU_ARGS` are the
+  gateway's own. A snapshot taken with `COAL_NET=open` came back with an open network in a restricted gateway. Existing snapshots work; one with
+  arguments the gateway does not know is refused.
 - A copy or a restored VM runs only when QEMU maps the saved memory copy-on-write, which the gateway now checks. The shim that asks for it did
   nothing when the path had a symbolic link in it or the loader could not load it, and VMs then wrote into each other's memory and the snapshot.
 - Recorded runs and sessions start from `disk.pristine.img`, which the build now makes. In an ordinary build directory they used `disk.img` and so

@@ -111,8 +111,10 @@ generation. The run is deterministic apart from timing.
 - The shim is a workaround for QEMU 8.2 (no mapped-ram, and ignore-shared needs a shared block). It needs gcc once.
 - The whole family runs under the parent's admission slot, so n children do not wait for n slots; their total
   host load is the family's.
-- Snapshots are tied to the QEMU command line and the kernel they were taken with; restore under a different build
-  is not supported.
+- Snapshots are tied to the devices and the kernel they were taken with; restore under a different build is not supported. Of the
+  stored QEMU command line only the known device arguments are used. The program, the paths, the network mode (`COAL_NET`) and
+  `COAL_QEMU_ARGS` are those of the gateway that restores, so a snapshot taken with an open network comes back restricted in a
+  restricted gateway. A snapshot with other devices than this gateway gives is refused, and the message names the setting.
 - Host-side data (the RAM file on `/dev/shm`, the children's overlays) is removed on shutdown; a gateway that is killed
   can leave directories named `coal-*` in `/dev/shm`.
 
