@@ -7,8 +7,11 @@
  * above the limit (the stack is not counted). RLIMIT_FSIZE: a write or truncate past it gets SIGXFSZ and EFBIG.
  * RLIMIT_NOFILE: descriptors at or above it cannot be opened (EMFILE). RLIMIT_NPROC: fork fails with EAGAIN; Coal has a
  * single user, so the limit applies to every process in the system. Raising a hard limit is
- * EPERM: nothing in Coal holds CAP_SYS_RESOURCE. Other resources report "unlimited" and refuse
- * to be set (EINVAL).
+ * EPERM: nothing in Coal holds CAP_SYS_RESOURCE. RLIMIT_NICE: how far setpriority may go down without CAP_SYS_NICE.
+ * RLIMIT_STACK: how far the stack grows, never beyond MM_STACK_MAX.
+ * Kept without an effect, as there is nothing they could limit: CORE (no core files), MEMLOCK (nothing is ever paged out),
+ * LOCKS (ignored by Linux as well), SIGPENDING (signals do not queue), MSGQUEUE (none exist), RTPRIO and RTTIME (no real-time
+ * policies). su and runuser set all of them. DATA and RSS are not enforced: they are "unlimited", and only that can be set.
  *
  * A limit that stopped a process is recorded in its rl_hits mask, merged into the parent when
  * the process exits, and shown in /proc/<pid>/status (RlimitHits).
@@ -25,13 +28,22 @@ struct tgroup;
 
 #define RLIMIT_CPU    0
 #define RLIMIT_FSIZE  1
+#define RLIMIT_STACK  3
 #define RLIMIT_CORE   4
 #define RLIMIT_NPROC  6
 #define RLIMIT_NOFILE 7
+#define RLIMIT_MEMLOCK 8
 #define RLIMIT_AS     9
+#define RLIMIT_LOCKS  10
+#define RLIMIT_SIGPENDING 11
+#define RLIMIT_MSGQUEUE 12
+#define RLIMIT_NICE   13
+#define RLIMIT_RTPRIO 14
+#define RLIMIT_RTTIME 15
 #define RLIMIT_NLIMITS 16
 
-enum { RL_CPU, RL_NPROC, RL_AS, RL_FSIZE, RL_NOFILE, RL_CORE, RL_COUNT };        /* index into tgroup.rlim */
+enum { RL_CPU, RL_NPROC, RL_AS, RL_FSIZE, RL_NOFILE, RL_CORE, RL_STACK, RL_NICE, RL_MEMLOCK, RL_LOCKS, RL_SIGPENDING, RL_MSGQUEUE,
+       RL_RTPRIO, RL_RTTIME, RL_COUNT };        /* index into tgroup.rlim */
 #define RL_HIT(r) (1u << (r))
 
 struct rlim { uint64_t cur, max; };

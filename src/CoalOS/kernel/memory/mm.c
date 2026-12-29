@@ -4,10 +4,12 @@
  */
 
 #include <kernel/memory/mm.h>
+#include <kernel/process/process.h>
 #include <kernel/debug/racecheck.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/frame.h>
 #include <kernel/memory/mapcache.h>
+#include <kernel/memory/shm.h>
 #include <kernel/memory/paging_fault.h>
 #include <kernel/process/oom.h>
 #include <kernel/process/scheduler.h>
@@ -68,6 +70,7 @@ static vma_struct_t *overlap(mm_struct_t *mm, uintptr_t start, uintptr_t end) {
 /* Frees a VMA that is no longer in the tree: a file mapping stops counting as a user of its page cache. */
 static void vma_free(vma_struct_t *v) {
     if (v->inode) {
+        if (v->vm_flags & VM_SYSVSHM) shm_vma_close(v->inode);
         mc_rmap_del(v->inode, v);
         mc_map_put(v->inode);
     }
@@ -77,6 +80,7 @@ static void vma_free(vma_struct_t *v) {
 /* A copy of a VMA (split) maps the same file once more. */
 static void vma_copied(vma_struct_t *v) {
     if (v->inode) {
+        if (v->vm_flags & VM_SYSVSHM) shm_vma_open(v->inode);
         mc_map_get(v->inode);
         mc_rmap_add(v->inode, v);
     }
@@ -868,6 +872,13 @@ static int resolve_filemap(mm_struct_t *mm, vma_struct_t *v, uintptr_t page, boo
     return VM_FAULT_OK;
 }
 
+/* The program's stack is mapped at its full size from the start; RLIMIT_STACK is how far down new pages may come. */
+static bool below_stack_limit(const mm_struct_t *mm, const vma_struct_t *v, uintptr_t addr) {
+    const pcb_t *p = get_current_process();
+
+    return (v->vm_flags & VM_GROWS_DOWN) && v->vm_end == mm->start_stack && p && p->mm == mm && p->tg && v->vm_end - addr > p->tg->rlim[RL_STACK].cur;
+}
+
 static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, bool neighbours) {
     int r;
 
@@ -878,7 +889,7 @@ static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, b
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
         if (!v)
             v = grow_stack(mm, addr);
-        if (!v || !vma_allows(v, write, fetch)) {
+        if (!v || !vma_allows(v, write, fetch) || below_stack_limit(mm, v, addr)) {
             spinlock_release_irqrestore(&mm->lock, flags);
             return VM_FAULT_SEGV;
         }
@@ -1024,6 +1035,29 @@ int mm_page_state(mm_struct_t *mm, uintptr_t addr) {
 
     spinlock_release_irqrestore(&mm->lock, flags);
     return r;
+}
+
+bool mm_range_mapped(mm_struct_t *mm, uintptr_t start, uintptr_t end) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    bool r = overlap(mm, start, end) != NULL;
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return r;
+}
+
+bool mm_shm_next(mm_struct_t *mm, uintptr_t addr, const struct inode **ino, uintptr_t *start, size_t *len) {
+    uintptr_t flags = spinlock_acquire_irqsave(&mm->lock);
+    bool found = false;
+
+    for (struct rb_node *n = rb_tree_first(&mm->vma_tree); n && !found; n = rb_node_next(n)) {
+        const vma_struct_t *v = rb_entry(n, vma_struct_t, rb_node);
+        if (!(v->vm_flags & VM_SYSVSHM) || v->vm_start < addr || v->vm_start - addr != v->pgoff || (*ino && v->inode != *ino)) continue;
+        found = true;
+        *ino = v->inode;
+        *start = v->vm_start;
+        *len = v->vm_end - v->vm_start;
+    }
+    spinlock_release_irqrestore(&mm->lock, flags);
+    return found;
 }
 
 uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr) {

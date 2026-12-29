@@ -2,7 +2,7 @@
  * @file tcp.h
  * @brief TCP: connection state machine, in-order receive, retransmission.
  *
- * A tcp_conn lives in a fixed pool and outlives its socket while it finishes
+ * A tcp_conn comes from a pool that grows, and outlives its socket while it finishes
  * closing. All functions expect interrupts off (see net.h).
  */
 #ifndef KERNEL_NET_TCP_H
@@ -22,6 +22,10 @@ enum tcp_state {
 struct tcp_conn *tcp_open(struct sock *owner);
 /** Starts the handshake. 0, or -errno when the first SYN cannot be sent. */
 int  tcp_connect(struct tcp_conn *c, uint32_t addr, uint16_t port, uint16_t lport);
+/** Takes the oldest connection waiting for accept (listener->acc_n > 0). */
+struct tcp_conn *tcp_dequeue(struct sock *listener);
+/** Does a connection that has no socket any more, or one of a listener, still use the local port? */
+bool tcp_port_busy(uint16_t port);
 /** Gives the connection to its new owner (accept). */
 void tcp_attach(struct tcp_conn *c, struct sock *owner);
 /** Drops the owner: the connection finishes closing on its own, or is reset if data is unread. */

@@ -12,6 +12,7 @@
  */
 #define LOG_MODULE "unix"
 #include <kernel/net/unix.h>
+#include <kernel/net/net.h>
 #include <kernel/cpu/linux_abi.h>
 #include <kernel/net/socket.h>
 #include <kernel/core/log.h>
@@ -1317,7 +1318,7 @@ static int unixfs_ioctl(vnode_t *v, uint32_t cmd, void *arg) {
         unlock(fl);
         return copy_to_user(arg, &val, sizeof(val)) ? -EFAULT : 0;
     }
-    return -ENOTTY;
+    return net_if_ioctl(cmd, arg);                  /* any socket answers for the interfaces: glibc's if_nametoindex uses this kind */
 }
 
 static vfs_driver_t unixfs = {

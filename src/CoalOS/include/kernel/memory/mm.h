@@ -31,11 +31,14 @@
 #define VM_STACK        0x00000200
 #define VM_FILEMAP      0x00000400  /* pages come from the page cache of `inode` (pagecache.h) */
 #define VM_NOMAYWRITE   0x00000800  /* the maximum protection excludes write: a shared mapping of a descriptor not open for writing */
+#define VM_SYSVSHM      0x00001000  /* an attachment of a System V segment: copies and removals are counted (shm.h) */
 
 #define MM_STACK_MAX    (8ul * 1024 * 1024)     /* a VM_GROWS_DOWN VMA may grow to this size */
 #define MM_BRK_MAX      (256ul * 1024 * 1024)
 #define MM_MMAP_BASE    0x00007F0000000000ul    /* anonymous mmap placement window */
 #define MM_MMAP_LIMIT   0x00007FFF00000000ul
+
+struct inode;
 
 typedef struct vma_struct {
     uintptr_t vm_start;         /* inclusive, page aligned */
@@ -92,6 +95,13 @@ int mm_zap(mm_struct_t *mm, uintptr_t start, size_t length, bool drop);
 
 /** The flags of the VMA containing addr, 0 if unmapped. */
 uint32_t mm_vma_flags(mm_struct_t *mm, uintptr_t addr);
+
+/** Is any part of [start, end) mapped? */
+bool mm_range_mapped(mm_struct_t *mm, uintptr_t start, uintptr_t end);
+
+/** The lowest VMA left of the System V attachment made at addr, or false. *ino is NULL for the first call, which finds the
+ *  segment's file; the next ones only take VMAs of that file. */
+bool mm_shm_next(mm_struct_t *mm, uintptr_t addr, const struct inode **ino, uintptr_t *start, size_t *len);
 
 /** The physical address behind addr when it lies in a shared mapping, else 0 (futex keys). */
 uintptr_t mm_shared_phys(mm_struct_t *mm, uintptr_t addr);

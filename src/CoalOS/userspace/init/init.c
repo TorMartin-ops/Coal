@@ -103,7 +103,12 @@ static int run_test(char *spec, long budget_s) {
         fprintf(stderr, "init: cannot run %s: %s\n", argv[0], strerror(errno));
         _exit(127);
     }
-    while (pid > 0 && waitpid(pid, &status, WNOHANG) == 0) {
+    for (;;) {
+        int st;
+        pid_t gone;
+        while ((gone = waitpid(-1, &st, WNOHANG)) > 0 && gone != pid) { }       /* orphans come to init: kill(pid, 0) finds an unreaped one */
+        if (pid <= 0 || gone < 0) break;
+        if (gone == pid) { status = st; break; }
         if (now_ns() - start > budget_s * 1000000000L && !timed_out) {
             timed_out = 1;
             __syscall_ret(__sc(SYS_REBOOT, 0xfee1dead, 672274793, 0x57A11D0Cu, 0, 0));   /* every thread's state, into the log */

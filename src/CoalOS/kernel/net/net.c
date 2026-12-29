@@ -240,16 +240,18 @@ static void icmp_input(const uint8_t *ip_packet, size_t ip_len, uint32_t src, si
         ((struct icmp_hdr *)out)->csum = net_csum_fold(net_csum_add(0, out, len));
         net_ip_send(IPPROTO_ICMP, 0, src, len);
     }
-    if (ic->type == ICMP_UNREACH && ic->code == ICMP_PORT_UNREACH) icmp_port_unreachable((const uint8_t *)(ic + 1) + 4, len > sizeof(*ic) + 4 ? len - sizeof(*ic) - 4 : 0);
+    if (ic->type == ICMP_UNREACH) icmp_unreachable(src, ic->code, (const uint8_t *)(ic + 1) + 4, len > sizeof(*ic) + 4 ? len - sizeof(*ic) - 4 : 0);
     icmp_deliver(ip_packet, ip_len);
 }
 
-/* Answers a datagram for a port nobody listens on: the ICMP error carries the offending IP header and 8 bytes. */
+#define ICMP_QUOTE_MAX (576 - IP_HLEN - 8)          /* the whole error fits in 576 bytes (RFC 1812 4.3.2.3), as on Linux */
+
+/* Answers a datagram for a port nobody listens on: the ICMP error carries the offending packet, as much of it as fits. */
 static void icmp_send_port_unreachable(const uint8_t *pkt, size_t total, size_t hl) {
     const struct ip_hdr *ip = (const struct ip_hdr *)pkt;
     uint8_t *out = net_tx_payload();
     struct icmp_hdr *ic = (struct icmp_hdr *)out;
-    size_t quoted = total < hl + 8 ? total : hl + 8;
+    size_t quoted = total < ICMP_QUOTE_MAX ? total : ICMP_QUOTE_MAX;
 
     ic->type = ICMP_UNREACH;
     ic->code = ICMP_PORT_UNREACH;

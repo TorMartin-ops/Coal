@@ -1,0 +1,24 @@
+@@BEGIN
+== initdb
+rc 0
+== start
+server started
+42
+SELECT 2000
+2000|0004d0b59e19461ff126e3a08a814c33|ffeed84c7cb1ae7bf4ec4bd78275bb98
+CREATE INDEX
+1234
+== a second server on the same data is refused
+1
+== stop and start
+server stopped
+server started
+2000
+== crash
+segments with someone attached
+pg_ctl: another server might be running; trying to start server anyway
+server started
+2001000
+server stopped
+no segment left
+@@END 6

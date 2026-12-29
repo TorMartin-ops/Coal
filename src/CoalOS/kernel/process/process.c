@@ -22,6 +22,7 @@
 #include <kernel/memory/frame.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/mapcache.h>
+#include <kernel/memory/shm.h>
 #include <kernel/memory/mm.h>
 #include <kernel/memory/paging_process.h>
 #include <kernel/memory/uaccess.h>
@@ -252,6 +253,7 @@ static pcb_t *pcb_new(void) {
     memset(p, 0, sizeof(*p));
     p->task.process = p;
     if (!kstack_alloc(p)) { kfree(p); return NULL; }
+    cred_init(p);                                   /* a fork replaces it with the parent's */
     return p;
 }
 
@@ -267,6 +269,8 @@ static tgroup_t *tg_new(void) {
     return tg;
 }
 
+uint32_t g_forks;                                   /* processes and threads made since boot; tasklist lock */
+
 /** Gives p its id and links it in: as the first thread of the new group tg, or as one more thread of an existing group.
  *  parent is the group that will wait for a new group (NULL: nobody). */
 static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group) {
@@ -274,6 +278,7 @@ static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group
 
     p->pid = alloc_pid_locked();
     if (!p->pid) { tasklist_unlock(flags); return false; }
+    g_forks++;
     p->tg = tg;
     p->all_next = g_all;
     g_all = p;
@@ -305,6 +310,7 @@ static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group
 static void pcb_free(pcb_t *p) {
     fpu_release(p);
     kstack_free_pages(p);
+    cred_groups_put(p->groups);
     kfree(p);
 }
 
@@ -436,11 +442,11 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
         tg->exit_signal = a->exit_signal;
         memcpy(tg->cmdline, parent->tg->cmdline, sizeof(tg->cmdline));
         tg->cmdline_len = parent->tg->cmdline_len;
+        memcpy(tg->exe, parent->tg->exe, sizeof(tg->exe));
     }
 
     memcpy(child->name, parent->name, sizeof(child->name));
-    memcpy(child->uid, parent->uid, sizeof(child->uid));
-    memcpy(child->gid, parent->gid, sizeof(child->gid));
+    cred_fork(child, parent);
     child->no_new_privs = parent->no_new_privs;
     child->task.nice = parent->task.nice;
     uint64_t pfs = parent->fs_base, pgs = parent->gs_base;
@@ -502,6 +508,7 @@ long process_clone(const struct clone_args *a, const isr_frame_t *regs) {
 fail:
     parent->vfork_pending = false;
     kfree(tg);
+    cred_groups_put(child->groups);
     if (child->files) files_put(child->files);
     if (child->sighand) sighand_put(child->sighand);
     if (child->fs) fs_put(child->fs);
@@ -581,6 +588,7 @@ static void do_exit(int status, bool group) {
     fs_put(me->fs);
     me->fs = NULL;
     exec_release_mm(me);                  /* leaves the kernel page directory loaded */
+    shm_reap();
     mc_close_unlinked();                  /* a deleted program or mapped file this was the last user of: free before the parent hears */
     vfork_release(me);
 
@@ -754,6 +762,12 @@ int proc_info_get(uint32_t pid, proc_info_t *out) {
     if (t) {
         memcpy(out->uid, t->uid, sizeof(out->uid));
         memcpy(out->gid, t->gid, sizeof(out->gid));
+        out->caps = t->caps;
+        out->no_new_privs = t->no_new_privs;
+        if (t->groups) {
+            out->ngroups = MIN(t->groups->n, PROC_INFO_GROUPS);
+            memcpy(out->groups, t->groups->gid, out->ngroups * sizeof(uint32_t));
+        }
         memcpy(out->name, t->name, sizeof(out->name));
     } else {
         memcpy(out->name, tg->name, sizeof(out->name));

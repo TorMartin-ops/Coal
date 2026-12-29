@@ -8,6 +8,7 @@
 #include <kernel/memory/paging.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/mapcache.h>
+#include <kernel/memory/shm.h>
 #include <kernel/fs/vfs/vfs.h>
 
 #define MAP_GROWSDOWN   0x0100
@@ -153,6 +154,7 @@ long sc_munmap(uintptr_t addr, size_t len) {
     if (!user_range(addr, PAGE_ALIGN_UP(len))) return -EINVAL;
     flush_shared_range(addr, addr + PAGE_ALIGN_UP(len));                                /* shared file mappings keep what was written */
     long rc = remove_vma_range(get_current_process()->mm, addr, PAGE_ALIGN_UP(len));
+    shm_reap();
     mc_close_unlinked();                                    /* the last mapping of a deleted file: its space is free on return */
     return rc;
 }

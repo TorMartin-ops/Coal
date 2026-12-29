@@ -63,7 +63,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
 | `threads` | pthreads, futex, epoll and friends: static musl and glibc programs in a guest, also with `--smp N` | verdict and output |
 | `dynamic` | dynamically linked musl and glibc programs: interpreter, relocations, TLS, dlopen, fork+exec through the loader | verdict and output |
 | `python` | CPython 3.12 (python-build-standalone, musl) in a guest: threads, subprocess, json, os, sockets, unittest, pytest | verdict and output |
-| `distro` | real Ubuntu 24.04 binaries with their shared libraries in a guest, output equal to the host's: bash, coreutils, git, gcc and make, python3, node 22, cargo, and a context mount (`distro/context`) ([workloads](../compat/workloads.md)) | verdict only |
+| `distro` | real Ubuntu 24.04 binaries with their shared libraries in a guest, output equal to the host's: bash, coreutils, git, gcc and make, python3, node 22, cargo, and a context mount (`distro/context`); host names through glibc (`distro/dns`), `su`, `runuser`, `setpriv` and `capsh` (`distro/privs`) and a PostgreSQL server (`distro/postgres`), whose output must equal what Linux gave (`w_*.expected`) ([workloads](../compat/workloads.md)) | verdict only |
 
 "Verdict only" suites are driven from the host over a socket (COM2 or the network). Which guest instruction a
 host byte arrives at depends on host timing, so output cannot be bit-identical and the suites are tagged `host-io`

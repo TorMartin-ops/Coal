@@ -25,29 +25,38 @@
 
 #define FIONREAD        0x541B
 #define FIONBIO         0x5421
+#define SIOCGIFNAME     0x8910
+#define SIOCGIFCONF     0x8912
 #define SIOCGIFFLAGS    0x8913
 #define SIOCGIFADDR     0x8915
 #define SIOCGIFBRDADDR  0x8919
 #define SIOCGIFNETMASK  0x891B
 #define SIOCGIFMTU      0x8921
 #define SIOCGIFHWADDR   0x8927
+#define SIOCGIFINDEX    0x8933
+#define IFINDEX_LO      1
+#define IFINDEX_ETH     2
 #define IFF_UP_RUNNING  (0x1 | 0x2 | 0x40 | 0x1000)    /* UP BROADCAST RUNNING MULTICAST */
 #define IFF_LO_FLAGS    (0x1 | 0x8 | 0x40)              /* UP LOOPBACK RUNNING */
 
-struct sock *net_socks[NET_MAX_SOCKS];
+struct sock *net_socks;
+static struct sock *socks_tail;
+static unsigned socks_n;
 static uint16_t next_port = EPHEMERAL_FIRST;
 static bool next_port_random;
 
-/* The part of struct ifreq the SIOCGIF* requests use. */
+/* struct ifreq: the SIOCGIF* requests use the first 16 bytes of the union. */
 struct ifreq {
     char name[16];
     union {
         struct sockaddr_in addr;
         struct { uint16_t family; uint8_t data[14]; } hw;
         int16_t flags;
-        int32_t mtu;
+        int32_t mtu, index;
+        uint8_t all[24];
     } u;
 };
+_Static_assert(sizeof(struct ifreq) == 40, "SIOCGIFCONF hands out an array of these");
 
 /* ---- waiting ------------------------------------------------------------------ */
 
@@ -68,20 +77,41 @@ int sock_wait(struct sock *s, const sock_wait_t *w) {
 
 void sock_wake(struct sock *s) { drv_wake_all(&s->wq); }
 
-/* Port unreachable for a datagram we sent: a connected UDP socket to that peer sees ECONNREFUSED once. */
-void icmp_port_unreachable(const uint8_t *quoted, size_t len) {
+static void free_dgrams(struct dgram *d) {
+    while (d) {
+        struct dgram *next = d->next;
+        kfree(d);
+        d = next;
+    }
+}
+
+/* A destination that cannot be reached, for a datagram we sent. A closed port is an error for a connected UDP socket to that
+ * peer. With IP_RECVERR an unconnected socket sees it too, and an unreachable net or host is an error as well. */
+void icmp_unreachable(uint32_t offender, uint8_t code, const uint8_t *quoted, size_t len) {
+    static const uint8_t errs[] = { ENETUNREACH, EHOSTUNREACH, ENOPROTOOPT, ECONNREFUSED };      /* by ICMP code */
     size_t hl = len ? (quoted[0] & 0xFu) * 4u : 0;
 
-    if (hl < IP_HLEN || len < hl + 4 || quoted[9] != IPPROTO_UDP) return;
+    if (code >= sizeof(errs) || hl < IP_HLEN || len < hl + 8 || quoted[9] != IPPROTO_UDP) return;
     uint32_t peer = (uint32_t)quoted[16] << 24 | quoted[17] << 16 | quoted[18] << 8 | quoted[19];
     uint16_t lport = (uint16_t)(quoted[hl] << 8 | quoted[hl + 1]), rport = (uint16_t)(quoted[hl + 2] << 8 | quoted[hl + 3]);
 
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (s && s->type == SOCK_DGRAM && s->connected && s->lport == lport && s->raddr == peer && s->rport == rport) {
-            s->err = ECONNREFUSED;
-            sock_wake(s);
+    for_each_sock(s) {
+        if (s->type != SOCK_DGRAM || s->lport != lport) continue;
+        if (s->connected ? s->raddr != peer || s->rport != rport : !s->recverr) continue;
+        if (!s->recverr && errs[code] != ECONNREFUSED) continue;
+        s->err = errs[code];
+        if (s->recverr && s->errq_n < DGRAM_QUEUE_MAX) {
+            size_t n = len - hl - 8;
+            struct dgram *d = kmalloc(sizeof(*d) + n), **tail = &s->errq;
+            if (d) {
+                *d = (struct dgram){ .src = peer, .sport = rport, .len = (uint16_t)n, .ee = { offender, errs[code], 3, code } };
+                memcpy(d->data, quoted + hl + 8, n);
+                while (*tail) tail = &(*tail)->next;
+                *tail = d;
+                s->errq_n++;
+            }
         }
+        sock_wake(s);
     }
 }
 
@@ -97,9 +127,9 @@ static bool nonblocking(const struct sock *s, int flags) { return s->nonblock ||
 /* ---- table and ports ------------------------------------------------------------ */
 
 bool sock_port_in_use(uint8_t type, uint16_t port) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] && net_socks[i]->type == type && net_socks[i]->lport == port) return true;
-    return false;
+    for_each_sock(s)
+        if (s->type == type && s->lport == port) return true;
+    return type == SOCK_STREAM && tcp_port_busy(port);      /* a closed connection may still own it (TIME_WAIT) */
 }
 
 static uint16_t alloc_port(uint8_t type) {
@@ -118,34 +148,31 @@ static uint16_t alloc_port(uint8_t type) {
 }
 
 struct sock *sock_find_listener(uint16_t port, uint32_t dst) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (s && s->listening && s->lport == port && (s->laddr == 0 || s->laddr == dst)) return s;
+    for_each_sock(s) {
+        if (s->listening && s->lport == port && (s->laddr == 0 || s->laddr == dst)) return s;
     }
     return NULL;
 }
 
 struct sock *sock_new(int type, int protocol) {
-    struct sock *s = kmalloc(sizeof(*s));
+    struct sock *s = socks_n < NET_MAX_SOCKS ? kmalloc(sizeof(*s)) : NULL;
     if (!s) return NULL;
     memset(s, 0, sizeof(*s));
     s->type = (uint8_t)type;
     s->proto = (uint8_t)protocol;
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        if (!net_socks[i]) { net_socks[i] = s; return s; }
-    }
-    kfree(s);
-    return NULL;
+    s->prev = socks_tail;
+    if (socks_tail) socks_tail->next = s; else net_socks = s;
+    socks_tail = s;
+    socks_n++;
+    return s;
 }
 
 void sock_free(struct sock *s) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] == s) net_socks[i] = NULL;
-    while (s->rxq) {
-        struct dgram *d = s->rxq;
-        s->rxq = d->next;
-        kfree(d);
-    }
+    if (s->prev) s->prev->next = s->next; else net_socks = s->next;
+    if (s->next) s->next->prev = s->prev; else socks_tail = s->prev;
+    socks_n--;
+    free_dgrams(s->rxq);
+    free_dgrams(s->errq);
     kfree(s);
 }
 
@@ -166,8 +193,8 @@ void sock_queue_dgram(struct sock *s, uint32_t src, uint16_t sport, const void *
 
 void icmp_deliver(const uint8_t *pkt, size_t len) {
     uint32_t src = (uint32_t)pkt[12] << 24 | (uint32_t)pkt[13] << 16 | (uint32_t)pkt[14] << 8 | pkt[15];
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] && net_socks[i]->type == SOCK_RAW) sock_queue_dgram(net_socks[i], src, 0, pkt, len);
+    for_each_sock(s)
+        if (s->type == SOCK_RAW) sock_queue_dgram(s, src, 0, pkt, len);
 }
 
 /* ---- sockfs vnode -------------------------------------------------------------------- */
@@ -193,7 +220,7 @@ int sock_create(int domain, int type, int protocol) {
     if (kind == SOCK_STREAM && (protocol == 0 || protocol == IPPROTO_TCP)) protocol = IPPROTO_TCP;
     else if (kind == SOCK_DGRAM && (protocol == 0 || protocol == IPPROTO_UDP)) protocol = IPPROTO_UDP;
     else if (kind == SOCK_RAW && protocol == IPPROTO_ICMP) {
-        if (!cred_is_root(get_current_process())) return -EPERM;      /* a raw socket sees every ICMP packet (Linux: CAP_NET_RAW) */
+        if (!capable(CAP_NET_RAW)) return -EPERM;      /* a raw socket sees every ICMP packet */
     }
     else return kind == SOCK_STREAM || kind == SOCK_DGRAM || kind == SOCK_RAW ? -EPROTONOSUPPORT : -ESOCKTNOSUPPORT;
 
@@ -223,13 +250,12 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
     if (s->lport) rc = -EINVAL;
     else if (addr && addr != net_if.ip && addr != IP4_BROADCAST && !net_is_loopback(addr)) rc = -EADDRNOTAVAIL;
     else if (!port) rc = autobind(s);
-    else if (port < 1024 && !cred_is_root(get_current_process())) rc = -EACCES;        /* privileged ports */
+    else if (port < 1024 && !capable(CAP_NET_BIND_SERVICE)) rc = -EACCES;        /* privileged ports */
     else {
-        for (int i = 0; i < NET_MAX_SOCKS && !rc; i++) {
-            struct sock *o = net_socks[i];
-            if (o && o != s && o->type == s->type && o->lport == port && !(s->reuse && !o->listening)) rc = -EADDRINUSE;
+        for_each_sock(o) {
+            if (o != s && o->type == s->type && o->lport == port && !(s->reuse && !o->listening)) rc = -EADDRINUSE;
         }
-        if (!rc) s->lport = port;
+        if (!rc) { s->lport = port; s->port_bound = true; }
     }
     if (!rc) s->laddr = addr;
     local_irq_restore(irq);
@@ -243,10 +269,10 @@ int sock_listen(struct sock *s, int backlog) {
 
     if (s->type != SOCK_STREAM || s->tcp) rc = -EOPNOTSUPP;
     else if (!s->listening && (rc = autobind(s)) == 0) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint8_t)backlog;
+        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
         s->listening = true;
     } else if (s->listening) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint8_t)backlog;
+        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
     }
     local_irq_restore(irq);
     return rc;
@@ -264,8 +290,7 @@ int sock_accept(struct sock *s, uint32_t *raddr, uint16_t *rport, int flags) {
         else rc = sock_wait(s, &w);
         if (rc) { local_irq_restore(irq); return rc; }
     }
-    struct tcp_conn *c = s->accq[0];
-    memmove(s->accq, s->accq + 1, (size_t)(--s->acc_n) * sizeof(s->accq[0]));
+    struct tcp_conn *c = tcp_dequeue(s);
 
     struct sock *n = sock_new(SOCK_STREAM, IPPROTO_TCP);
     if (!n) { tcp_close(c); local_irq_restore(irq); return -ENOMEM; }
@@ -332,6 +357,15 @@ int sock_connect(struct sock *s, uint32_t addr, uint16_t port) {
     }
     local_irq_restore(irq);
     return rc;
+}
+
+void sock_disconnect(struct sock *s) {
+    uintptr_t irq = local_irq_save();
+    s->connected = false;
+    s->raddr = 0;
+    s->rport = 0;
+    if (!s->port_bound) s->lport = 0;                   /* the next send picks a port again */
+    local_irq_restore(irq);
 }
 
 static ssize_t send_stream(struct sock *s, const uint8_t *buf, size_t len, int flags) {
@@ -428,6 +462,7 @@ ssize_t sock_recv(struct sock *s, void *buf, size_t len, int flags, struct socka
             struct dgram *d = s->rxq;
             rc = d->len < len ? d->len : (ssize_t)len;
             memcpy(buf, d->data, (size_t)rc);
+            if (flags & MSG_TRUNC) rc = d->len;
             fill_from(from, d->src, d->sport);
             if (!(flags & MSG_PEEK)) {
                 s->rxq = d->next;
@@ -437,6 +472,23 @@ ssize_t sock_recv(struct sock *s, void *buf, size_t len, int flags, struct socka
         }
     }
     local_irq_restore(irq);
+    return rc;
+}
+
+ssize_t sock_recv_err(struct sock *s, void *buf, size_t len, struct sockaddr_in *to, struct sock_icmp_err *ee) {
+    uintptr_t irq = local_irq_save();
+    struct dgram *d = s->errq;
+
+    if (!d) { local_irq_restore(irq); return -EAGAIN; }
+    s->errq = d->next;
+    s->errq_n--;
+    s->err = s->errq ? s->errq->ee.err : 0;             /* the pending error follows the queue */
+    local_irq_restore(irq);
+    ssize_t rc = d->len;
+    memcpy(buf, d->data, d->len < len ? d->len : len);
+    fill_from(to, d->src, d->sport);
+    *ee = d->ee;
+    kfree(d);
     return rc;
 }
 
@@ -487,6 +539,14 @@ int sock_setopt(struct sock *s, int level, int name, const void *val, size_t len
         if (s->tcp) tcp_set_nodelay(s->tcp, s->nodelay);
         local_irq_restore(irq);
         return 0;
+    } else if (level == IPPROTO_IP && name == IP_RECVERR && !s->ops) {
+        uintptr_t irq = local_irq_save();
+        struct dgram *old = NULL;
+        s->recverr = len >= sizeof(int32_t) ? v != 0 : len && *(const uint8_t *)val;
+        if (!s->recverr) { old = s->errq; s->errq = NULL; s->errq_n = 0; }
+        local_irq_restore(irq);
+        free_dgrams(old);
+        return 0;
     }
     return -ENOPROTOOPT;
 }
@@ -499,6 +559,12 @@ int sock_getopt(struct sock *s, int level, int name, void *val, size_t *len) {
         if (*len < sizeof(v)) return -EINVAL;
         memcpy(val, &v, sizeof(v));
         *len = sizeof(v);
+        return 0;
+    }
+    if (level == IPPROTO_IP && name == IP_RECVERR && !s->ops) {
+        v = s->recverr;
+        *len = *len >= sizeof(v) ? sizeof(v) : *len ? 1 : 0;       /* a short buffer gets one byte, as on Linux */
+        memcpy(val, &v, *len);
         return 0;
     }
     if (level != SOL_SOCKET) return -ENOPROTOOPT;
@@ -581,7 +647,7 @@ static uint32_t sockfs_poll(vnode_t *v) {
     uint32_t ev = 0;
 
     if (s->type != SOCK_STREAM) {
-        ev = POLLOUT | (s->rxq ? POLLIN : 0) | (s->err ? POLLERR : 0);
+        ev = POLLOUT | (s->rxq ? POLLIN : 0) | (s->err || s->errq ? POLLERR : 0);
     } else if (s->listening) {
         ev = s->acc_n ? POLLIN : 0;
     } else if (!s->tcp) {
@@ -596,10 +662,46 @@ static uint32_t sockfs_poll(vnode_t *v) {
     return ev;
 }
 
-static int ifreq_ioctl(uint32_t cmd, void *uarg) {
+/* The interfaces that have an address, as many as fit; without a buffer, the room all of them need. */
+static int ifconf_ioctl(void *uarg) {
+    struct { int32_t len; uint32_t pad; uintptr_t buf; } c;
+    struct ifreq r[2];
+    int32_t n = 1;
+
+    if (copy_from_user(&c, uarg, sizeof(c)) != 0) return -EFAULT;
+    memset(r, 0, sizeof(r));
+    strcpy(r[0].name, "lo");
+    fill_from(&r[0].u.addr, IP4(127, 0, 0, 1), 0);
+    if (net_if.present && net_if.ip) {
+        strcpy(r[1].name, "eth0");
+        fill_from(&r[1].u.addr, net_if.ip, 0);
+        n = 2;
+    }
+    if (c.buf) {
+        while (n && n * (int32_t)sizeof(r[0]) > c.len) n--;
+        if (n && copy_to_user((void *)c.buf, r, (size_t)n * sizeof(r[0])) != 0) return -EFAULT;
+    }
+    c.len = n * (int32_t)sizeof(r[0]);
+    return copy_to_user(uarg, &c.len, sizeof(c.len)) ? -EFAULT : 0;
+}
+
+int net_if_ioctl(uint32_t cmd, void *uarg) {
     struct ifreq r;
 
+    switch (cmd) {
+    case SIOCGIFCONF: return ifconf_ioctl(uarg);
+    case SIOCGIFFLAGS: case SIOCGIFADDR: case SIOCGIFBRDADDR: case SIOCGIFNETMASK:
+    case SIOCGIFMTU: case SIOCGIFHWADDR: case SIOCGIFINDEX: case SIOCGIFNAME: break;
+    default: return -ENOTTY;
+    }
     if (copy_from_user(&r, uarg, sizeof(r)) != 0) return -EFAULT;
+    if (cmd == SIOCGIFNAME) {
+        if (r.u.index != IFINDEX_LO && (r.u.index != IFINDEX_ETH || !net_if.present)) return -ENODEV;
+        memset(r.name, 0, sizeof(r.name));
+        strcpy(r.name, r.u.index == IFINDEX_LO ? "lo" : "eth0");
+        return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
+    }
+    r.name[sizeof(r.name) - 1] = 0;
     bool lo = strcmp(r.name, "lo") == 0;
     if (!lo && (strcmp(r.name, "eth0") != 0 || !net_if.present)) return -ENODEV;
     memset(&r.u, 0, sizeof(r.u));
@@ -609,6 +711,7 @@ static int ifreq_ioctl(uint32_t cmd, void *uarg) {
     case SIOCGIFBRDADDR: fill_from(&r.u.addr, lo ? 0 : net_if.ip | ~net_if.mask, 0); break;
     case SIOCGIFFLAGS:   r.u.flags = lo ? IFF_LO_FLAGS : IFF_UP_RUNNING; break;
     case SIOCGIFMTU:     r.u.mtu = NET_MTU; break;
+    case SIOCGIFINDEX:   r.u.index = lo ? IFINDEX_LO : IFINDEX_ETH; break;
     case SIOCGIFHWADDR:  r.u.hw.family = lo ? 772 : 1; if (!lo) memcpy(r.u.hw.data, net_if.mac, 6); break;
     default: return -EINVAL;
     }
@@ -630,11 +733,8 @@ static int sockfs_ioctl(vnode_t *v, uint32_t cmd, void *arg) {
         local_irq_restore(irq);
         return copy_to_user(arg, &val, sizeof(val)) ? -EFAULT : 0;
     }
-    case SIOCGIFFLAGS: case SIOCGIFADDR: case SIOCGIFBRDADDR: case SIOCGIFNETMASK:
-    case SIOCGIFMTU: case SIOCGIFHWADDR:
-        return ifreq_ioctl(cmd, arg);
     }
-    return -ENOTTY;
+    return net_if_ioctl(cmd, arg);
 }
 
 static vfs_driver_t sockfs = {

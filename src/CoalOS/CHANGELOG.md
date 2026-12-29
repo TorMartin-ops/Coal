@@ -4,6 +4,19 @@
 
 December 2026, newest first:
 
+- TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
+  buffers with its first data and gives them back in `TIME_WAIT`, segments find their connection by hash, and `listen` takes a backlog of up to
+  4096 (`difftest/corpus`, program `manysock`).
+- System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`), with the attach count through fork, execve and exit. PostgreSQL 16 runs
+  (`distro/postgres`).
+- `SIOCGIFCONF`, `SIOCGIFINDEX` and `SIOCGIFNAME` on any socket; `/proc/stat` in Linux's format with the busy and idle time of each CPU.
+- Capabilities (`capget`, `capset`, `prctl`), supplementary groups (`getgroups`, `setgroups`) and the resource limits that PAM sets. They decide: every privileged operation asks for
+  its capability, no longer for uid 0. `su`, `runuser` and `setpriv` work (`distro/privs`). `execve` now sets the saved ids to the effective
+  ones, as Linux does: a program run after `setresuid(1000, 1000, 0)` could take uid 0 back. `/proc/self/exe` can be opened and executed.
+- Host names work for Ubuntu's programs (glibc): `IP_RECVERR` with its error queue, `sendmmsg` and `recvmmsg` (`distro/dns`). A datagram made of
+  several buffers is sent and received whole; only the first buffer was. A connected UDP socket no longer hears strangers.
+- `sh -c -- COMMAND` works. glibc 2.38 and later run `system()` and `popen()` that way, so in Ubuntu's programs every one of them failed
+  (`guest/sh_test`).
 - Gateway: a tool call with an argument the tool does not have is refused with the closest accepted name. It was ignored: `coal_run` with
   `timeout` or `working_dir` ran with the defaults and reported success. A client that sends stray arguments must drop them.
 - Gateway: the structured result of `coal_job_output` has the output (`text`) and that of `coal_context_diff` the diff (`diff`). A client that shows

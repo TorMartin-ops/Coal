@@ -18,12 +18,12 @@ Two things, in this order:
 
 - **The guest is a QEMU virtual machine.** The isolation from the host is QEMU's, plus the checks in the gateway. Coal adds no host-side sandbox of its own: no seccomp, no namespaces, no separate user for QEMU. QEMU runs as the user who started the gateway.
 - **The gateway keeps local access local.** The QEMU monitor and the agent link live in a directory with mode 0700. QEMU and CMake are started with argument lists, not through a shell. The HTTP endpoint listens on loopback only unless told otherwise and needs a bearer token.
-- **Guest users are separated by user ids** with the Linux permission checks for files, signals, priorities, process groups and privileged operations. uid 0 may do everything.
+- **Guest users are separated by user ids and capabilities** with the Linux permission checks for files, signals, priorities, process groups and privileged operations. Every privileged operation asks for one capability of the thread's effective set (`kernel/process/cred.c`): uid 0 has them because `set*id` and `execve` give them, and a root that drops one has lost it. Supplementary groups count in file permissions.
 - **Kernel access to user memory is checked** (every range is validated against the process's mappings, SMEP and SMAP are on).
 
 ## What Coal does not isolate
 
-- Processes in the guest are not separated by capabilities, seccomp, namespaces or cgroups. None exist.
+- Processes in the guest are not separated by seccomp, namespaces or cgroups. None exist. Capabilities have no file capabilities or user namespaces behind them, and an operation Linux splits over several checks may ask for one capability here.
 - A guest process running as root can do anything in the guest, including reading and writing the agent link and every device (device nodes are world-writable).
 - The kernel is one address space with one big lock around almost all of it, written in C, about 37,700 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
 - Side channels, resource exhaustion by the guest (a guest can use all the CPU and memory it was given), and denial of service against the gateway by a hostile guest are not defended against beyond a few caps. A hostile guest can make recordings fail to replay.

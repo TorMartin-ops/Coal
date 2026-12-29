@@ -13,13 +13,16 @@ extern int host_disk_rw(unsigned long lba, void *buf, unsigned long nsec, int wr
 extern int host_disk_flush(void);
 
 static disk_t g_disk;
-static pcb_t g_proc;
+static pcb_t g_proc = { .caps = { .effective = CAP_ALL } };
 static tgroup_t g_tg;
 static struct fs_info g_fs;
 #define MAXF 64
 static file_t *g_files[MAXF];
 
 pcb_t *get_current_process(void) { return &g_proc; }
+bool capable(int cap) { (void)cap; return true; }
+bool cred_in_group(uint32_t gid) { return !gid; }
+bool cred_has_group(const struct pcb *p, uint32_t gid) { (void)p; (void)gid; return false; }
 void ext2_debug_start(struct ext2_sb_info *sbi) { (void)sbi; }
 void signal_send(struct pcb *p, int sig) { (void)p; (void)sig; }
 void signal_send_thread(struct pcb *p, int sig) { (void)p; (void)sig; }

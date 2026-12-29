@@ -1,0 +1,50 @@
+@@BEGIN
+readers.txt 0:1601 640
+others.txt 0:1602 640
+== root
+uid=0(root) gid=0(root) groups=0(root)
+== runuser
+uid=1500(worker) gid=1500(worker) groups=1500(worker),1600(builders),1601(readers)
+secret
+cat: others.txt: Permission denied
+bash: line 1: readers.txt: Permission denied
+worker
+1500 1600 1601
+Uid:	1500	1500	1500	1500
+Gid:	1500	1500	1500	1500
+Groups:	1500 1600 1601 
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+== su
+uid=1500(worker) gid=1500(worker) groups=1500(worker),1600(builders),1601(readers)
+cat: others.txt: Permission denied
+rc 1
+/tmp
+worker
+== setpriv
+uid=1500(worker) gid=1500(worker) groups=1500(worker),1600(builders),1601(readers)
+secret
+test -r 0
+cat: readers.txt: Permission denied
+uid: 1500
+euid: 1500
+gid: 1500
+egid: 1500
+Supplementary groups: 7,1601
+no_new_privs: 0
+Inheritable capabilities: [none]
+Ambient capabilities: [none]
+Capability bounding set: [none]
+Securebits: [none]
+Parent death signal: [none]
+== capsh
+chown: changing ownership of 'mine': Operation not permitted
+rc 0
+cat: mine: Permission denied
+has cap_chown
+== python
+[]
+uid=1500(worker) gid=1500(worker) groups=1500(worker),9,1602(others)
+[1500, 1600, 1601] True False
+setgroups: Operation not permitted
+@@END 6

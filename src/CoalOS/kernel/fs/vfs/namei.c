@@ -16,27 +16,29 @@ struct path vfs_root;
 
 uint32_t fs_uid(void) { pcb_t *p = get_current_process(); return p ? p->uid[1] : 0; }
 uint32_t fs_gid(void) { pcb_t *p = get_current_process(); return p ? p->gid[1] : 0; }
-bool fs_is_root(void) { return fs_uid() == 0; }
 
-int inode_permission_as(const struct inode *i, int mask, uint32_t uid, uint32_t gid) {
+int inode_permission_as(const struct inode *i, int mask, uint32_t uid, uint32_t gid, uint64_t caps) {
     uint32_t mode = i->mode;
 
     if (i->sb->flags & SB_PERMISSIVE) return 0;
     if ((mask & MAY_WRITE) && (i->sb->flags & SB_RDONLY) && (S_ISREG(mode) || S_ISDIR(mode) || S_ISLNK(mode))) return -EROFS;
-    if (uid == 0) {                                     /* privileged: everything but executing a file without any x bit */
-        if ((mask & MAY_EXEC) && !S_ISDIR(mode) && !(mode & 0111)) return -EACCES;
-        return 0;
-    }
-    uint32_t bits = uid == i->uid ? mode >> 6 : gid == i->gid ? mode >> 3 : mode;
-    return (mask & ~(int)bits & 7) ? -EACCES : 0;
+    const pcb_t *p = get_current_process();
+    uint32_t bits = uid == i->uid ? mode >> 6 : gid == i->gid || (p && cred_has_group(p, i->gid)) ? mode >> 3 : mode;
+    if (!(mask & ~(int)bits & 7)) return 0;
+    if ((caps & CAP_BIT(CAP_DAC_READ_SEARCH)) && (S_ISDIR(mode) ? !(mask & MAY_WRITE) : !(mask & (MAY_WRITE | MAY_EXEC)))) return 0;
+    if ((caps & CAP_BIT(CAP_DAC_OVERRIDE)) && (S_ISDIR(mode) || !(mask & MAY_EXEC) || (mode & 0111))) return 0;     /* not a file without any x bit */
+    return -EACCES;
 }
 
-int inode_permission(const struct inode *i, int mask) { return inode_permission_as(i, mask, fs_uid(), fs_gid()); }
+uint64_t fs_caps(void) { pcb_t *p = get_current_process(); return p ? p->caps.effective : CAP_ALL; }
+
+int inode_permission(const struct inode *i, int mask) { return inode_permission_as(i, mask, fs_uid(), fs_gid(), fs_caps()); }
 
 int inode_permission_real(const struct inode *i, int mask) {
     pcb_t *p = get_current_process();
 
-    return inode_permission_as(i, mask, p ? p->uid[0] : 0, p ? p->gid[0] : 0);
+    /* access(2) asks for the real user: root has what it is permitted, anyone else nothing */
+    return inode_permission_as(i, mask, p ? p->uid[0] : 0, p ? p->gid[0] : 0, !p ? CAP_ALL : p->uid[0] ? 0 : p->caps.permitted);
 }
 
 /* ---- mounts ------------------------------------------------------------------ */

@@ -110,6 +110,7 @@ static long do_openat(int dirfd, uintptr_t upath, uint32_t flags, uint32_t mode)
         kfree(name);
         return procfs_fd_reopen(nfd, flags, mode);
     }
+    if (!rc && !(flags & O_NOFOLLOW)) procfs_follow_exe(name, PATH_MAX_SYS);
     if (!rc) rc = base_get(dirfd, name, &b);
     if (!rc) {
         rc = vfs_open_at(b.start, name, (int)(flags & ~(uint32_t)O_CLOEXEC), mode & 07777, &f);
@@ -742,7 +743,7 @@ long sc_linkat(int olddirfd, uintptr_t oldpath, int newdirfd, uintptr_t newpath,
     if (!on[0]) {                                   /* AT_EMPTY_PATH: the file behind the descriptor (Linux asks for a capability) */
         sys_file_t *sf = olddirfd == AT_FDCWD ? NULL : sys_file_get(olddirfd);
 
-        rc = !fs_is_root() ? -ENOENT : olddirfd == AT_FDCWD ? -ENOENT : !sf ? -EBADF : sf->vfs_file->path.dentry ? 0 : -ENOENT;
+        rc = !capable(CAP_DAC_READ_SEARCH) ? -ENOENT : olddirfd == AT_FDCWD ? -ENOENT : !sf ? -EBADF : sf->vfs_file->path.dentry ? 0 : -ENOENT;
         if (!rc) rc = base_get(newdirfd, nn, &nb);
         if (!rc) {
             rc = vfs_link_at(&sf->vfs_file->path, "", nb.start, nn, false);
@@ -1020,7 +1021,7 @@ long sc_mount(uintptr_t source, uintptr_t target, uintptr_t fstype, uintptr_t fl
     int err;
 
     (void)flags;
-    if (!fs_is_root()) return -EPERM;
+    if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     err = fstype ? 0 : -EINVAL;
     if (!err) err = copy_path_from_user((const char *)fstype, fs, sizeof(fs));
     if (!err && data) {
@@ -1054,7 +1055,7 @@ long sc_umount2(uintptr_t target, uint32_t flags) {
     int err;
 
     (void)flags;
-    if (!fs_is_root()) return -EPERM;
+    if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     err = getname(target, false, &tname);
     if (err) return err;
     abs = kmalloc(PATH_MAX_SYS);
@@ -1132,6 +1133,7 @@ long sc_faccessat2(int dirfd, uintptr_t path, uint32_t mode, uint32_t flags) {
         sys_file_put(sf);
         return 0;
     }
+    if (follow(flags)) procfs_follow_exe(name, PATH_MAX_SYS);
     rc = base_get(dirfd, name, &b);
     if (!rc) {
         rc = vfs_access_at(b.start, name, (int)mode, follow(flags), (flags & AT_EACCESS) != 0);

@@ -1,0 +1,21 @@
+# What the PostgreSQL workload opens (from strace of w_postgres.sh on the host), besides the programs and the libraries found by ldd.
+/usr/lib/postgresql/16/bin/initdb
+/usr/lib/postgresql/16/bin/pg_ctl
+/usr/lib/postgresql/16/bin/postgres
+/usr/lib/postgresql/16/bin/psql
+/usr/lib/postgresql/16/lib/dict_snowball.so
+/usr/lib/postgresql/16/lib/plpgsql.so
+/usr/share/postgresql/16/extension/plpgsql--1.0.sql
+/usr/share/postgresql/16/extension/plpgsql.control
+/usr/share/postgresql/16/information_schema.sql
+/usr/share/postgresql/16/pg_hba.conf.sample
+/usr/share/postgresql/16/pg_ident.conf.sample
+/usr/share/postgresql/16/postgres.bki
+/usr/share/postgresql/16/postgresql.conf.sample
+/usr/share/postgresql/16/snowball_create.sql
+/usr/share/postgresql/16/sql_features.txt
+/usr/share/postgresql/16/system_constraints.sql
+/usr/share/postgresql/16/system_functions.sql
+/usr/share/postgresql/16/system_views.sql
+/usr/share/postgresql/16/timezonesets/Default
+/usr/share/zoneinfo/UTC

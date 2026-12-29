@@ -29,14 +29,15 @@ bool udp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
         dhcp_input(data, dlen);
         return true;
     }
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (s && s->type == SOCK_DGRAM && s->lport == dport && (!s->laddr || s->laddr == dst)) {
-            sock_queue_dgram(s, src, ntohs(u->sport), data, dlen);
-            return true;
-        }
+    struct sock *to = NULL;                     /* a connected socket hears its peer only, and is preferred for it */
+    for_each_sock(s) {
+        if (s->type != SOCK_DGRAM || s->lport != dport || (s->laddr && s->laddr != dst)) continue;
+        if (s->connected && (s->raddr != src || s->rport != ntohs(u->sport))) continue;
+        if (!to || (s->connected && !to->connected)) to = s;
     }
-    return false;
+    if (!to) return false;
+    sock_queue_dgram(to, src, ntohs(u->sport), data, dlen);
+    return true;
 }
 
 int udp_send(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const void *data, size_t len) {

@@ -40,6 +40,9 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 25 | mremap | `sc_mremap` | private anonymous memory; growing may move the pages; `MREMAP_FIXED` is `ENOSYS` |
 | 26 | msync | `sc_msync` | argument checks only; nothing is shared file-backed |
 | 28 | madvise | `sc_madvise` | `MADV_DONTNEED` zeroes private anonymous pages; other advice is checked and ignored |
+| 29 | shmget | `sc_shmget` | the segment is an unnamed file on `/dev/shm`; no huge pages |
+| 30 | shmat | `sc_shmat` | `SHM_RDONLY`, `SHM_RND`, `SHM_REMAP`, `SHM_EXEC` |
+| 31 | shmctl | `sc_shmctl` | `IPC_STAT`, `IPC_SET`, `IPC_RMID`, `IPC_INFO`, `SHM_INFO`, `SHM_STAT`, `SHM_LOCK`, `SHM_UNLOCK` (only the mark) |
 | 32 | dup | `sc_dup` |  |
 | 33 | dup2 | `sc_dup2` |  |
 | 34 | pause | `sc_pause` |  |
@@ -72,6 +75,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 61 | wait4 | `sc_wait4` |  |
 | 62 | kill | `sc_kill` |  |
 | 63 | uname | `sc_uname` |  |
+| 67 | shmdt | `sc_shmdt` |  |
 | 72 | fcntl | `sc_fcntl` |  |
 | 73 | flock | `sc_flock` | whole-file locks, deadlock free, released with the open file description |
 | 74 | fsync | `sc_fsync` | writes the file's data and metadata to disk |
@@ -108,8 +112,12 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 110 | getppid | `sc_getppid` |  |
 | 111 | getpgrp | `sc_getpgrp` |  |
 | 112 | setsid | `sc_setsid` |  |
+| 115 | getgroups | `sc_getgroups` | sorted, as `setgroups` stored them |
+| 116 | setgroups | `sc_setgroups` | `CAP_SETGID`; at most 65536 |
 | 121 | getpgid | `sc_getpgid` |  |
 | 124 | getsid | `sc_getsid` |  |
+| 125 | capget | `sc_capget` | versions 1 to 3 |
+| 126 | capset | `sc_capset` | own thread only |
 | 127 | rt_sigpending | `sc_rt_sigpending` |  |
 | 128 | rt_sigtimedwait | `sc_rt_sigtimedwait` | `siginfo` carries the signal number only |
 | 130 | rt_sigsuspend | `sc_rt_sigsuspend` |  |
@@ -131,9 +139,9 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 150 | munlock | `sc_munlock` |  |
 | 151 | mlockall | `sc_mlockall` |  |
 | 152 | munlockall | `sc_munlockall` |  |
-| 157 | prctl | `sc_prctl` | `PR_SET/GET_PDEATHSIG`, `SET/GET_NAME`, `SET/GET_NO_NEW_PRIVS`, `SET/GET_DUMPABLE`, timer slack, child subreaper (accepted); others `EINVAL` |
+| 157 | prctl | `sc_prctl` | `PR_SET/GET_PDEATHSIG`, `SET/GET_NAME`, `SET/GET_NO_NEW_PRIVS`, `SET/GET_DUMPABLE`, timer slack, child subreaper (accepted), `CAPBSET_READ/DROP`, `SET/GET_KEEPCAPS`, `GET_SECUREBITS`, `CAP_AMBIENT`; others `EINVAL` |
 | 158 | arch_prctl | `sc_arch_prctl` | ARCH_SET_FS/GET_FS/SET_GS/GET_GS |
-| 160 | setrlimit | `sc_setrlimit` | CPU, AS, NPROC, NOFILE and FSIZE enforced (see below) |
+| 160 | setrlimit | `sc_setrlimit` | CPU, AS, NPROC, NOFILE, FSIZE, STACK and NICE enforced (see below) |
 | 162 | sync | `sc_sync` |  |
 | 165 | mount | `sc_mount` | types `fat` (device `hdb`..`hdd` or `/dev/hdX`) and `procfs` |
 | 166 | umount2 | `sc_umount2` |  |
@@ -186,8 +194,10 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 293 | pipe2 | `sc_pipe2` |  |
 | 295 | preadv | `sc_preadv` |  |
 | 296 | pwritev | `sc_pwritev` |  |
+| 299 | recvmmsg | `sc_recvmmsg` | the timeout is looked at after each message, as on Linux |
 | 302 | prlimit64 | `sc_prlimit64` | any process; 64-bit values |
 | 306 | syncfs | `sc_syncfs` |  |
+| 307 | sendmmsg | `sc_sendmmsg` |  |
 | 316 | renameat2 | `sc_renameat2` | RENAME_NOREPLACE and RENAME_EXCHANGE on tmpfs |
 | 318 | getrandom | `sc_getrandom` | RDRAND, else a TSC-seeded generator |
 | 326 | copy_file_range | `sc_copy_file_range` | in-kernel copy, same or different file systems |
@@ -205,18 +215,20 @@ Behaviour worth knowing:
 - Resource limits: `RLIMIT_CPU` (SIGXCPU at the soft limit, repeated every second, SIGKILL at the
   hard limit; counted per process in timer ticks, children start at zero), `RLIMIT_AS` (`mmap` and
   `brk` fail with `ENOMEM`; the stack is not counted) and `RLIMIT_NPROC` (`fork` fails with `EAGAIN`;
-  there is one user, so the limit applies to every process in the system). Other resources read as
-  unlimited and `setrlimit` on them returns `EINVAL`. A hard limit cannot be raised (`EPERM`). Limits
+  the limit applies to every process in the system), `RLIMIT_STACK` (up to 8 MiB) and `RLIMIT_NICE`. `MEMLOCK`, `LOCKS`,
+  `SIGPENDING`, `MSGQUEUE`, `RTPRIO`, `RTTIME` and `CORE` are kept without an effect, as Coal has nothing they could limit.
+  `DATA` and `RSS` are not enforced: they read as unlimited, and setting them to anything else is `EINVAL`. A hard limit cannot be
+  raised (`EPERM`), not by root either: `CAP_SYS_RESOURCE` is not among root's capabilities. Limits
   that stopped a process are listed in `RlimitHits` of `/proc/<pid>/status` and are merged into the
   parent when the process exits, so the parent can read them from the zombie before it reaps it.
 - A process whose parent exits sends it `SIGCHLD` (ignored by default). A parent with a handler
   therefore wakes from `poll` with `EINTR` when a child dies.
-  the item at the next scan. Nesting an epoll in an epoll is `EINVAL`.
+  the item at the next scan. An epoll set in an epoll set works up to four levels deep; deeper, or in a loop, is `ELOOP`.
 - Signals: handlers, `sa_mask`, `SA_RESETHAND`, `SA_NODEFER`, `SA_RESTORER` and
   `SA_RESTART` work; delivery happens on return from system calls and interrupts.
   `SIGSTOP`/`SIGTSTP` have no effect (no job control stop).
 - `SA_RESTART`: `read`, `write`, `readv`, `writev`, `wait4`/`waitpid`, `accept4`, `sendto`,
-  `sendmsg`, `recvfrom` and `recvmsg` interrupted by such a handler are re-executed after
+  `sendmsg`, `sendmmsg`, `recvfrom`, `recvmsg` and `recvmmsg` interrupted by such a handler are re-executed after
   `sigreturn`; `poll`, `select`, `pselect6`, `nanosleep` and `connect` always
   return `EINTR`, as on Linux. Sockets with `SO_RCVTIMEO` restart with the full timeout.
 - The x87 and SSE state is per process (lazy switching); a signal frame carries it in
@@ -241,15 +253,19 @@ Behaviour worth knowing:
   `size=`, default half of physical memory; `ENOSPC` beyond), `/` is ext2 (FAT16 with `rootfstype=fat`). Path resolution is iterative with at most
   40 symbolic links (`ELOOP`), honours trailing slashes (`ENOTDIR`) and `O_NOFOLLOW`, `O_DIRECTORY`, `O_PATH`,
   `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH` and `AT_FDCWD`. Permission checks use the owner, group and mode of the inode, the
-  sticky bit and `S_ISGID` directories; root bypasses them. `getdents64` returns `d_type`.
+  sticky bit and `S_ISGID` directories, supplementary groups included; `CAP_DAC_OVERRIDE` and its relatives bypass them. `getdents64` returns `d_type`.
 - `RLIMIT_NOFILE` bounds the descriptor table (it grows on demand, `EMFILE`); `RLIMIT_FSIZE` limits the size a
   write, `truncate` or `fallocate` can produce (`SIGXFSZ`, then `EFBIG`).
 - `fcntl` locks: `flock`, POSIX record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`; released when the process closes
   any descriptor of the file) and open-file-description locks (`F_OFD_*`). Blocking requests detect deadlock
   (`EDEADLK`).
 - Networking: `127.0.0.0/8` and the own address are looped back without a NIC (interface `lo`,
-  16-packet queue, UDP overflow is dropped); a connected UDP socket sees `ECONNREFUSED` once
-  after an ICMP port unreachable.
+  32-packet queue, UDP overflow is dropped); a connected UDP socket sees `ECONNREFUSED` once
+  after an ICMP port unreachable. With `IP_RECVERR` an unconnected one does too, unreachable nets and hosts are errors as well, and
+  `recvmsg(MSG_ERRQUEUE)` gives the datagram, its destination and the ICMP error (`struct sock_extended_err`), at most 16 waiting.
+- Credentials (`kernel/process/cred.c`): real, effective and saved ids, supplementary groups and the five capability sets belong to a
+  thread and follow capabilities(7) through `set*id`, fork and `execve`. There are no file capabilities, setuid programs or namespaces.
+- `/proc/self/exe` and `/proc/<pid>/exe` are links to the program for `readlink`, `stat`, `open`, `access` and `execve`.
 - `poll` asks each driver (tty, pipe, serial) for readiness and sleeps until an
   event or the timeout. Regular files are always ready.
 - `mmap` maps anonymous memory and regular files (shared and private, through the per-inode page cache described in ARCHITECTURE.md; `MAP_FIXED` included); `brk` grows the heap. `mprotect`

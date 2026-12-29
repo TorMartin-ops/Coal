@@ -5,14 +5,14 @@ syscalls it used are compared by name with Coal's table (`kernel/cpu/syscall.c`,
 Workloads start through `sh -c`, as an agent runs them, so the shell's own calls count too.
 To regenerate: `tools/harness/syscall_gap.py --collect /tmp/gap-logs --markdown docs/compat/syscall-gap.md`.
 
-Coal implements 215 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
+Coal implements 225 syscalls by this count. A name in the table can still fail for some arguments; see the last section.
 
 ## Workloads
 
 | Workload | Syscalls used | Missing | Coverage |
 | --- | ---: | ---: | ---: |
 | python3-c | 43 | 1 | 97.7% |
-| node-e | 51 | 4 | 92.2% |
+| node-e | 51 | 3 | 94.1% |
 | gcc-hello | 44 | 1 | 97.7% |
 | git-init-commit-log | 89 | 5 | 94.4% |
 | pytest-tiny | 51 | 1 | 98.0% |
@@ -22,22 +22,21 @@ Coal implements 215 syscalls by this count. A name in the table can still fail f
 
 | # | Syscall | Workloads | Calls | Needed by |
 | ---: | --- | ---: | ---: | --- |
-| 1 | `rseq` | 6/6 | 60 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
-| 2 | `capget` | 1/6 | 15 | node-e |
-| 3 | `io_uring_enter` | 1/6 | 3 | node-e |
-| 4 | `io_uring_setup` | 1/6 | 3 | node-e |
-| 5 | `waitid` | 1/6 | 3 | git-init-commit-log |
-| 6 | `fadvise64` | 1/6 | 2 | git-init-commit-log |
-| 7 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
-| 8 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
+| 1 | `rseq` | 6/6 | 61 | python3-c, node-e, gcc-hello, git-init-commit-log, pytest-tiny, make-j |
+| 2 | `io_uring_enter` | 1/6 | 3 | node-e |
+| 3 | `io_uring_setup` | 1/6 | 3 | node-e |
+| 4 | `waitid` | 1/6 | 3 | git-init-commit-log |
+| 5 | `fadvise64` | 1/6 | 2 | git-init-commit-log |
+| 6 | `pidfd_open` | 1/6 | 1 | git-init-commit-log |
+| 7 | `pidfd_send_signal` | 1/6 | 1 | git-init-commit-log |
 
 ## In the table but incomplete
 
 These return `-ENOSYS` for some arguments, so a workload using them can still fail:
 
-- `chroot`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
-- `clock_settime`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
+- `chroot`: `return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;`
+- `clock_settime`: `return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;`
 - `mremap`: `if (flags & MREMAP_FIXED) return -ENOSYS;`
-- `setdomainname`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
-- `sethostname`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
-- `settimeofday`: `return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;`
+- `setdomainname`: `return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;`
+- `sethostname`: `return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;`
+- `settimeofday`: `return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;`

@@ -437,7 +437,6 @@ int xattr_each(struct inode *i, int (*fn)(void *ctx, const char *name, const voi
 
 int  inode_permission(const struct inode *i, int mask);
 int  inode_permission_real(const struct inode *i, int mask);       /* with the real ids, for access(2) */
-bool fs_is_root(void);                                             /* the caller is privileged */
 uint32_t fs_uid(void);
 uint32_t fs_gid(void);
 void follow_up(struct path *p);                                    /* one step towards the root, crossing mounts */

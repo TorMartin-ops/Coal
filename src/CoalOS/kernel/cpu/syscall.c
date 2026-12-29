@@ -59,6 +59,10 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_SELECT]            = SC(sc_select),
     [SYS_SCHED_YIELD]       = SC(sc_sched_yield),
     [SYS_MADVISE]           = SC(sc_madvise),
+    [SYS_SHMGET]            = SC(sc_shmget),
+    [SYS_SHMAT]             = SC(sc_shmat),
+    [SYS_SHMCTL]            = SC(sc_shmctl),
+    [SYS_SHMDT]             = SC(sc_shmdt),
     [SYS_DUP]               = SC(sc_dup),
     [SYS_DUP2]              = SC(sc_dup2),
     [SYS_DUP3]              = SC(sc_dup3),
@@ -71,6 +75,8 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_RECVFROM]          = SC(sc_recvfrom),
     [SYS_SENDMSG]           = SC(sc_sendmsg),
     [SYS_RECVMSG]           = SC(sc_recvmsg),
+    [SYS_SENDMMSG]          = SC(sc_sendmmsg),
+    [SYS_RECVMMSG]          = SC(sc_recvmmsg),
     [SYS_SHUTDOWN]          = SC(sc_shutdown),
     [SYS_BIND]              = SC(sc_bind),
     [SYS_LISTEN]            = SC(sc_listen),
@@ -118,6 +124,10 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_GETEGID]           = SC(sc_getegid),
     [SYS_SETUID]            = SC(sc_setuid),
     [SYS_SETGID]            = SC(sc_setgid),
+    [SYS_CAPGET]            = SC(sc_capget),
+    [SYS_CAPSET]            = SC(sc_capset),
+    [SYS_GETGROUPS]         = SC(sc_getgroups),
+    [SYS_SETGROUPS]         = SC(sc_setgroups),
     [SYS_SETREUID]          = SC(sc_setreuid),
     [SYS_SETREGID]          = SC(sc_setregid),
     [SYS_SETRESUID]         = SC(sc_setresuid),
@@ -255,6 +265,7 @@ static bool restartable(uint32_t nr) {
     switch (nr) {
     case SYS_READ: case SYS_WRITE: case SYS_READV: case SYS_WRITEV: case SYS_WAIT4:
     case SYS_ACCEPT: case SYS_ACCEPT4: case SYS_SENDTO: case SYS_SENDMSG: case SYS_RECVFROM: case SYS_RECVMSG:
+    case SYS_SENDMMSG: case SYS_RECVMMSG:
         return true;
     default:
         return false;
