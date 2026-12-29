@@ -48,8 +48,8 @@
 #define IP_RECVERR      11
 #define SO_EE_ORIGIN_ICMP 2
 
-#define NET_MAX_SOCKS   64
-#define BACKLOG_MAX     32
+#define NET_MAX_SOCKS   8192            /* sockets of all kinds but AF_UNIX, a bound on kernel memory; descriptors run out first */
+#define BACKLOG_MAX     4096            /* Linux: net.core.somaxconn */
 #define DGRAM_QUEUE_MAX 16
 
 /** The Linux sockaddr_in: port and address in network byte order. */
@@ -108,14 +108,17 @@ struct sock {
     const struct sock_ops *ops;             /* non-NULL: a protocol outside AF_INET */
     void *pdata;                            /* its state */
     struct tcp_conn *tcp;
-    struct tcp_conn *accq[BACKLOG_MAX];     /* established, not yet accepted */
-    uint8_t  acc_n, backlog;
+    struct tcp_conn *acc_head, *acc_tail;   /* listener: established, not yet accepted, oldest first (tcp.c links them) */
+    uint32_t acc_n, backlog;
+    struct sock *next, *prev;               /* net_socks */
     struct dgram *rxq, *rxq_tail;
     struct dgram *errq;                     /* oldest first */
     uint8_t  rxq_n, errq_n;
 };
 
-extern struct sock *net_socks[NET_MAX_SOCKS];
+/** Every socket but the AF_UNIX ones, oldest first; interrupts off. */
+extern struct sock *net_socks;
+#define for_each_sock(s) for (struct sock *s = net_socks; s; s = s->next)
 
 /* Descriptor level API used by the system call layer */
 int  sock_create(int domain, int type, int protocol);          /* new descriptor */

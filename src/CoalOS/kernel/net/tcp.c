@@ -29,11 +29,15 @@
 #include <kernel/net/tcp.h>
 #include <kernel/net/socket.h>
 #include <kernel/memory/kmalloc.h>
+#include <kernel/memory/buddy.h>
+#include <kernel/memory/paging.h>
 #include <kernel/cpu/linux_abi.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
 
-#define MAX_CONNS       64
+#define MAX_CONNS       8192                /* a bound on kernel memory with the one on the buffers */
+#define CONN_BUCKETS    256                 /* hash of the ports and the peer address; power of two */
+#define BUF_SHARE       4                   /* the buffers of all connections together take at most this part of memory */
 #define OOO_MAX         4                   /* out-of-order ranges kept per connection */
 #define BUF_SIZE        16384u              /* send buffer, and the receive buffer a connection starts with; power of two */
 #define RX_MAX          65536u              /* the receive buffer grows to this much (power of two) */
@@ -81,7 +85,9 @@ struct seg {
 enum timer_kind { T_RTO, T_PTO, T_REO };
 
 struct tcp_conn {
-    bool     used;
+    struct tcp_conn *all_next;          /* every conn ever made; the memory is reused, never freed */
+    bool     used, hashed, queued;      /* queued: waiting for accept on parent */
+    struct tcp_conn *hnext, *acc_next;
     uint8_t  state;
     bool     fin_queued, fin_sent, fin_rcvd, ack_now, rtx_on;
     bool     in_recovery, tlp_done, rack_valid, reo_on, nodelay, dack_on;
@@ -97,16 +103,52 @@ struct tcp_conn {
     uint32_t recover;                   /* snd_nxt when the current loss recovery began */
     uint32_t dack_at, unacked;          /* delayed ACK deadline; bytes received since the last ACK we sent */
     uint32_t rack_ts, rack_end, rack_rtt, reo_due;   /* newest delivered segment: transmit time, end; RTT of the latest sample */
-    struct seg *segs;                   /* ring of SEG_MAX records, oldest first */
+    struct seg *segs;                   /* ring of SEG_MAX records, oldest first; with tx */
     uint8_t  seg_head, seg_n;
     struct { uint32_t seq, len; } ooo[OOO_MAX];  /* ranges past rcv_nxt, already stored in rx */
     uint8_t  ooo_n;
-    uint8_t *tx, *rx;
+    uint8_t *tx, *rx;                   /* made by the first data in that direction (need_tx, need_rx) */
     uint32_t tx_start, tx_len, rx_start, rx_len, rx_size;
     bool     rx_read;                   /* the application has read since the buffer last grew */
 };
 
-static struct tcp_conn conns[MAX_CONNS];
+static struct tcp_conn *conns;                          /* linked by all_next: the used ones and the free ones */
+static unsigned conns_n;
+static struct tcp_conn *buckets[CONN_BUCKETS];
+#define for_each_conn(c) for (struct tcp_conn *c = conns; c; c = c->all_next)
+
+static struct tcp_conn **bucket(uint32_t rip, uint16_t lport, uint16_t rport) {
+    uint32_t h = (rip ^ (uint32_t)lport << 16 ^ rport) * 2654435761u;
+    return &buckets[h >> 24 & (CONN_BUCKETS - 1)];
+}
+
+static void hash_add(struct tcp_conn *c) {
+    struct tcp_conn **b = bucket(c->rip, c->lport, c->rport);
+    c->hnext = *b;
+    *b = c;
+    c->hashed = true;
+}
+
+static void hash_del(struct tcp_conn *c) {
+    if (!c->hashed) return;
+    struct tcp_conn **pp = bucket(c->rip, c->lport, c->rport);
+    while (*pp != c) pp = &(*pp)->hnext;
+    *pp = c->hnext;
+    c->hashed = false;
+}
+
+static struct tcp_conn *conn_find(uint32_t rip, uint16_t lport, uint16_t rport) {
+    struct tcp_conn *c = *bucket(rip, lport, rport);
+    while (c && !(c->state != TCP_CLOSED && c->lport == lport && c->rport == rport && c->rip == rip)) c = c->hnext;
+    return c;
+}
+
+bool tcp_port_busy(uint16_t port) {
+    for_each_conn(c)
+        if (c->used && c->lport == port) return true;
+    return false;
+}
+
 /* RFC 6528 in spirit: a clock that ticks every 4 us plus a per-connection value from the CSPRNG, so one connection's
  * sequence numbers say nothing about the next one's. */
 static uint32_t new_iss(void) {
@@ -139,18 +181,76 @@ static void wake_owner(const struct tcp_conn *c) {
 
 static uint32_t rx_extra;                               /* receive buffer bytes above BUF_SIZE, all connections */
 
-static void release(struct tcp_conn *c) {
-    if (c->rx) rx_extra -= c->rx_size - BUF_SIZE;
+static size_t buf_bytes;                                /* tx, rx (BUF_SIZE of it) and segs of all connections */
+
+static bool buf_room(size_t n) { return buf_bytes + n <= (buddy_total_pages(ZONE_LOW) + buddy_total_pages(ZONE_HIGH)) / BUF_SHARE * PAGE_SIZE; }
+
+/* A connection without data has no buffers: thousands can wait idle, or in TIME_WAIT, for the price of their structs. */
+static bool need_rx(struct tcp_conn *c) {
+    if (!c->rx && buf_room(BUF_SIZE) && (c->rx = kmalloc(BUF_SIZE))) buf_bytes += BUF_SIZE;
+    return c->rx;
+}
+
+static bool need_tx(struct tcp_conn *c) {
+    if (c->tx) return true;
+    if (!buf_room(BUF_SIZE)) return false;
+    c->tx = kmalloc(BUF_SIZE);
+    c->segs = kmalloc(SEG_MAX * sizeof(struct seg));
+    if (c->tx && c->segs) { buf_bytes += BUF_SIZE; return true; }
+    kfree(c->tx);
+    kfree(c->segs);
+    c->tx = NULL;
+    c->segs = NULL;
+    return false;
+}
+
+static void drop_buffers(struct tcp_conn *c) {
+    if (c->rx) { rx_extra -= c->rx_size - BUF_SIZE; buf_bytes -= BUF_SIZE; }
+    if (c->tx) buf_bytes -= BUF_SIZE;
     kfree(c->tx);
     kfree(c->rx);
     kfree(c->segs);
-    memset(c, 0, sizeof(*c));
+    c->tx = c->rx = NULL;
+    c->segs = NULL;
+    c->rx_size = BUF_SIZE;
+    c->tx_len = c->rx_len = 0;
+    c->seg_n = c->ooo_n = 0;
 }
 
-static bool queued(const struct tcp_conn *c) {
-    for (unsigned i = 0; i < c->parent->acc_n; i++)
-        if (c->parent->accq[i] == c) return true;
-    return false;
+static void acc_remove(struct tcp_conn *c) {
+    if (!c->queued) return;
+    struct sock *l = c->parent;
+    struct tcp_conn **pp = &l->acc_head, *prev = NULL;
+
+    while (*pp != c) { prev = *pp; pp = &prev->acc_next; }
+    *pp = c->acc_next;
+    if (l->acc_tail == c) l->acc_tail = prev;
+    l->acc_n--;
+    c->queued = false;
+}
+
+static void acc_add(struct sock *l, struct tcp_conn *c) {
+    c->acc_next = NULL;
+    c->queued = true;
+    if (l->acc_n++) l->acc_tail->acc_next = c; else l->acc_head = c;
+    l->acc_tail = c;
+}
+
+struct tcp_conn *tcp_dequeue(struct sock *l) {
+    struct tcp_conn *c = l->acc_head;
+    acc_remove(c);
+    c->parent = NULL;
+    return c;
+}
+
+static void release(struct tcp_conn *c) {
+    struct tcp_conn *next = c->all_next;
+
+    hash_del(c);
+    acc_remove(c);
+    drop_buffers(c);
+    memset(c, 0, sizeof(*c));
+    c->all_next = next;
 }
 
 /* The connection is over: wake the owner and free it unless a socket still reads its state. */
@@ -159,7 +259,7 @@ static void finish(struct tcp_conn *c, int err) {
     c->rtx_on = false;
     if (err && !c->err) c->err = err;
     wake_owner(c);
-    if (orphan(c) || (c->parent && !queued(c))) release(c);      /* nobody can reach it any more */
+    if (orphan(c) || (c->parent && !c->queued)) release(c);      /* nobody can reach it any more */
 }
 
 static void arm(struct tcp_conn *c, uint32_t ms) {
@@ -444,8 +544,7 @@ static void timeout(struct tcp_conn *c) {
 uint32_t tcp_tick(void) {
     uint32_t now = net_now(), next = 0;
 
-    for (int i = 0; i < MAX_CONNS; i++) {
-        struct tcp_conn *c = &conns[i];
+    for_each_conn(c) {
         if (!c->used) continue;
         if (c->dack_on) {
             if ((int32_t)(now - c->dack_at) >= 0) {
@@ -565,7 +664,7 @@ static void established(struct tcp_conn *c) {
     c->quick_acks = QUICK_ACKS;
     c->cwnd = 4u * c->mss;
     c->ssthresh = 65535;
-    if (c->parent && c->parent->acc_n < BACKLOG_MAX) c->parent->accq[c->parent->acc_n++] = c;
+    if (c->parent) acc_add(c->parent, c);
     wake_owner(c);
 }
 
@@ -625,13 +724,12 @@ static void new_connection(struct sock *l, uint32_t src, uint32_t dst, const str
     unsigned pending = l->acc_n;
     struct tcp_conn *c = NULL;
 
-    for (int i = 0; i < MAX_CONNS; i++)
-        if (conns[i].used && conns[i].parent == l && conns[i].state == TCP_SYN_RCVD) pending++;
+    for_each_conn(o)
+        if (o->used && o->parent == l && o->state == TCP_SYN_RCVD) pending++;
     if (pending >= l->backlog) {                        /* SYN flood: make room by dropping the oldest half-open */
         struct tcp_conn *old = NULL;
-        for (int i = 0; i < MAX_CONNS; i++)
-            if (conns[i].used && conns[i].parent == l && conns[i].state == TCP_SYN_RCVD &&
-                (!old || SEQ_LT(conns[i].born, old->born))) old = &conns[i];
+        for_each_conn(o)
+            if (o->used && o->parent == l && o->state == TCP_SYN_RCVD && (!old || SEQ_LT(o->born, old->born))) old = o;
         if (!old) return;
         release(old);
     }
@@ -644,6 +742,7 @@ static void new_connection(struct sock *l, uint32_t src, uint32_t dst, const str
     c->laddr = dst;
     c->lport = ntohs(h->dport);
     c->rport = ntohs(h->sport);
+    hash_add(c);
     c->mss = peer_mss(opts, olen);
     c->rcv_nxt = ntohl(h->seq) + 1;
     c->snd_wnd = ntohs(h->win);
@@ -678,8 +777,6 @@ static void rx_grow(struct tcp_conn *c) {
 void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
     const struct tcp_hdr *h = (const struct tcp_hdr *)seg;
     size_t hl;
-    struct tcp_conn *c = NULL;
-
     if (len < sizeof(*h) || (!net_rx_trusted && net_l4_csum(src, dst, IPPROTO_TCP, seg, len) != 0)) return;
     hl = (size_t)(h->off >> 4) * 4;
     if (hl < sizeof(*h) || hl > len) return;
@@ -691,9 +788,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport), win = ntohs(h->win);
     size_t seg_len = dlen + ((flags & SYN) ? 1 : 0) + ((flags & FIN) ? 1 : 0);
 
-    for (int i = 0; i < MAX_CONNS; i++)
-        if (conns[i].used && conns[i].state != TCP_CLOSED && conns[i].lport == dport &&
-            conns[i].rport == sport && conns[i].rip == src) { c = &conns[i]; break; }
+    struct tcp_conn *c = conn_find(src, dport, sport);
 
     if (!c) {
         struct sock *l = (flags & (SYN | ACK | RST)) == SYN ? sock_find_listener(dport, dst) : NULL;
@@ -753,7 +848,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
     } else if (seq != c->rcv_nxt) {                              /* out of order: keep the data, ask for the gap again */
         uint32_t off = seq - c->rcv_nxt;
         if (dlen && !orphan(c) && off <= window(c) && dlen <= window(c) - off &&
-            (c->state == TCP_ESTABLISHED || c->state == TCP_FIN_WAIT1 || c->state == TCP_FIN_WAIT2)) {
+            (c->state == TCP_ESTABLISHED || c->state == TCP_FIN_WAIT1 || c->state == TCP_FIN_WAIT2) && need_rx(c)) {
             ring_put(c->rx, c->rx_size, c->rx_start + c->rx_len + off, data, dlen);
             ooo_add(c, seq, (uint32_t)dlen);
         }
@@ -771,6 +866,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
         return;
     }
     if (dlen > window(c)) { dlen = window(c); fin = false; }
+    if (dlen && receiving && !need_rx(c)) return;               /* no memory: as if the segment had been lost */
     if (dlen && receiving) {
         ring_put(c->rx, c->rx_size, c->rx_start + c->rx_len, data, dlen);
         c->rx_len += (uint32_t)dlen;
@@ -798,36 +894,30 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
     }
     if (dlen || c->fin_rcvd) wake_owner(c);
     output(c);
+    if (c->state == TCP_TIME_WAIT && orphan(c)) drop_buffers(c);
 }
 
 /* ---- API ---------------------------------------------------------------------- */
 
 struct tcp_conn *tcp_open(struct sock *owner) {
-    for (int i = 0; i < MAX_CONNS; i++) {
-        struct tcp_conn *c = &conns[i];
-        if (c->used) continue;
-        c->tx = kmalloc(BUF_SIZE);
-        c->rx = kmalloc(BUF_SIZE);
-        c->rx_size = BUF_SIZE;
-        c->segs = kmalloc(SEG_MAX * sizeof(struct seg));
-        if (!c->tx || !c->rx || !c->segs) {
-            kfree(c->tx);
-            kfree(c->rx);
-            kfree(c->segs);
-            c->tx = c->rx = NULL;
-            c->segs = NULL;
-            return NULL;
-        }
-        c->used = true;
-        c->sock = owner;
-        c->nodelay = owner && owner->nodelay;
-        c->state = TCP_CLOSED;
-        c->mss = MSS_DEFAULT;
-        c->rto = RTO_INIT;
-        c->snd_wnd = 0;
-        return c;
+    struct tcp_conn *c = conns;
+
+    while (c && c->used) c = c->all_next;
+    if (!c) {
+        if (conns_n >= MAX_CONNS || !(c = kmalloc(sizeof(*c)))) return NULL;
+        memset(c, 0, sizeof(*c));
+        c->all_next = conns;
+        conns = c;
+        conns_n++;
     }
-    return NULL;
+    c->used = true;
+    c->rx_size = BUF_SIZE;
+    c->sock = owner;
+    c->nodelay = owner && owner->nodelay;
+    c->state = TCP_CLOSED;
+    c->mss = MSS_DEFAULT;
+    c->rto = RTO_INIT;
+    return c;
 }
 
 int tcp_connect(struct tcp_conn *c, uint32_t addr, uint16_t port, uint16_t lport) {
@@ -835,6 +925,7 @@ int tcp_connect(struct tcp_conn *c, uint32_t addr, uint16_t port, uint16_t lport
     c->laddr = net_src_for(addr);
     c->rport = port;
     c->lport = lport;
+    hash_add(c);
     c->mss = MSS_DEFAULT;
     c->iss = new_iss();
     c->snd_una = c->iss;
@@ -882,14 +973,15 @@ void tcp_close(struct tcp_conn *c) {
         output(c);
     } else if (c->state == TCP_FIN_WAIT2) {
         arm(c, FIN_WAIT2_MS);
+    } else if (c->state == TCP_TIME_WAIT) {
+        drop_buffers(c);
     }
     net_lo_drain();
 }
 
 void tcp_drop_children(struct sock *l) {
-    for (int i = 0; i < MAX_CONNS; i++)
-        if (conns[i].used && conns[i].parent == l) abort_conn(&conns[i]);
-    l->acc_n = 0;
+    for_each_conn(c)
+        if (c->used && c->parent == l) abort_conn(c);
     net_lo_drain();
 }
 
@@ -906,6 +998,7 @@ int tcp_write(struct tcp_conn *c, const void *buf, size_t len) {
     if ((c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) || c->fin_queued) return -EPIPE;
     size_t n = BUF_SIZE - c->tx_len;
     if (n > len) n = len;
+    if (n && !need_tx(c)) return -ENOBUFS;
     if (n) {
         ring_put(c->tx, BUF_SIZE, c->tx_start + c->tx_len, buf, n);
         c->tx_len += (uint32_t)n;

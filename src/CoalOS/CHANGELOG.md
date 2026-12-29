@@ -4,6 +4,9 @@
 
 December 2026, newest first:
 
+- TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
+  buffers with its first data and gives them back in `TIME_WAIT`, segments find their connection by hash, and `listen` takes a backlog of up to
+  4096 (`difftest/corpus`, program `manysock`).
 - System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`), with the attach count through fork, execve and exit. PostgreSQL 16 runs
   (`distro/postgres`).
 - `SIOCGIFCONF`, `SIOCGIFINDEX` and `SIOCGIFNAME` on any socket; `/proc/stat` in Linux's format with the busy and idle time of each CPU.

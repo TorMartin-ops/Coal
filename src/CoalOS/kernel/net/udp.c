@@ -30,9 +30,8 @@ bool udp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
         return true;
     }
     struct sock *to = NULL;                     /* a connected socket hears its peer only, and is preferred for it */
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (!s || s->type != SOCK_DGRAM || s->lport != dport || (s->laddr && s->laddr != dst)) continue;
+    for_each_sock(s) {
+        if (s->type != SOCK_DGRAM || s->lport != dport || (s->laddr && s->laddr != dst)) continue;
         if (s->connected && (s->raddr != src || s->rport != ntohs(u->sport))) continue;
         if (!to || (s->connected && !to->connected)) to = s;
     }

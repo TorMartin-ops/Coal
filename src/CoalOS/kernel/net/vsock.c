@@ -18,6 +18,8 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/lib/string.h>
 
+#define VSOCK_BACKLOG_MAX 32
+
 #define RX_SIZE            65536u        /* power of two */
 #define EPHEMERAL_FIRST    49152u
 #define CONNECT_TIMEOUT_MS 2000u
@@ -37,7 +39,7 @@ typedef struct vsock {
     uint32_t rx_head, rx_tail;           /* free running */
     uint32_t fwd_cnt, last_fwd;          /* bytes the application consumed; the value we last told the peer */
     uint32_t peer_alloc, peer_fwd, tx_cnt;
-    struct vsock *acc[BACKLOG_MAX];      /* connections waiting for accept() */
+    struct vsock *acc[VSOCK_BACKLOG_MAX];      /* connections waiting for accept() */
 } vsock_t;
 
 static vsock_t *g_socks;
@@ -274,7 +276,7 @@ static int vs_listen(struct sock *s, int backlog) {
     if (!rc) {
         v->bound = true;
         v->state = VS_LISTEN;
-        v->backlog = (uint8_t)(backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : backlog);
+        v->backlog = (uint8_t)(backlog < 1 ? 1 : backlog > VSOCK_BACKLOG_MAX ? BACKLOG_MAX : backlog);
     }
     local_irq_restore(irq);
     return rc;

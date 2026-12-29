@@ -39,7 +39,9 @@
 #define IFF_UP_RUNNING  (0x1 | 0x2 | 0x40 | 0x1000)    /* UP BROADCAST RUNNING MULTICAST */
 #define IFF_LO_FLAGS    (0x1 | 0x8 | 0x40)              /* UP LOOPBACK RUNNING */
 
-struct sock *net_socks[NET_MAX_SOCKS];
+struct sock *net_socks;
+static struct sock *socks_tail;
+static unsigned socks_n;
 static uint16_t next_port = EPHEMERAL_FIRST;
 static bool next_port_random;
 
@@ -93,9 +95,8 @@ void icmp_unreachable(uint32_t offender, uint8_t code, const uint8_t *quoted, si
     uint32_t peer = (uint32_t)quoted[16] << 24 | quoted[17] << 16 | quoted[18] << 8 | quoted[19];
     uint16_t lport = (uint16_t)(quoted[hl] << 8 | quoted[hl + 1]), rport = (uint16_t)(quoted[hl + 2] << 8 | quoted[hl + 3]);
 
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (!s || s->type != SOCK_DGRAM || s->lport != lport) continue;
+    for_each_sock(s) {
+        if (s->type != SOCK_DGRAM || s->lport != lport) continue;
         if (s->connected ? s->raddr != peer || s->rport != rport : !s->recverr) continue;
         if (!s->recverr && errs[code] != ECONNREFUSED) continue;
         s->err = errs[code];
@@ -126,9 +127,9 @@ static bool nonblocking(const struct sock *s, int flags) { return s->nonblock ||
 /* ---- table and ports ------------------------------------------------------------ */
 
 bool sock_port_in_use(uint8_t type, uint16_t port) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] && net_socks[i]->type == type && net_socks[i]->lport == port) return true;
-    return false;
+    for_each_sock(s)
+        if (s->type == type && s->lport == port) return true;
+    return type == SOCK_STREAM && tcp_port_busy(port);      /* a closed connection may still own it (TIME_WAIT) */
 }
 
 static uint16_t alloc_port(uint8_t type) {
@@ -147,29 +148,29 @@ static uint16_t alloc_port(uint8_t type) {
 }
 
 struct sock *sock_find_listener(uint16_t port, uint32_t dst) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        struct sock *s = net_socks[i];
-        if (s && s->listening && s->lport == port && (s->laddr == 0 || s->laddr == dst)) return s;
+    for_each_sock(s) {
+        if (s->listening && s->lport == port && (s->laddr == 0 || s->laddr == dst)) return s;
     }
     return NULL;
 }
 
 struct sock *sock_new(int type, int protocol) {
-    struct sock *s = kmalloc(sizeof(*s));
+    struct sock *s = socks_n < NET_MAX_SOCKS ? kmalloc(sizeof(*s)) : NULL;
     if (!s) return NULL;
     memset(s, 0, sizeof(*s));
     s->type = (uint8_t)type;
     s->proto = (uint8_t)protocol;
-    for (int i = 0; i < NET_MAX_SOCKS; i++) {
-        if (!net_socks[i]) { net_socks[i] = s; return s; }
-    }
-    kfree(s);
-    return NULL;
+    s->prev = socks_tail;
+    if (socks_tail) socks_tail->next = s; else net_socks = s;
+    socks_tail = s;
+    socks_n++;
+    return s;
 }
 
 void sock_free(struct sock *s) {
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] == s) net_socks[i] = NULL;
+    if (s->prev) s->prev->next = s->next; else net_socks = s->next;
+    if (s->next) s->next->prev = s->prev; else socks_tail = s->prev;
+    socks_n--;
     free_dgrams(s->rxq);
     free_dgrams(s->errq);
     kfree(s);
@@ -192,8 +193,8 @@ void sock_queue_dgram(struct sock *s, uint32_t src, uint16_t sport, const void *
 
 void icmp_deliver(const uint8_t *pkt, size_t len) {
     uint32_t src = (uint32_t)pkt[12] << 24 | (uint32_t)pkt[13] << 16 | (uint32_t)pkt[14] << 8 | pkt[15];
-    for (int i = 0; i < NET_MAX_SOCKS; i++)
-        if (net_socks[i] && net_socks[i]->type == SOCK_RAW) sock_queue_dgram(net_socks[i], src, 0, pkt, len);
+    for_each_sock(s)
+        if (s->type == SOCK_RAW) sock_queue_dgram(s, src, 0, pkt, len);
 }
 
 /* ---- sockfs vnode -------------------------------------------------------------------- */
@@ -251,9 +252,8 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
     else if (!port) rc = autobind(s);
     else if (port < 1024 && !capable(CAP_NET_BIND_SERVICE)) rc = -EACCES;        /* privileged ports */
     else {
-        for (int i = 0; i < NET_MAX_SOCKS && !rc; i++) {
-            struct sock *o = net_socks[i];
-            if (o && o != s && o->type == s->type && o->lport == port && !(s->reuse && !o->listening)) rc = -EADDRINUSE;
+        for_each_sock(o) {
+            if (o != s && o->type == s->type && o->lport == port && !(s->reuse && !o->listening)) rc = -EADDRINUSE;
         }
         if (!rc) { s->lport = port; s->port_bound = true; }
     }
@@ -269,10 +269,10 @@ int sock_listen(struct sock *s, int backlog) {
 
     if (s->type != SOCK_STREAM || s->tcp) rc = -EOPNOTSUPP;
     else if (!s->listening && (rc = autobind(s)) == 0) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint8_t)backlog;
+        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
         s->listening = true;
     } else if (s->listening) {
-        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint8_t)backlog;
+        s->backlog = backlog < 1 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
     }
     local_irq_restore(irq);
     return rc;
@@ -290,8 +290,7 @@ int sock_accept(struct sock *s, uint32_t *raddr, uint16_t *rport, int flags) {
         else rc = sock_wait(s, &w);
         if (rc) { local_irq_restore(irq); return rc; }
     }
-    struct tcp_conn *c = s->accq[0];
-    memmove(s->accq, s->accq + 1, (size_t)(--s->acc_n) * sizeof(s->accq[0]));
+    struct tcp_conn *c = tcp_dequeue(s);
 
     struct sock *n = sock_new(SOCK_STREAM, IPPROTO_TCP);
     if (!n) { tcp_close(c); local_irq_restore(irq); return -ENOMEM; }
