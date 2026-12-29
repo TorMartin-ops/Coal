@@ -333,6 +333,22 @@ class Causes(unittest.TestCase):
         r = self.search(steady, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
         self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", []))
 
+    def test_some_of_many_failures(self):
+        """Two files that only work together hold a cause for every test. All causes are too many for the runs; one of them is an answer."""
+        names = ["f%02d" % i for i in range(40)]
+
+        def fails(t, c):
+            bad = [n for n in names if t[n][1] == b"2"]
+            if any(n in bad for n in names[:4]) and not all(n in bad for n in names[:4]):
+                return 1, "NameError: half"
+            return int(bool(bad)), "\n".join("FAILED t::%s - KeyError" % n for n in bad)
+        sides = [{n: ("f", v) for n in names} for v in (b"2", b"1")]
+        r = self.search(fails, *sides, max_runs=60)
+        self.assertLessEqual(r["runs"], 60)
+        self.assertEqual((r["compared"], len(r["changes"]), r["minimal"], r["holds"]), ("part", 1, True, 3))
+        self.assertIn("gives only some of the failures", r["doubts"])
+        self.assertRegex(verdict_text.flipped(r), "\\AUNCERTAIN(.|\n)*THESE GIVE ONLY SOME")
+
     def test_nothing_narrower_fails_in_the_same_way(self):
         def fails(t, c):
             n = sum(v[1] == b"2" for v in t.values())

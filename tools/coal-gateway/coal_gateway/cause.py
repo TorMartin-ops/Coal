@@ -22,8 +22,9 @@ from .errors import ToolError
 from .trees import digest
 
 OTHER_SEEDS = (7919, 104729, 15485863)            # added to the seed of the case, for the control runs
-MAX_RUNS = 80
+MAX_RUNS = 100
 RESERVE = 7                             # runs that the search leaves for the controls of its answer (when it may use many)
+SECOND = 4                              # one run in so many is kept for trying changes alone (see why_flipped)
 CLOCKS = ("2026-01-01T12:00:00", "2026-01-01T23:30:00", "2026-03-31T12:00:00", "2026-12-31T23:59:00", "2028-02-29T12:00:00")
 CLOCK_STEP_S = 60                       # how exactly the start time of a flip is searched
 
@@ -97,7 +98,10 @@ def signature(output, messages=True):
 
 
 def _alike(level, a, b):
-    """Whether two outcomes are the same failure. level: "messages", "names" (failed tests and kinds of errors) or "status"."""
+    """Whether outcome a is the failure b. level: "messages", "names" (failed tests and kinds of errors), "status", or "part": some of the
+    failures of b, with their messages, and no other."""
+    if level == "part":
+        return a.verdict() == b.verdict() and bool(signature(a.output)) and signature(a.output) <= signature(b.output)
     return a.verdict() == b.verdict() and (level == "status" or signature(a.output, level == "messages") == signature(b.output, level == "messages"))
 
 
@@ -251,7 +255,11 @@ class Changes:
 
 def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=lambda: False):
     """A minimal set of changes that makes the passing side fail in the same way as the failing one. "compared" says what "the same way"
-    meant (see _levels), and doubts() what speaks against the answer."""
+    meant (see _levels), and _doubts() what speaks against the answer.
+
+    Between two versions that differ in many ways there may be a cause for every failed test, and all of them together are a long answer
+    or none. When that search runs out or narrows nothing, every change that is left is tried alone, the files with the fewest changes first, until one
+    gives some of the failures and no other."""
     if failing.case.command != passing.case.command:
         raise ToolError("both sides must run the same command")
     run = Runner(guest, max(2, max_runs), log, cancelled)
@@ -294,13 +302,19 @@ def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=
     except OutOfRuns:
         levels, steady = ["messages"], False
     level = levels[0]
-    if run.max_runs >= 4 * RESERVE:                             # an answer that is not minimal is still checked
-        run.max_runs -= RESERVE
+    many, several = run.max_runs >= 4 * RESERVE, level == "messages" and len(signature(bad.output, False)) > 1
+    if many:                                                    # an answer that is not minimal is still checked
+        run.max_runs -= RESERVE + (max_runs // SECOND if several else 0)
     found, done = search(level)
     if done and _whole(ch, found) and "names" in levels[1:] and any(o and _alike("names", o, bad) for seen in other.values() for o in seen):
         smaller, ended = search("names")                        # the same tests fail, but every change moves a message
         if not _whole(ch, smaller):
             found, done, level = smaller, ended, "names"
+    if several and (not done or _whole(ch, found) and other):
+        run.max_runs = max_runs - (RESERVE if many else 0)
+        one = _alone(run, ch, bad, found)
+        if one:
+            found, done, level = [one], True, "part"
     run.max_runs = max(2, max_runs)
     side = ch.apply(found)
     out = {"changes": ch.describe(found), "minimal": done, "of_files": len(ch.files), "of_settings": len(ch.axes), "compared": level,
@@ -321,9 +335,28 @@ def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=
     return out
 
 
+def _pieces(ch, changes):
+    return {c for f in changes for c in (ch.split(f) if f[0] == "file" else [f])}
+
+
+def _alone(run, ch, bad, found):
+    """A single one of the changes `found` that gives some of the failures of `bad` and no other, or None."""
+    names = {c[1] for c in found if c[0] in ("file", "block", "mode")}
+    for part in sorted((ch.split(f) for f in ch.all() if f in found or f[0] == "file" and f[1] in names), key=len):
+        for c in (c for c in part if c in _pieces(ch, found)):
+            try:
+                if _alike("part", run(ch.apply([c]), "one change alone"), bad):
+                    return c
+            except verdict.NoVerdict:
+                pass
+            except OutOfRuns:
+                return None
+    return None
+
+
 def _whole(ch, found):
     """Whether `found` is every change there is."""
-    return not set(c for f in ch.all() for c in ch.split(f)) - set(c for f in found for c in (ch.split(f) if f[0] == "file" else [f]))
+    return not _pieces(ch, ch.all()) - _pieces(ch, found)
 
 
 def _how(o, bad):
@@ -336,7 +369,7 @@ def _how(o, bad):
 
 def _doubts(r):
     """Why the changes that were found may not be the cause: short names, for verdict_text and for programs."""
-    return [name for name, true in (("compared by exit status only", r["compared"] == "status"), ("no part of the changes gives this failure", r["whole"]),
+    return [name for name, true in (("compared by exit status only", r["compared"] == "status"), ("gives only some of the failures", r["compared"] == "part"), ("no part of the changes gives this failure", r["whole"]),
                                     ("the runs were used up", not r["minimal"]), ("still fails without them", r["undo_passes"] is False),
                                     ("not checked without them", r["undo_passes"] is None), ("chance", r["holds"] != r["of_seeds"]),
                                     ("not checked with other seeds", r["of_seeds"] is None and all(c["kind"] != "seed" for c in r["changes"]))) if true]

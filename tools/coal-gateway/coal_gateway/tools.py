@@ -628,7 +628,7 @@ def coal_verify(call, a):
             "try_seeds": {"type": "array", "items": {"type": "integer"}, "description": "Seeds to try (default 1 to 10)."},
             "try_clocks": {"type": "array", "items": {"type": "string"}, "description": "Start times to try (default: late evening, month and year ends, a leap day)."},
             "try_env": {"type": "object", "description": "Variable name -> list of values to try."},
-            "max_runs": {"type": "integer", "description": "Most guest runs (default 80, max 500)."}}, **_CASE),
+            "max_runs": {"type": "integer", "description": "Most guest runs (default 100, max 500)."}}, **_CASE),
       ["tree_fail", "command"], title="What flips a verdict", task="always")
 def coal_why_flipped(call, a):
     from . import cause, verdict, verdict_text

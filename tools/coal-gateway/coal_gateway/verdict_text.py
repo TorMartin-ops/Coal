@@ -89,6 +89,8 @@ def _change(c):
 
 COMPARED = {"messages": "Two failures count as the same when exit status, failed tests and error messages agree.",
             "names": "Two failures count as the same when exit status, failed tests and kinds of errors agree; the messages differ from run to run or with every change, so they were not compared.",
+            "part": "THESE GIVE ONLY SOME OF THE FAILURES of the failing side, with the same messages, and no other failure. The others have causes of their own, "
+                    "which were not found: all of them together were too many for the runs. Run it again with one failing test.",
             "status": "The output names no failed test and no error that this tool knows, so ONLY THE EXIT STATUS was compared: this may be another failure than yours."}
 LAST = 8                                # lines of output shown for each side of a comparison
 
