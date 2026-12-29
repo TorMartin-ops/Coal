@@ -147,6 +147,20 @@ class RunReplay(Dirs):
         r = self.replay("3 passed\n\n" + self.line(4), 4)
         self.assertEqual((r["identical"], r["differences"], r["output"]), (True, [], "3 passed"))
 
+    def test_what_contradicts_the_bundle_is_not_run(self):
+        """Such a replay can hang QEMU, and the difference is known without it."""
+        line = "3 passed\n" + self.line(0)
+        for edit, field in (({"command": "true"}, "command"), ({"inputs": [{"path": "/cmd.sh", "file": "inputs/00.bin", "sha256": "0" * 64}]}, "inputs"),
+                            ({"files": ["/x"]}, "files"), ({"env": {}}, "env")):
+            r = self.replay(line, 0, **edit)
+            self.assertEqual([d.split(":")[0] for d in r["differences"]], [field, recorder.NOT_RUN])
+            self.assertFalse(self.ran.called, field)
+        os.mkdir(os.path.join(self.bundle, "record"))
+        self.put("b/record/serial.log", b"another console")
+        r = self.replay(line, 0)
+        self.assertIn("not the console whose hash the manifest gives", r["differences"][0])
+        self.assertFalse(self.ran.called)
+
     def test_an_author_who_knows_the_key_cannot_make_up_the_exit_status(self):
         forged = "3 passed\n" + self.line(0) + "FAILED: 40 tests\n\n"
         r = self.replay(forged + self.line(4), 4, exit_code=0)
@@ -322,6 +336,21 @@ class SessionClaims(Dirs):
         with mock.patch.object(context, "GITCONFIG_B64", base64.b64encode(b"[alias]").decode()):
             self.mount(git=True)
         self.assertIn("is not what followed", " ".join(self.replay()["differences"]))
+
+    def test_a_session_does_not_fork_after_a_step_the_host_gave_up_on(self):
+        """What the guest did in that step is not known, so running it again would not give the same state."""
+        self.replay()                                                              # writes the bundle's manifest
+        with open(os.path.join(self.bundle, "manifest.json")) as f:
+            m = json.load(f)
+        m["steps"][1].update(error="no answer from agentd within 90s", no_answer=True)
+        with open(os.path.join(self.bundle, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        base = mock.Mock(dir=self.dir)
+        with mock.patch.multiple(recorder, _qemu=lambda: mock.Mock(DEFAULT_SHIFT=6), Session=lambda *a, **kw: base):
+            with self.assertRaisesRegex(ToolError, "stopped waiting for step 2 .*cannot fork"):
+                recorder.fork_session(self.dir, self.bundle)
+        base.run.assert_called_once_with("echo a")
+        self.assertEqual(oct(os.stat(os.path.join(self.dir, "snapshots")).st_mode & 0o777), "0o700")
 
     def replay(self, **edit):
         """recorder.replay_session with QEMU replaced by the fake guest; the manifest's own `audit` is left as it was recorded."""

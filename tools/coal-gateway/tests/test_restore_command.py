@@ -153,6 +153,22 @@ class RestoreCommand(test_microvm.StubQemu):
         self.assertIn("stands alone", self.load(meta))
         self.assertFalse(os.path.exists(self.argv), "QEMU was started")
 
+    def test_an_unknown_agent_link_is_refused(self):
+        """Its name becomes part of the path of the socket that the gateway talks to."""
+        self.files()
+        self.assertIn("unknown agent link: '../x.sock'", self.load(dict(self.taken(), link_file="../x.sock")))
+        self.assertFalse(os.path.exists(self.argv), "QEMU was started")
+
+    def test_a_restored_vm_does_not_get_the_gateways_secrets(self):
+        meta = self.taken(COAL_MACHINE="pc")
+        self.files()
+        with mock.patch.dict(os.environ, {"CANARY_API_KEY": "1"}):
+            self.load(meta)
+        with open(self.argv + ".env") as f:
+            env, _ = json.load(f)
+        self.assertNotIn("CANARY_API_KEY", env)
+        self.assertIn("PATH", env)
+
     def test_coal_restore_runs_it(self):
         meta = self.taken(COAL_MACHINE="pc", COAL_NET="open")
         meta["cmd"][0] = "/bin/false"

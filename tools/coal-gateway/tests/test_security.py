@@ -158,6 +158,16 @@ class HostFiles(unittest.TestCase):
         with open(out, "rb") as f:
             self.assertEqual((f.read(), os.stat(out).st_mode & 0o777), (b"guest", 0o750))
 
+    def test_a_file_that_appears_during_the_save_is_not_replaced(self):
+        out = os.path.join(self.root, "out.bin")
+        with self.assertRaisesRegex(ToolError, "File exists"), hostfiles.host_output(out) as f:
+            f.write(b"guest")
+            with open(out, "wb") as mine:
+                mine.write(b"mine")
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(), b"mine")
+        self.assertEqual(sorted(os.listdir(self.root)), [".ssh", "out.bin"])
+
     def test_a_save_that_fails_leaves_what_was_there(self):
         class Dies(FakeAgent):
             def request(self, op, timeout=None, **kw):

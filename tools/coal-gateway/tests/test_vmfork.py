@@ -79,6 +79,21 @@ class Sweep(unittest.TestCase):
         p.wait()
 
 
+class Child(unittest.TestCase):
+    def test_a_child_that_does_not_load_is_ended(self):
+        d = tempfile.mkdtemp(prefix="coal-child-")
+        self.addCleanup(shutil.rmtree, d, True)
+        proc = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        child = mock.Mock(proc=proc, workdir=d, children={}, keep_dirs=[])
+        with mock.patch.multiple(vmfork, spawn_child=lambda *a: child, load_child=mock.Mock(side_effect=vmfork.ToolError("no state"))):
+            with self.assertRaisesRegex(vmfork.ToolError, "no state"):
+                vmfork.start_child(None, None, 0)
+        self.assertIsNotNone(proc.returncode, "its QEMU still runs")
+        self.assertFalse(os.path.exists(d), "its memory and disk are still there")
+
+
 class Uris(unittest.TestCase):
     def test_paths_in_a_migration_uri_are_quoted(self):
         """QEMU gives them to a shell, and the build directory is part of them."""
