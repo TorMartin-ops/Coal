@@ -64,10 +64,32 @@ def walk(stage):
     return sorted(out)
 
 
-def debugfs(image, script, write=True):
+# debugfs reads its script line by line into a buffer of BUFSIZ bytes: what does not fit is read as the next command.
+LINE_MAX = 8000
+
+
+def quoted(path):
+    """One argument of a debugfs command. A quote is doubled inside quotes; nothing encodes a control character (a newline
+    starts the next command, and debugfs has commands that write host files), so such a path is a ValueError."""
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in path):
+        raise ValueError("control character in the path %r" % path)
+    return '"%s"' % path.replace('"', '""')
+
+
+def check_guest_path(path):
+    """ValueError unless `path` can name a file to put into an image: absolute, in its shortest form, no control characters."""
+    quoted(path)
+    if not path.startswith("/") or path == "/" or path.startswith("//") or os.path.normpath(path) != path:
+        raise ValueError("not an absolute path in its shortest form: %r" % path)
+
+
+def debugfs(image, lines, write=True):
+    """Runs the commands `lines`, one each. Paths in them have gone through quoted()."""
+    for line in lines:
+        if "\n" in line or "\r" in line or len(line.encode("utf-8", "surrogateescape")) > LINE_MAX:
+            raise ValueError("not one debugfs command: %r" % line[:200])
     cmd = [tool("debugfs")] + (["-w"] if write else []) + ["-f", "-", image]
-    r = subprocess.run(cmd, input=script, capture_output=True, text=True, env=env())
-    return r
+    return subprocess.run(cmd, input="".join(line + "\n" for line in lines), capture_output=True, text=True, errors="surrogateescape", env=env())
 
 
 def fsck(image):
@@ -115,10 +137,10 @@ def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=
             sys.exit("mkext2: mke2fs failed:\n" + r.stderr)
         lines = ["set_current_time %d" % EPOCH]
         for rel, _ in [("", True)] + entries:
-            p = "/" + rel
+            p = quoted("/" + rel)
             lines += ["sif %s uid 0" % p, "sif %s gid 0" % p]
             lines += ["sif %s %s @%d" % (p, t, EPOCH) for t in ("atime", "mtime", "ctime", "crtime")]
-        r = debugfs(out, "\n".join(lines) + "\n")
+        r = debugfs(out, lines)
         if "set_inode_field" in r.stderr and "not" in r.stderr.lower():
             sys.exit("mkext2: debugfs failed:\n" + r.stderr)
         ok, text = fsck(out)
@@ -129,22 +151,25 @@ def build(tree, out, size_mib=256, block_size=4096, inode_size=256, inode_ratio=
 
 
 def inject(image, files):
-    """Copies host files into the image: files maps a guest path to a host path. Parents are created (0755, root)."""
+    """Copies host files into the image: files maps a guest path to a host path. Parents are created (0755, root).
+    ValueError, with nothing written, for a guest path that check_guest_path refuses."""
     lines, made = [], set()
     for guest in sorted(files):
+        check_guest_path(guest)
+        q = quoted(guest)
         parts = guest.strip("/").split("/")
         for k in range(1, len(parts)):
             d = "/" + "/".join(parts[:k])
             if d not in made:
                 made.add(d)
-                lines.append("mkdir " + d)
-        lines.append("rm " + guest)
-        lines.append("write %s %s" % (files[guest], guest))
+                lines.append("mkdir " + quoted(d))
+        lines.append("rm " + q)
+        lines.append("write %s %s" % (quoted(files[guest]), q))
         mode = 0o755 if os.stat(files[guest]).st_mode & 0o111 else mode_for(guest.strip("/"), False)
-        lines.append("sif %s mode 0100%o" % (guest, mode))
-        lines.append("sif %s uid 0" % guest)
-        lines.append("sif %s gid 0" % guest)
-    r = debugfs(image, "\n".join(lines) + "\n")
+        lines.append("sif %s mode 0100%o" % (q, mode))
+        lines.append("sif %s uid 0" % q)
+        lines.append("sif %s gid 0" % q)
+    r = debugfs(image, lines)
     if r.returncode:
         raise RuntimeError("debugfs failed: " + r.stderr)
 

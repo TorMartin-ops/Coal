@@ -67,6 +67,29 @@ def _images(build_dir):
     return kernel, disk
 
 
+def _check_paths(paths):
+    """Guest paths come from an agent or from somebody else's bundle, and end up in a script for debugfs, which can write host files."""
+    from testkit import ext2img
+    for p in paths:
+        try:
+            ext2img.mkext2().check_guest_path(p)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ToolError("refused guest path: %s" % e)
+
+
+def _read_inputs(m, d):
+    """The files a bundle puts into the root image: guest path -> bytes. They come from the bundle's own inputs directory only."""
+    files = {}
+    _check_paths(i["path"] for i in m["inputs"])
+    for i in m["inputs"]:
+        f = os.path.join(d, "inputs", os.path.basename(i["file"]))
+        if i["file"] != "inputs/" + os.path.basename(f) or os.path.islink(f) or os.path.islink(os.path.dirname(f)) or not os.path.isfile(f):
+            raise ToolError("cannot replay: the input %r is not a file in the bundle's inputs directory" % i["file"])
+        with open(f, "rb") as fh:
+            files[i["path"]] = fh.read()
+    return files
+
+
 def _spec(qemu, manifest, files):
     return qemu.GuestSpec(argv=["/bin/sh", SCRIPT], memory_mb=manifest["memory_mb"], budget_s=manifest["budget_s"], files=files)
 
@@ -131,6 +154,9 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     `files`: guest path -> bytes, put into the root image before the guest boots."""
     one_cpu_for_recording()
     qemu = _qemu()
+    _check_paths(files or {})
+    if SCRIPT in (files or {}):
+        raise ToolError("refused guest path: %s is the command itself" % SCRIPT)
     kernel, disk = _images(build_dir)
     root = dest or bundle_root()
     os.makedirs(root, exist_ok=True)
@@ -224,10 +250,7 @@ def replay(build_dir, d):
         problems.append("the disk image is not the one the bundle was recorded with")
     if problems:
         raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
-    files = {}
-    for i in m["inputs"]:
-        with open(os.path.join(d, i["file"]), "rb") as f:
-            files[i["path"]] = f.read()
+    files = _read_inputs(m, d)
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),

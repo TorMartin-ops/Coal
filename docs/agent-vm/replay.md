@@ -19,6 +19,10 @@ The guest boots from a RAM root made of the build's pristine disk image plus the
 `blkreplay` hangs). The command is `/cmd.sh`, started by init like a test (`coal.test=`). A bundle replays only against
 the kernel and disk image it was recorded with; `coal_replay` refuses another build instead of replaying it wrongly.
 
+Guest paths of inputs are absolute, in their shortest form and without control characters; anything else is refused when a
+bundle is recorded and when it is replayed (the paths go into a `debugfs` script on the host). An input's data is read only
+from the bundle's own `inputs/` directory, never through a link.
+
 ## What it proves
 
 `coaltest replay/run_bundles` records five commands (clock reads, `/dev/urandom`, a sleep, an input file, a non-zero exit),

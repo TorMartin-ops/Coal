@@ -75,6 +75,41 @@ class Image(unittest.TestCase):
         ext2img.inject(img, {"/etc/new/file": b"hello"})
         self.assertIsNone(ext2img.check(img))
 
+    def names(self, img, directory="/"):
+        out = subprocess.run(["debugfs", "-R", "ls -l " + directory, img], capture_output=True, text=True).stdout
+        return [line.split(None, 8)[8] for line in out.splitlines() if line.strip()]
+
+    def test_a_path_cannot_carry_a_debugfs_command(self):
+        """The paths go into a script of debugfs, whose dump and rdump write host files."""
+        img = self.build("a.img")
+        out = os.path.join(self.dir, "written_on_the_host")
+        for path in ("/b\ndump /bin/tool " + out, "/b\r\ndump /bin/tool " + out, "/b\x00", "/b\x7f", "/" + "d" * 9000 + "dump /bin/tool " + out,
+                     "b", "/", "//b", "/b/", "/a/../b", "/a/./b", ""):
+            before = self.names(img)
+            with self.assertRaises(ValueError, msg=repr(path[:40])):
+                ext2img.inject(img, {"/ahead": b"x", path: b"x"})
+            self.assertFalse(os.path.exists(out), path[:40])
+            self.assertEqual(self.names(img), before, "nothing of a refused set is written")
+
+    def test_odd_but_harmless_paths_keep_their_name(self):
+        img = self.build("a.img")
+        ext2img.inject(img, {"/a b/c d": b"1", '/q"x': b"2", "/h #;$(x)": b"3", "/\u00e6\u00f8": b"4"})
+        self.assertEqual(self.names(img, '"/a b"')[2:], ["c d"])
+        self.assertTrue({"a b", 'q"x', "h #;$(x)"} <= set(self.names(img)), self.names(img))
+        self.assertIsNone(ext2img.check(img))
+
+    def test_a_tree_with_a_newline_in_a_name_is_refused(self):
+        with open(os.path.join(self.tree, "x\ndump"), "w"):
+            pass
+        with self.assertRaises(ValueError):
+            self.build("a.img")
+
+    def test_a_tree_name_with_a_space_gets_the_fixed_times_too(self):
+        with open(os.path.join(self.tree, "x y"), "w"):
+            pass
+        out = subprocess.run(["debugfs", "-R", 'stat "/x y"', self.build("a.img")], capture_output=True, text=True, env=dict(os.environ, TZ="UTC")).stdout
+        self.assertRegex(out, r"mtime: .*Jan  1 00:00:00 2026")
+
 
 if __name__ == "__main__":
     unittest.main()
