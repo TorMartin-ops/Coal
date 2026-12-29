@@ -224,6 +224,22 @@ for name in ("fallocate64", "fallocate"):
         with self.assertRaisesRegex(vmfork.ToolError, "does not map"):              # one that does not map it at all
             vmfork.check_private(os.getpid(), ram)
 
+    def test_a_file_of_another_device_with_the_same_number_is_not_the_memory(self):
+        vmfork.shim_path()                                       # built before open() is replaced: the message names it
+        ram = self.ram_behind_a_link()
+        st = os.stat(ram)
+        dev, other = "%02x:%02x" % (os.major(st.st_dev), os.minor(st.st_dev)), "00:0f"
+        line = "7f00-7f01 rw-%s 00000000 %s %d %s\n"
+        good = line % ("p", dev, st.st_ino, "/x") + line % ("s", other, st.st_ino, "anon_inode:kvm-vcpu:0")
+        for maps, fine in ((good, True), (good + line % ("s", dev, st.st_ino, "/x"), False), (line % ("s", other, 1, os.path.realpath(ram)), False),
+                           (line % ("p", other, 1, os.path.realpath(ram)), True)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=maps)), self.subTest(maps=maps):
+                if fine:
+                    vmfork.check_private(1, ram)
+                else:
+                    with self.assertRaisesRegex(vmfork.ToolError, "does not map"):
+                        vmfork.check_private(1, ram)
+
     def test_a_child_is_checked_before_it_gets_its_state(self):
         ram, said = self.ram_behind_a_link(), []
         proc = mock.Mock(pid=self.writer(ram), poll=lambda: None)

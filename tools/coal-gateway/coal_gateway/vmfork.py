@@ -399,12 +399,13 @@ def child_command(machine, workdir, frozen_disk, ram_file, private):
 def check_private(pid, ram):
     """Raises ToolError unless process `pid` maps the file `ram` copy-on-write only. The shim is a request to the loader, which
     ignores it without an error when it cannot load it; the VM would then write into memory that others read."""
-    want, inode, shared = os.path.realpath(ram), os.stat(ram).st_ino, []
+    want, st, shared = os.path.realpath(ram), os.stat(ram), []
+    file_id = "%02x:%02x" % (os.major(st.st_dev), os.minor(st.st_dev)), str(st.st_ino)
     try:
         with open("/proc/%d/maps" % pid) as f:
             for line in f:
                 w = line.rstrip("\n").split(None, 5)
-                if int(w[4]) == inode or w[5:] == [want]:       # some file systems show another inode here than stat does
+                if (w[3], w[4]) == file_id or w[5:] == [want]:   # some file systems show another device or inode here than stat does
                     shared.append(w[1][3] != "p")
     except OSError as e:
         raise ToolError("cannot read how QEMU maps the VM's memory: %s" % e)
