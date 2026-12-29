@@ -36,7 +36,7 @@ Two things, in this order:
 |---|---|---|
 | Guest network | **Restricted.** QEMU user networking with `restrict=on`: the guest reaches nothing outside QEMU: no host, no LAN, no internet. | `COAL_NET=open` gives NAT to the host's loopback (10.0.2.2), its LAN and the internet. `COAL_NIC` sets the QEMU NIC argument directly. |
 | Recorded sessions | No network and no disk. | Not configurable. |
-| Host file transfer (`coal_read_file` with `save_to`, `coal_write_file` with `host_path`) | **Off** unless `COAL_HOST_ROOTS` is set (or `COAL_CONTEXT_ROOTS`, if that one is). With roots set, only paths inside them, and never a path the secrets filter withholds. | `COAL_HOST_ROOTS` is a list of directories. |
+| Host file transfer (`coal_read_file` with `save_to`, `coal_write_file` with `host_path`) | **Off** unless `COAL_HOST_ROOTS` is set; without it `host_path` may still read under `COAL_CONTEXT_ROOTS`, which can be mounted anyway. With roots set, only paths inside them, and never a path the secrets filter withholds. `save_to` also refuses `.git`, and an existing file unless the call says `overwrite`. | `COAL_HOST_ROOTS` is a list of directories. |
 | `coal_download` | Public addresses only. | `COAL_NET=open` removes the limit. |
 | Host directory mounted as context (`coal_context_mount`) | Only directories inside `COAL_CONTEXT_ROOTS`. Read-only on the host. | |
 | Secrets filter | `.env`, keys, `.ssh`, `.netrc`, credential and secret files, `.git/config` and similar are never shared. Matching is case-insensitive and at any depth, and a name on the never-share list stays out even if the caller asks to allow it. | `allow` re-admits ordinary patterns only. |

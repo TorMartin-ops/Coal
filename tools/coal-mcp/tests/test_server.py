@@ -245,6 +245,10 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(err, text)
         self.assertEqual(read(out), payload)
         err, text = self.c.tool("coal_read_file", path=path, save_to=out, offset=1000000, max_bytes=200000)
+        self.assertTrue(err, text)
+        self.assertIn("overwrite=true", text)
+        self.assertEqual(read(out), payload)
+        err, text = self.c.tool("coal_read_file", path=path, save_to=out, offset=1000000, max_bytes=200000, overwrite=True)
         self.assertEqual(read(out), payload[1000000:1200000])
 
     def test_run_kills_the_whole_process_group_on_timeout(self):

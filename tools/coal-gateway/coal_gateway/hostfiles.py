@@ -1,29 +1,35 @@
 """What the host API may touch on the host: files under the allowlisted roots that the secrets filter does not withhold, and
 URLs on public addresses unless the operator opened the network (COAL_NET=open).
 
-    host_roots()                      -> the roots: $COAL_HOST_ROOTS, else $COAL_CONTEXT_ROOTS
+    host_roots()                      -> the roots for reading: $COAL_HOST_ROOTS, else $COAL_CONTEXT_ROOTS
     read_host_file(path)              -> bytes of a host file (coal_write_file host_path)
-    open_host_output(path)            -> a binary file object for writing (coal_read_file save_to)
+    host_output(path, overwrite)      -> a context manager: a binary file object for writing (coal_read_file save_to)
     fetch(url, timeout, limit)        -> bytes of a URL (coal_download)
 """
+import contextlib
 import os
 import socket
 import stat
 
-from .context import denied
+from .context import denied, why_not_written
 from .errors import ToolError
 
 
-def host_roots():
+def host_roots(writing=False):
+    """A directory that may be mounted (COAL_CONTEXT_ROOTS) may also be read here; only COAL_HOST_ROOTS lets the guest's bytes in."""
     raw = os.environ.get("COAL_HOST_ROOTS")
-    if raw is None:
-        raw = os.environ.get("COAL_CONTEXT_ROOTS", "")
-    return [os.path.realpath(r) for r in raw.split(os.pathsep) if r]
+    if raw is None and not writing:
+        raw = os.environ.get("COAL_CONTEXT_ROOTS")
+    return [os.path.realpath(r) for r in (raw or "").split(os.pathsep) if r]
 
 
-def _inside(path):
+def _inside(path, writing=False):
     """(root, path relative to it) for the real path of `path` (its directory for a file that does not exist yet)."""
-    roots = host_roots()
+    roots = host_roots(writing)
+    if not roots and writing:
+        raise ToolError("save_to is off: set COAL_HOST_ROOTS (path list) on the gateway host to the directories it may write to "
+                        "(COAL_CONTEXT_ROOTS does not allow that). Changes in a mounted directory come back with coal_context_diff "
+                        "and coal_context_apply")
     if not roots:
         raise ToolError("host file transfer is off: set COAL_HOST_ROOTS (path list) on the gateway host to the directories it may use")
     real = os.path.realpath(path)
@@ -53,17 +59,44 @@ def read_host_file(path):
         return f.read()
 
 
-def open_host_output(path):
-    _check(path)
+def _existing(path, overwrite):
+    """The permissions of the file that save_to would replace, or None; refuses what it must not replace."""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise ToolError("%s is not a regular file" % path)
+    if not overwrite:
+        raise ToolError("%s exists: pass overwrite=true to replace it, or choose another name" % path)
+    return st.st_mode & 0o777
+
+
+@contextlib.contextmanager
+def host_output(path, overwrite=False):
+    """The file appears (or is replaced) when the block ends without an error; until then the bytes are in a temporary file beside it."""
+    root, rel = _inside(path, writing=True)
+    why = why_not_written(rel)
+    if why:
+        raise ToolError("%s: %s" % (path, why))
+    mode = _existing(path, overwrite)
+    target = os.path.join(root, rel)                                 # what was checked, without the links of `path`
+    tmp = os.path.join(os.path.dirname(target), ".coal-%d-%s.tmp" % (os.getpid(), os.urandom(4).hex()))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                if mode is not None:
+                    os.fchmod(fd, mode)
+                yield f
+            if mode is None:
+                os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))       # fails if anything appeared meanwhile
+            os.replace(tmp, target)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
     except OSError as e:
         raise ToolError("cannot write host file: %s" % e)
-    f = os.fdopen(fd, "wb")
-    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-        f.close()
-        raise ToolError("%s is not a regular file" % path)
-    return f
 
 
 # ---- downloads --------------------------------------------------------------------------------------------------------

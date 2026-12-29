@@ -94,6 +94,18 @@ def denied(rel, is_dir, allow=()):
     return why
 
 
+def in_git(rel):
+    return any(p.lower() == ".git" for p in rel.split("/"))
+
+
+def why_not_written(rel, allow=()):
+    """Why bytes from the guest are never written to the host path `rel` (relative to its root), or None."""
+    if in_git(rel):
+        return "inside a .git directory (hooks and repository state are never written back)"
+    why = denied(rel, False, allow)
+    return "withheld by the secrets filter (%s)" % why if why else None
+
+
 def _file_chunks(path):
     chunks, whole = [], hashlib.sha256()
     with open(path, "rb") as f:

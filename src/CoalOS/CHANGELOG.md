@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- `coal_read_file` with `save_to` needs `COAL_HOST_ROOTS`: a directory that may only be mounted (`COAL_CONTEXT_ROOTS`) is no longer writable
+  past the reviewed diff. It refuses `.git`, replaces an existing file only with `overwrite=true`, and the file appears when all bytes are there.
 - Admission slots lie in a directory of the user (`/tmp/coal-testkit-UID/`, mode 0700) instead of the shared `/tmp/coal-testkit/slots/`, and a slot
   file that is a symbolic link is refused: another local user could have had a file of yours overwritten and made mode 0666. A checkout from before
   this and one from after do not queue for each other; `COAL_TESTKIT_SLOT_DIR` sets a common directory.
