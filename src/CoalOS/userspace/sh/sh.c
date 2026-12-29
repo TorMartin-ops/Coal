@@ -71,10 +71,9 @@ static int interact(int login) {
 
 int main(int argc, char **argv) {
     const char *command = NULL;
-    int login = argv[0][0] == '-', i = 1;
+    int login = argv[0][0] == '-', want_command = 0, i = 1;
     var_import();
     for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        int want_command = 0;
         if (!strcmp(argv[i], "--")) {
             i++;
             break;
@@ -89,14 +88,13 @@ int main(int argc, char **argv) {
                 return 2;
             }
         }
-        if (want_command) {
-            if (++i == argc) {
-                fprintf(stderr, "sh: -c: option requires an argument\n");
-                return 2;
-            }
-            command = argv[i++];
-            break;
+    }
+    if (want_command) {                         /* the first operand: glibc's system() and popen() run sh -c -- COMMAND */
+        if (i == argc) {
+            fprintf(stderr, "sh: -c: option requires an argument\n");
+            return 2;
         }
+        command = argv[i++];
     }
     char cwd[256];
     if (!var_get("PWD") && getcwd(cwd, sizeof cwd)) var_set("PWD", cwd);

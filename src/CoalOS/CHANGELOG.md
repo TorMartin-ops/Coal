@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- `sh -c -- COMMAND` works. glibc 2.38 and later run `system()` and `popen()` that way, so in Ubuntu's programs every one of them failed
+  (`guest/sh_test`).
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
