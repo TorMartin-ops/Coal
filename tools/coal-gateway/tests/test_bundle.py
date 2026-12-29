@@ -11,7 +11,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-from coal_gateway import claims, recorder, tools  # noqa: E402
+from coal_gateway import claims, context, recorder, tools  # noqa: E402
 from coal_gateway.errors import AgentError, ToolError  # noqa: E402
 from coal_gateway.frames import encode  # noqa: E402
 from testkit import qemu  # noqa: E402  (recorder puts the test kit on the path)
@@ -297,6 +297,24 @@ class SessionClaims(Dirs):
         for field, value in (("entries", 9), ("files", 9), ("bytes", 1), ("reviewed", True)):
             r = self.replay(context=[dict(c, **{field: value})])
             self.assertEqual([d.split(": ")[:2] for d in r["differences"][:-1]], [["context src", field]], r["differences"])
+
+    def test_only_the_gateways_own_gitconfig_is_no_step(self):
+        self.mount(git=True)
+        self.assertEqual(self.replay()["differences"], [])
+        self.session.write_file("/etc/gitconfig", b"[core]")                      # the agent's own, after it
+        self.assertEqual(self.replay()["differences"], [])
+        self.assertIn("which is no step", " ".join(self.replay(steps=self.m["steps"][:-1])["differences"]))
+
+    def test_a_gitconfig_of_the_agent_after_an_ordinary_mount(self):
+        self.mount()
+        self.session.write_file("/etc/gitconfig", b"[core]")
+        self.assertEqual(self.replay()["differences"], [])
+        self.assertIn("which is no step", " ".join(self.replay(steps=self.m["steps"][:-1])["differences"]))
+
+    def test_another_text_in_place_of_the_gateways(self):
+        with mock.patch.object(context, "GITCONFIG_B64", base64.b64encode(b"[alias]").decode()):
+            self.mount(git=True)
+        self.assertIn("is not what followed", " ".join(self.replay()["differences"]))
 
     def replay(self, **edit):
         """recorder.replay_session with QEMU replaced by the fake guest; the manifest's own `audit` is left as it was recorded."""

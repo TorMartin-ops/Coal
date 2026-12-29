@@ -18,6 +18,8 @@ December 2026, newest first:
 - A replay reports an edited manifest and names the field: commands, order, exit codes, output and guest options are compared with the replayed
   guest. Before, a changed `command` was printed as part of an "identical" replay. Failed requests are kept as steps. What it says of a mounted
   directory is counted again, or named as not checked.
+- A recorded session that mounted a git repository and then wrote a file could not be ended ("disagree with the steps"), and neither could one that wrote
+  `/etc/gitconfig` itself after any mount; a manifest with that write left out passed.
 - Security: a newline in a guest path of `coal_record_run` or of a replay bundle ran commands of `debugfs` on the host, which can write host
   files. Such paths are refused, and a bundle's inputs are read only from its own directory.
 - The secrets filter also withholds `.envrc`, the configuration of git submodules and worktrees, the credential files of `gh` and under `.claude`, `.m2/settings.xml`,

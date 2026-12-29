@@ -149,6 +149,14 @@ def manifest_text(entries):
     return HEADER + "".join(entry_line(e) for e in entries).encode()
 
 
+GITCONFIG = "/etc/gitconfig"                      # in the guest; ContextMounts.mount writes it when the directory is a git repository
+GITCONFIG_B64 = base64.b64encode(b"[core]\n\tcheckStat = minimal\n\ttrustctime = false\n\tfileMode = true\n[safe]\n\tdirectory = *\n").decode()
+
+
+def is_git(entries):
+    return any(e["path"] == ".git" for e in entries)
+
+
 def root_id(entries):
     """The attested identity of a tree: sha256 of the header and the manifest lines in path order. The guest hashes the
     bytes it received and must arrive at the same value."""
@@ -373,11 +381,10 @@ class ContextMounts:
         if r.get("root_id") != manifest["root_id"]:
             raise ToolError("the guest computed root %s, the host %s" % (r.get("root_id"), manifest["root_id"]))
         self.mounts[name] = mt
-        if any(e["path"] == ".git" for e in manifest["entries"]):
+        if is_git(manifest["entries"]):
             # git compares what a stat says with its index; the stubs carry the host's mtime and size, so "minimal" (mtime, size) is
             # what keeps `git status` from opening every file. System-wide in the guest, so the mount's .git/config can stay private.
-            conf = "[core]\n\tcheckStat = minimal\n\ttrustctime = false\n\tfileMode = true\n[safe]\n\tdirectory = *\n"
-            self.client.request("fs.write", timeout=30, path="/etc/gitconfig", data=base64.b64encode(conf.encode()).decode(), mode=0o644)
+            self.client.request("fs.write", timeout=30, path=GITCONFIG, data=GITCONFIG_B64, mode=0o644)
         out = mt.summary()
         out["guest_path"] = r.get("root", "/ctx/" + name)
         return out

@@ -580,8 +580,11 @@ class Session:
         mt = self.ctx.mounts[name]
         with open(os.path.join(self.dir, "context-%s.json" % name), "w") as f:
             json.dump({"name": name, "root_id": info["root_id"], "entries": mt.manifest["entries"]}, f, separators=(",", ":"))
+        expect = [{"kind": "ctx.mounted", "root": info["root_id"]}]
+        if context.is_git(mt.manifest["entries"]):                        # the mount's own write, before any of the agent's
+            expect.append({"kind": "fs.write", "path": _sha(context.GITCONFIG.encode()), "data": _sha(context.GITCONFIG_B64.encode())})
         self._step("ctx.mount", "mount %s as /ctx/%s (root %s)" % (os.path.basename(path.rstrip("/")), name, info["root_id"][:12]),
-                   [{"kind": "ctx.mounted", "root": info["root_id"]}], name=name, root_id=info["root_id"])
+                   expect, name=name, root_id=info["root_id"])
         self.manifest.setdefault("context", []).append({k: info[k] for k in ("name", "root_id", "entries", "files", "bytes", "denied", "skipped")})
         return info
 
@@ -938,7 +941,7 @@ def replay_session(build_dir, d):
         diffs += sd
         if m.get("audit_lines", len(audit)) != len(audit):
             diffs.append("audit_lines: the manifest says %s, the replay left %d" % (m["audit_lines"], len(audit)))
-        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"]) or \
+        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"], claims.git_mounts(m, d)) or \
             ["expect: " + x for x in _compare_steps(m["steps"], audit, m["shift"])[0]]
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0, "stalls": stalls,
                 "not_checked": claims.not_checked(m),

@@ -34,7 +34,6 @@ STEP = {"exec": {"command", "cmd_sha256", "exit_code", "stdout", "stderr", "out_
         "ctx.mount": {"what", "name", "root_id"}}
 # Requests that change the guest: each belongs to a step (ctx.mounted stands for the requests of one mount).
 REQUESTS = {"exec", "spawn", "cancel", "job.signal", "job.release", "fs.write", "fs.mkdir", "fs.remove", "ctx.mounted"}
-GITCONFIG = "/etc/gitconfig"                        # written by the gateway itself after mounting a git repository
 OPTIONS = re.compile(r"\] boot: options: (.*)")
 MEMORY = re.compile(r"\] mem: .*")
 
@@ -191,8 +190,8 @@ def describe(st):
 class _Steps:
     """Walks the steps of a manifest along the requests that the replayed guest received."""
 
-    def __init__(self, steps, audit, answers, shift):
-        self.steps, self.audit, self.answers, self.shift = steps, audit, answers, shift
+    def __init__(self, steps, audit, answers, shift, git):
+        self.steps, self.audit, self.answers, self.shift, self.git = steps, audit, answers, shift, git
         self.requests = [e for e in audit if e["kind"] in REQUESTS]
         self.pos, self.out, self.at = 0, [], ""
 
@@ -289,9 +288,12 @@ class _Steps:
         tail = " as /ctx/%s (root %s)" % (st.get("name"), str(st.get("root_id"))[:12])
         if not str(st.get("what")).endswith(tail):              # what stands before it is the directory's name on the host
             self.differs("what", st.get("what"), "mount ..." + tail)
-        after = self.requests[self.pos] if self.pos < len(self.requests) else {}
-        if after.get("kind") == "fs.write" and after.get("path") == sha(GITCONFIG):
-            self.pos += 1
+        if st.get("name") in self.git:                          # the gateway's own write, which is no step
+            after = self.requests[self.pos] if self.pos < len(self.requests) else {}
+            if (after.get("kind"), after.get("path"), after.get("data")) == ("fs.write", sha(context.GITCONFIG), sha(context.GITCONFIG_B64)):
+                self.pos += 1
+            else:
+                self.out.append("%sthe directory is a git repository, and the gateway's own %s is not what followed" % (self.at, context.GITCONFIG))
 
     def step_fs_write(self, st, e):
         """An upload is one or more requests, each with the hash of its piece in base64."""
@@ -331,7 +333,12 @@ class _Steps:
         return [max(n - k, 0) for k in range(3)]
 
 
-def check_steps(steps, audit, answers, shift):
+def git_mounts(m, d):
+    """The names of the mounts of a session whose directory is a git repository, by the manifests in the bundle `d`."""
+    return {c["name"] for c in m.get("context", []) if context.is_git(mounted_tree(d, c["name"]))}
+
+
+def check_steps(steps, audit, answers, shift, git=()):
     """The steps of a session against the replayed guest: which requests it received, in which order, and what it answered.
-    `audit`: its @@AGENTD lines with their ids; `answers`: see replies()."""
-    return _Steps(steps, audit, answers, shift).run()
+    `audit`: its @@AGENTD lines with their ids; `answers`: see replies(); `git`: see git_mounts()."""
+    return _Steps(steps, audit, answers, shift, git).run()
