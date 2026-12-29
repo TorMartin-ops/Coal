@@ -64,16 +64,29 @@ the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md))
 
 ## Missing Linux features
 
-Coal has 215 entries in its system call table ([table](../src/CoalOS/docs/syscalls.md)), and some accept only some arguments. These are not in the table:
+Coal has 225 entries in its system call table ([table](../src/CoalOS/docs/syscalls.md)), and some accept only some arguments.
 
-- `rseq`, `io_uring`, `pidfd_open` and `pidfd_send_signal`, `waitid`, `fadvise64`, `inotify` and `fanotify`, `memfd_create`, `userfaultfd`, `bpf`, `perf_event_open`, `ptrace`, `capget` and `capset`
-- `seccomp`, namespaces (`unshare`, `setns`) and cgroups: there is no isolation between processes beyond user ids
+Missing, and programs stop or lose a function without it:
+
+- `inotify`: Vite, webpack, node's `fs.watch` and Gradle's daemon never see an edit, or fail. Polling works where the program has it (`CHOKIDAR_USEPOLLING=1`, Gradle `--no-watch-fs`).
+- `ptrace`: no `gdb`, no `strace`; a program built with `-fsanitize=address` needs `ASAN_OPTIONS=detect_leaks=0`.
+- Pseudo-terminals (`/dev/ptmx`, `/dev/pts`) and job control stops: no `tmux`, `script` or `pexpect`; Ctrl-Z does nothing.
+- `AF_NETLINK`: node's `os.networkInterfaces()` throws and `getifaddrs` fails. The interface ioctls work.
+- Headless Chromium prints a page with `--no-zygote` (tried with `--no-sandbox --dump-dom`); without it, its zygote child never answers and it aborts. The cause is not known.
+- IPv6, also `::1`: a server that insists on `[::]` does not start.
+- `seccomp`, namespaces (`unshare`, `setns`) and cgroups: no container runs inside Coal, and capabilities and user ids are the only separation between processes.
+- Setuid programs run without the owner's rights (`sudo`; `su` works for root only). System V semaphores and message queues.
+
+Missing, and no program we tried needed it (each has a fallback): `rseq`, `io_uring`, `pidfd_open` and `pidfd_send_signal`, `waitid`, `fadvise64`, `memfd_create`, `membarrier`, `splice`, `openat2`, `fanotify`, `userfaultfd`, `bpf`, `perf_event_open`.
 
 `chroot`, `settimeofday`, `clock_settime`, `sethostname` and `setdomainname` are in the table but return `ENOSYS` to root (`EPERM` to others).
 
 Other gaps:
 
-- Network: one e1000 NIC, IPv4 only. No IPv6, no TLS in the guest, no virtio-net, no firewall.
+- Network: one e1000 NIC, IPv4 only, no virtio-net, no firewall. `coalbox wget` has no TLS; programs that bring their own do. A UDP datagram is at most 1472 bytes, also on loopback (`EMSGSIZE`). TCP has no window scaling. The buffers of all TCP connections together take at most a quarter of memory; a write beyond that is `ENOBUFS`.
+- Capabilities are per thread and decide what is allowed, but files have none, and there is no way to gain any but being uid 0. Root has all of them but `CAP_SYS_RESOURCE`: nobody can raise a hard resource limit (`ulimit -n` stops at 4096). `/proc/<pid>/status` shows the first 64 supplementary groups.
+- `/proc/stat` and `getrusage` count all CPU time as user time.
+- A System V segment lives on `/dev/shm`: it counts against that file system's size, and `/dev/shm` cannot be unmounted while one exists.
 - File systems: ext2 without a journal (after a power cut the root may need `e2fsck`), FAT16/32, tmpfs, devfs, procfs. File data reaches the disk on `sync`, `fsync`, unmount and by a flush thread every 5 s; a hard reset can lose the last seconds. A file that was being written at that moment can come back shorter, with holes, or after `e2fsck` padded with zeros to the end of its last block; a file replaced by a rename is either the old or the new one. It never shows data that was not written to it (file data goes to the disk before the block pointers and the size, and the power-cut tests check it on a disk whose free blocks carry a mark).
 - Long-tail kernel behaviour differs from Linux in places. The LTP subset is run against a known-failure list: 236 of its 764 test programs are on it ([baseline](../tools/testkit/baselines/ltp_known_failures.txt)), and the list has not been regenerated since the last fixes.
 - At most 16 CPUs (`MAX_CPUS`), and SMP is experimental.
