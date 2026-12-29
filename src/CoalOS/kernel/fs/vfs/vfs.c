@@ -717,24 +717,18 @@ int vfs_setattr(struct dentry *d, const struct iattr *ia) {
     return i->ops->setattr(d, ia);
 }
 
-static bool in_group(uint32_t gid) {
-    pcb_t *p = get_current_process();
-
-    return p && (p->gid[0] == gid || p->gid[1] == gid || p->gid[2] == gid);
-}
-
 /* chmod, chown and utimes with their permission rules, then the file system. */
 int vfs_notify_change(struct dentry *d, const struct iattr *in) {
     struct inode *i = d->inode;
     struct iattr ia = *in;
-    bool owner = fs_uid() == i->uid, root = fs_is_root();
+    bool owner = fs_uid() == i->uid || capable(CAP_FOWNER), chown = capable(CAP_CHOWN);
 
     if (i->sb->flags & SB_RDONLY) return -EROFS;
-    if ((ia.valid & ATTR_MODE) && !owner && !root) return -EPERM;
+    if ((ia.valid & ATTR_MODE) && !owner) return -EPERM;
     if (ia.valid & (ATTR_UID | ATTR_GID)) {
-        if (!root) {
-            if ((ia.valid & ATTR_UID) && ia.uid != i->uid) return -EPERM;
-            if ((ia.valid & ATTR_GID) && ia.gid != i->gid && (!owner || !in_group(ia.gid))) return -EPERM;
+        if (!chown) {
+            if ((ia.valid & ATTR_UID) && (fs_uid() != i->uid || ia.uid != i->uid)) return -EPERM;
+            if ((ia.valid & ATTR_GID) && (fs_uid() != i->uid || (ia.gid != i->gid && !cred_in_group(ia.gid)))) return -EPERM;
         }
         if (!S_ISDIR(i->mode) && !(ia.valid & ATTR_MODE)) {            /* ownership changes drop setuid and setgid */
             uint32_t m = i->mode & 07777;
@@ -747,12 +741,12 @@ int vfs_notify_change(struct dentry *d, const struct iattr *in) {
     }
     if (ia.valid & ATTR_MODE) {
         ia.mode &= 07777;
-        if (!root && !in_group(i->gid)) ia.mode &= ~(uint32_t)S_ISGID;
+        if (!capable(CAP_FSETID) && !cred_in_group(i->gid)) ia.mode &= ~(uint32_t)S_ISGID;
     }
     if (ia.valid & (ATTR_ATIME | ATTR_MTIME)) {
         if (ia.valid & ATTR_TOUCH) {
-            if (!owner && !root) { int rc = inode_permission(i, MAY_WRITE); if (rc < 0) return rc; }
-        } else if (!owner && !root) {
+            if (!owner) { int rc = inode_permission(i, MAY_WRITE); if (rc < 0) return rc; }
+        } else if (!owner) {
             return -EPERM;
         }
     }
@@ -860,7 +854,7 @@ int vfs_mknod_at(const struct path *start, const char *name, mode_t mode, uint32
     switch (mode & S_IFMT) {
     case 0: mode |= S_IFREG; break;
     case S_IFREG: case S_IFIFO: case S_IFSOCK: break;
-    case S_IFCHR: case S_IFBLK: if (!fs_is_root()) return -EPERM; break;
+    case S_IFCHR: case S_IFBLK: if (!capable(CAP_MKNOD)) return -EPERM; break;
     case S_IFDIR: return -EPERM;
     default: return -EINVAL;
     }
@@ -912,7 +906,7 @@ out:
 /* ---- removing and renaming ------------------------------------------------------------- */
 
 static int check_sticky(const struct inode *dir, const struct inode *victim) {
-    if (!(dir->mode & S_ISVTX) || fs_is_root() || fs_uid() == victim->uid || fs_uid() == dir->uid) return 0;
+    if (!(dir->mode & S_ISVTX) || fs_uid() == victim->uid || fs_uid() == dir->uid || capable(CAP_FOWNER)) return 0;
     return -EPERM;
 }
 

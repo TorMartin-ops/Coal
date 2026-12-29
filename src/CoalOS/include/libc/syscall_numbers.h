@@ -225,6 +225,10 @@
 #define SYS_CLOSE_RANGE      436
 #define SYS_FACCESSAT2       439
 #define SYS_FCHMODAT2        452
+#define SYS_GETGROUPS        115
+#define SYS_SETGROUPS        116
+#define SYS_CAPGET           125
+#define SYS_CAPSET           126
 #define SYS_RECVMMSG         299
 #define SYS_SENDMMSG         307
 

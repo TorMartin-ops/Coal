@@ -275,6 +275,7 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len) {
  * counts each, they were a third of the instructions of a cp -a, whose paths are five to ten directories deep. */
 struct dentry *d_walk_cached(struct dentry *from, const char **pp) {
     uint32_t uid = fs_uid(), gid = fs_gid();
+    uint64_t caps = fs_caps();
     struct dentry *d = from;
     const char *p = *pp;
     uintptr_t fl = spinlock_acquire_irqsave(&dcache_lock);
@@ -290,7 +291,7 @@ struct dentry *d_walk_cached(struct dentry *from, const char **pp) {
         if (!*next) break;                                  /* the last component has rules of its own */
         len = (size_t)(q - p);
         if (len > VFS_NAME_MAX || (p[0] == '.' && (len == 1 || (len == 2 && p[1] == '.')))) break;
-        if (!d_is_dir(d) || inode_permission_as(d->inode, MAY_EXEC, uid, gid)) break;
+        if (!d_is_dir(d) || inode_permission_as(d->inode, MAY_EXEC, uid, gid, caps)) break;
         for (c = hash_tab[h & (hash_size - 1)]; c; c = c->hnext)
             if (c->hash == h && c->parent == d && !memcmp(c->name, p, len) && !c->name[len]) break;
         if (!c || c->mounted || !d_is_dir(c)) break;

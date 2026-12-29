@@ -144,11 +144,11 @@ void signal_send_group(tgroup_t *tg, int sig) {
 }
 
 /* Linux kill_ok_by_cred(): the sender's real or effective uid is the target's real or saved uid. SIGCONT also goes
- * to the sender's own session. The superuser may signal anyone. */
+ * to the sender's own session. CAP_KILL may signal anyone. */
 bool signal_permitted(const pcb_t *me, int sig, const tgroup_t *g) {
     const pcb_t *t = g->threads;
 
-    if (!me || !t || cred_is_root(me)) return true;
+    if (!me || !t || cred_capable(me, CAP_KILL)) return true;
     if (me->uid[1] == t->uid[0] || me->uid[1] == t->uid[2] || me->uid[0] == t->uid[0] || me->uid[0] == t->uid[2]) return true;
     return sig == SIGCONT && me->tg->sid == g->sid;
 }

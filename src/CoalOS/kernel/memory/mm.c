@@ -4,6 +4,7 @@
  */
 
 #include <kernel/memory/mm.h>
+#include <kernel/process/process.h>
 #include <kernel/debug/racecheck.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/memory/frame.h>
@@ -868,6 +869,13 @@ static int resolve_filemap(mm_struct_t *mm, vma_struct_t *v, uintptr_t page, boo
     return VM_FAULT_OK;
 }
 
+/* The program's stack is mapped at its full size from the start; RLIMIT_STACK is how far down new pages may come. */
+static bool below_stack_limit(const mm_struct_t *mm, const vma_struct_t *v, uintptr_t addr) {
+    const pcb_t *p = get_current_process();
+
+    return (v->vm_flags & VM_GROWS_DOWN) && v->vm_end == mm->start_stack && p && p->mm == mm && p->tg && v->vm_end - addr > p->tg->rlim[RL_STACK].cur;
+}
+
 static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, bool neighbours) {
     int r;
 
@@ -878,7 +886,7 @@ static int fault_page(mm_struct_t *mm, uintptr_t addr, bool write, bool fetch, b
         vma_struct_t *v = rbtree_find_vma(mm->vma_tree.root, addr);
         if (!v)
             v = grow_stack(mm, addr);
-        if (!v || !vma_allows(v, write, fetch)) {
+        if (!v || !vma_allows(v, write, fetch) || below_stack_limit(mm, v, addr)) {
             spinlock_release_irqrestore(&mm->lock, flags);
             return VM_FAULT_SEGV;
         }

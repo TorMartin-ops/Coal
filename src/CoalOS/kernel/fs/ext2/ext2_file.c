@@ -10,6 +10,7 @@
  * and until then a sync reaches the dirty ones through the cache's dirty list.
  */
 #define LOG_MODULE "ext2"
+#include <kernel/process/cred.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/debug/racecheck.h>
@@ -526,7 +527,7 @@ ssize_t ext2_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
         if ((int64_t)(at + n) > i->size) i->size = (int64_t)(at + n);
     }
     if (done) {
-        if (!fs_is_root()) {
+        if (!capable(CAP_FSETID)) {
             uintptr_t fl = spinlock_acquire_irqsave(&ei->flock);
 
             i->mode &= ~(uint32_t)(S_ISUID | ((i->mode & 0010) ? S_ISGID : 0));

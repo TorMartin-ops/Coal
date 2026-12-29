@@ -212,7 +212,7 @@ int sock_create(int domain, int type, int protocol) {
     if (kind == SOCK_STREAM && (protocol == 0 || protocol == IPPROTO_TCP)) protocol = IPPROTO_TCP;
     else if (kind == SOCK_DGRAM && (protocol == 0 || protocol == IPPROTO_UDP)) protocol = IPPROTO_UDP;
     else if (kind == SOCK_RAW && protocol == IPPROTO_ICMP) {
-        if (!cred_is_root(get_current_process())) return -EPERM;      /* a raw socket sees every ICMP packet (Linux: CAP_NET_RAW) */
+        if (!capable(CAP_NET_RAW)) return -EPERM;      /* a raw socket sees every ICMP packet */
     }
     else return kind == SOCK_STREAM || kind == SOCK_DGRAM || kind == SOCK_RAW ? -EPROTONOSUPPORT : -ESOCKTNOSUPPORT;
 
@@ -242,7 +242,7 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
     if (s->lport) rc = -EINVAL;
     else if (addr && addr != net_if.ip && addr != IP4_BROADCAST && !net_is_loopback(addr)) rc = -EADDRNOTAVAIL;
     else if (!port) rc = autobind(s);
-    else if (port < 1024 && !cred_is_root(get_current_process())) rc = -EACCES;        /* privileged ports */
+    else if (port < 1024 && !capable(CAP_NET_BIND_SERVICE)) rc = -EACCES;        /* privileged ports */
     else {
         for (int i = 0; i < NET_MAX_SOCKS && !rc; i++) {
             struct sock *o = net_socks[i];

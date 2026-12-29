@@ -218,7 +218,7 @@ static ssize_t vmgen_read(void *priv, void *buf, size_t len) {
     return (ssize_t)n;
 }
 static ssize_t vmgen_write(void *priv, const void *buf, size_t len) {
-    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     return vmgen_apply_text(buf, len) ? (ssize_t)len : -EINVAL;
 }
 

@@ -22,7 +22,15 @@ static int slot(uint32_t resource) {
     case RLIMIT_AS:    return RL_AS;
     case RLIMIT_FSIZE: return RL_FSIZE;
     case RLIMIT_NOFILE: return RL_NOFILE;
-    case RLIMIT_CORE:  return RL_CORE;                  /* stored only: Coal writes no core files */
+    case RLIMIT_STACK: return RL_STACK;
+    case RLIMIT_NICE:  return RL_NICE;
+    case RLIMIT_CORE:  return RL_CORE;                  /* stored only, from here on (rlimit.h) */
+    case RLIMIT_MEMLOCK: return RL_MEMLOCK;
+    case RLIMIT_LOCKS: return RL_LOCKS;
+    case RLIMIT_SIGPENDING: return RL_SIGPENDING;
+    case RLIMIT_MSGQUEUE: return RL_MSGQUEUE;
+    case RLIMIT_RTPRIO: return RL_RTPRIO;
+    case RLIMIT_RTTIME: return RL_RTTIME;
     default:           return -1;
     }
 }
@@ -40,6 +48,7 @@ static uint32_t cpu_deadline(const tgroup_t *p, uint32_t used_ms) {
 void rlimit_init(tgroup_t *p) {
     for (int i = 0; i < RL_COUNT; i++) p->rlim[i] = (struct rlim){ RLIM_INFINITY, RLIM_INFINITY };
     p->rlim[RL_NOFILE] = (struct rlim){ 1024, 4096 };
+    p->rlim[RL_NICE] = p->rlim[RL_RTPRIO] = (struct rlim){ 0, 0 };          /* Linux defaults */
     p->cpu_ms = p->cpu_ns_rem = 0;
     p->cpu_next = NEVER;
 }
@@ -52,7 +61,8 @@ void rlimit_fork(tgroup_t *child, const tgroup_t *parent) {
 
 int rlimit_set(tgroup_t *p, uint32_t resource, uint64_t cur, uint64_t max) {
     int i = slot(resource);
-    if (resource >= RLIMIT_NLIMITS || i < 0) return -EINVAL;
+    if (resource >= RLIMIT_NLIMITS) return -EINVAL;
+    if (i < 0) return cur == RLIM_INFINITY && max == RLIM_INFINITY ? 0 : -EINVAL;       /* not enforced: refused, not faked */
     if (cur > max) return -EINVAL;
     if (max > p->rlim[i].max) return -EPERM;           /* no privileges: limits only go down */
     p->rlim[i] = (struct rlim){ cur, max };

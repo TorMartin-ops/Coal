@@ -6,6 +6,8 @@
 struct rl { unsigned long cur, max; };
 static const char *lim(unsigned long v) { static char b[4][24]; static int i; i = (i + 1) & 3; if (v == ~0UL) return "INF"; snprintf(b[i], 24, "%lu", v); return b[i]; }
 
+static __attribute__((noinline)) int deep(int kb) { volatile char pad[1024]; pad[0] = 0; return kb ? deep(kb - 1) + pad[0] : 0; }
+
 int main(void) {
     init();
     scratch("rlimit");
@@ -92,6 +94,36 @@ int main(void) {
     }
     st = 0; K(SYS_wait4, c, &st, 0, 0);
     NOTE("RLIMIT_CPU 1s ends the spinner: signaled=%s", yn(WIFSIGNALED(st)));
+    /* the stack limit is looked at while the stack grows */
+    for (int kb = 100; kb <= 500; kb += 400) {
+        c = K(SYS_fork);
+        if (c == 0) {
+            struct rl sl = {256 << 10, 256 << 10};
+            K(SYS_setrlimit, RLIMIT_STACK, &sl);
+            K(SYS_exit, deep(kb));
+        }
+        st = 0; K(SYS_wait4, c, &st, 0, 0);
+        NOTE("%d KiB of stack with RLIMIT_STACK 256 KiB: signal %d", kb, WTERMSIG(st));
+    }
+    /* what su and runuser set: kept, inherited, never raised by an ordinary user */
+    c = K(SYS_fork);
+    if (c == 0) {
+        static const struct { int id; const char *name; } more[] = {{RLIMIT_MEMLOCK, "MEMLOCK"}, {RLIMIT_LOCKS, "LOCKS"}, {RLIMIT_SIGPENDING, "SIGPENDING"},
+            {RLIMIT_MSGQUEUE, "MSGQUEUE"}, {RLIMIT_RTTIME, "RTTIME"}, {RLIMIT_NICE, "NICE"}, {RLIMIT_RTPRIO, "RTPRIO"}};
+        K(SYS_setuid, 1000);
+        for (unsigned i = 0; i < sizeof more / sizeof *more; i++) {
+            char l[40];
+            struct rl lo = {0, i < 5 ? 100 : 0}, hi = {0, 101};
+            snprintf(l, sizeof l, "setrlimit(%s)", more[i].name);
+            R(l, K(SYS_setrlimit, more[i].id, &lo));
+            K(SYS_getrlimit, more[i].id, &r);
+            snprintf(l, sizeof l, "setrlimit(%s, raised)", more[i].name);
+            RF(l, K(SYS_setrlimit, more[i].id, &hi), "%s/%s", lim(r.cur), lim(r.max));
+        }
+        R("setpriority(self -1, NICE 0)", K(SYS_setpriority, 0, 0, -1));
+        K(SYS_exit, 0);
+    }
+    K(SYS_wait4, c, &st, 0, 0);
     /* NPROC is not checked for root; getpriority/setpriority round trip */
     R("getpriority(self)", K(SYS_getpriority, 0, 0));
     R("setpriority(self 5)", K(SYS_setpriority, 0, 0, 5));

@@ -181,7 +181,7 @@ static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
     size_t used = 0;
     int rc = 0;
 
-    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     ensure();
     mutex_lock(&wmx);
     while (used < len && rc == 0) {
@@ -210,7 +210,7 @@ static ssize_t ctx_write(void *priv, const void *buf, size_t len) {
 }
 
 static int ctx_open(void *priv) {
-    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     ensure();
     uintptr_t fl = spinlock_acquire_irqsave(&lock);
     agents++;

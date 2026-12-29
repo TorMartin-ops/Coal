@@ -159,11 +159,11 @@ static long parse_control(uintptr_t ucontrol, size_t clen, struct unix_ctl *ctl)
 
             if (h.len < CMSG_HDR + sizeof(c)) { r = -EINVAL; break; }
             memcpy(&c, k + off + CMSG_HDR, sizeof(c));
-            if (!fs_is_root()) {
-                bool uid_ok = c.uid == p->uid[0] || c.uid == p->uid[1] || c.uid == p->uid[2];
-                bool gid_ok = c.gid == p->gid[0] || c.gid == p->gid[1] || c.gid == p->gid[2];
+            {
+                bool uid_ok = capable(CAP_SETUID) || c.uid == p->uid[0] || c.uid == p->uid[1] || c.uid == p->uid[2];
+                bool gid_ok = capable(CAP_SETGID) || c.gid == p->gid[0] || c.gid == p->gid[1] || c.gid == p->gid[2];
 
-                if (c.pid != (int32_t)p->pid || !uid_ok || !gid_ok) { r = -EPERM; break; }
+                if ((c.pid != (int32_t)p->pid && !capable(CAP_SYS_ADMIN)) || !uid_ok || !gid_ok) { r = -EPERM; break; }
             }
             ctl->cred = c;
             ctl->has_cred = true;

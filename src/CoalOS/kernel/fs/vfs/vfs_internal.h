@@ -15,7 +15,8 @@ void mnt_put(struct mount *m);
 void dcache_init(void);
 void dcache_purge_sb(struct super_block *sb);
 struct dentry *d_walk_cached(struct dentry *from, const char **pp);
-int  inode_permission_as(const struct inode *i, int mask, uint32_t uid, uint32_t gid);
+int  inode_permission_as(const struct inode *i, int mask, uint32_t uid, uint32_t gid, uint64_t caps);
+uint64_t fs_caps(void);                         /* the effective capabilities of the caller */
 void d_exchange(struct dentry *a, struct dentry *b);
 
 /** Child lookup with dir->inode->lock already held. */

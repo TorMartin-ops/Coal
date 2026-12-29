@@ -434,7 +434,7 @@ static ssize_t tmpfs_write(vnode_t *v, off_t pos, const void *buf, size_t len) {
     }
     if (done) {
         if (pos + (off_t)done > i->size) i->size = pos + (off_t)done;
-        if (!fs_is_root()) i->mode &= ~(uint32_t)(S_ISUID | ((i->mode & 0010) ? S_ISGID : 0));
+        if (!capable(CAP_FSETID)) i->mode &= ~(uint32_t)(S_ISUID | ((i->mode & 0010) ? S_ISGID : 0));
         inode_touch(i, true);
     }
     mutex_unlock(&i->lock);

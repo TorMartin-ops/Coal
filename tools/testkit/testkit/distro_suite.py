@@ -39,9 +39,11 @@ PYTHON = ["python3.12"]
 GCC = ["gcc", "make", "size", "as", "ld", "touch"]
 NODE = ["node"]
 RUST_ROOT = os.path.realpath(os.path.expanduser("~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"))
-PROGRAMS = {"pystd": [], "bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"], "dns": ["getent"]}
+PROGRAMS = {"pystd": [], "bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"], "dns": ["getent"],
+            "privs": ["chown", "su", "runuser", "setpriv", "capsh", "ipcs"]}
 EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
-                 "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
+                 "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"},
+         "privs": {"/bin/bash": "/usr/bin/bash"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 
 
 def _sha256(path):
@@ -152,9 +154,10 @@ def _stamp_pycs(root, epoch):
                     f.write(struct.pack("<I", epoch & 0xFFFFFFFF))
 
 
-WANTS = {"dns": ("git", "getent")}
+WANTS = {"dns": ("git", "getent"), "privs": ("runuser", "setpriv", "capsh")}
 NODE_GROUPS = ("bash", "coreutils", "node")
 DNS_GROUPS = ("bash", "coreutils", "git", "python", "pystd", "dns")
+PRIVS_GROUPS = ("bash", "coreutils", "python", "privs")
 RUST_GROUPS = ("bash", "coreutils", "gcc", "rust")
 
 
@@ -236,7 +239,7 @@ def tests():
                                                         files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
                         deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name in ("meas", "scale") else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=(lambda text: "RESULT " + " | ".join(l for l in text.splitlines() if "MEAS" in l)) if name in ("meas", "scale") else _same_as_host(script), count=re.compile(r"@@END (\d+)")))
-    for name, groups, mb, memory, cost in (("dns", DNS_GROUPS, 160, 256, 60),):
+    for name, groups, mb, memory, cost in (("dns", DNS_GROUPS, 160, 256, 60), ("privs", PRIVS_GROUPS, 120, 256, 60)):
         files = Files(lambda n=name: {"/d/w_%s.sh" % n: _script("w_%s.sh" % n)})
         out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/w_%s.sh" % name, "/tmp/w"], memory_mb=memory, budget_s=600,
                                                         files=files, image=lambda base, g=groups, m=mb: image(base, g, m)),

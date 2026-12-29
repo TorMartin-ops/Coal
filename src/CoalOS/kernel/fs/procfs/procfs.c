@@ -31,9 +31,10 @@
 #define MAX_PIDS 64
 #define SNAPSHOT_MAX 1024
 #define MAPS_MAX 12288
+#define STAT_MAX 4096                   /* a line per process, with its groups */
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT, K_CACHESTAT };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT, K_CACHESTAT, K_CAPLAST, K_NGROUPS };
 
 struct node {
     enum kind kind;
@@ -53,6 +54,8 @@ static int pf(char *buf, size_t size, const char *fmt, ...) {
 
 
 /* ---- Rendering ------------------------------------------------------------ */
+
+static size_t text_max(enum kind k) { return k == K_MAPS ? MAPS_MAX : k == K_STATUS ? STAT_MAX : SNAPSHOT_MAX; }
 
 static size_t render(const struct node *n, char *out) {
     proc_info_t pi;
@@ -111,12 +114,17 @@ static size_t render(const struct node *n, char *out) {
     case K_STATUS:
         if (proc_info_get(n->pid, &pi) < 0) return 0;
         {
-            char hits[24];
+            char hits[24], groups[PROC_INFO_GROUPS * 11 + 2] = " ";
+            size_t gl = 0;
+            for (uint32_t i = 0; i < pi.ngroups; i++) gl += (size_t)pf(groups + gl, sizeof(groups) - gl, "%u ", pi.groups[i]);
             rlimit_hits_text(pi.rl_hits, hits, sizeof(hits));
-            return (size_t)pf(out, SNAPSHOT_MAX,
-                              "Name:\t%s\nState:\t%c\nTgid:\t%u\nPid:\t%u\nPPid:\t%u\nThreads:\t%u\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nRlimitHits:\t%s\n",
+            return (size_t)pf(out, STAT_MAX,
+                              "Name:\t%s\nState:\t%c\nTgid:\t%u\nPid:\t%u\nPPid:\t%u\nThreads:\t%u\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nGroups:\t%s\n"
+                              "CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\nCapAmb:\t%016lx\nNoNewPrivs:\t%u\nRlimitHits:\t%s\n",
                               pi.name, pi.state, pi.tgid, pi.pid, pi.ppid, pi.nthreads, pi.uid[0], pi.uid[1], pi.uid[2], pi.uid[1],
-                              pi.gid[0], pi.gid[1], pi.gid[2], pi.gid[1], hits);
+                              pi.gid[0], pi.gid[1], pi.gid[2], pi.gid[1], groups, (unsigned long)pi.caps.inheritable,
+                              (unsigned long)pi.caps.permitted, (unsigned long)pi.caps.effective, (unsigned long)pi.caps.bounding,
+                              (unsigned long)pi.caps.ambient, pi.no_new_privs, hits);
         }
     case K_STAT:                                    /* fields 1-7 are real; the accounting fields are not tracked and read 0 */
         if (proc_info_get(n->pid, &pi) < 0) return 0;
@@ -166,6 +174,8 @@ static size_t render(const struct node *n, char *out) {
         return 0;
     case K_PIDMAX:
         return (size_t)pf(out, SNAPSHOT_MAX, "32768\n");
+    case K_CAPLAST: return (size_t)pf(out, SNAPSHOT_MAX, "%d\n", CAP_LAST_CAP);
+    case K_NGROUPS: return (size_t)pf(out, SNAPSHOT_MAX, "%d\n", NGROUPS_MAX);
     case K_MAPS: {                                  /* the calling process's own address space (see open_node) */
         pcb_t *cur = get_current_process();
         return cur && cur->mm ? mm_render_maps(cur->mm, out, MAPS_MAX) : 0;
@@ -205,7 +215,7 @@ static int open_node(enum kind kind, uint32_t pid, int flags, vnode_t *v) {
     n->kind = kind;
     n->pid = pid;
     if (kind >= K_MEMINFO) {
-        n->text = kmalloc(kind == K_MAPS ? MAPS_MAX : SNAPSHOT_MAX);
+        n->text = kmalloc(text_max(kind));
         if (!n->text) { kfree(n); return -ENOMEM; }
         n->len = render(n, n->text);
     }
@@ -224,6 +234,8 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
     if (!strcmp(q, "sys")) return open_node(K_SYSDIR, 0, flags, v);
     if (!strcmp(q, "sys/kernel")) return open_node(K_KERNDIR, 0, flags, v);
     if (!strcmp(q, "sys/kernel/pid_max")) return open_node(K_PIDMAX, 0, flags, v);
+    if (!strcmp(q, "sys/kernel/cap_last_cap")) return open_node(K_CAPLAST, 0, flags, v);
+    if (!strcmp(q, "sys/kernel/ngroups_max")) return open_node(K_NGROUPS, 0, flags, v);
     for (const char *p = path; *p;) {
         while (*p == '/') p++;
         if (!*p) break;
@@ -328,10 +340,11 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
         pf(out->name, sizeof(out->name), "%u", tids[i - 2]);
         out->ino = 1000 + tids[i - 2];
     } else if (n->kind == K_SYSDIR || n->kind == K_KERNDIR) {
-        if (i - 2 >= 1) return 0;
-        strcpy(out->name, n->kind == K_SYSDIR ? "kernel" : "pid_max");
+        static const char *const kern_names[] = { "pid_max", "cap_last_cap", "ngroups_max" };
+        if (i - 2 >= (n->kind == K_SYSDIR ? 1u : 3u)) return 0;
+        strcpy(out->name, n->kind == K_SYSDIR ? "kernel" : kern_names[i - 2]);
         out->type = n->kind == K_SYSDIR ? DT_DIR : DT_REG;
-        out->ino = 200 + n->kind;
+        out->ino = 200 + n->kind + 10 * i;
     } else if (n->kind == K_FDDIR) {
         int fds[256];
         unsigned cnt = sys_fd_list(fds, 256);
@@ -483,4 +496,15 @@ long procfs_fd_reopen(int fd, uint32_t flags, uint32_t mode) {
     rc = vfs_open_at(NULL, path, (int)(flags & ~(uint32_t)O_CLOEXEC), mode & 07777, &f);
     kfree(path);
     return rc ? rc : sys_install_file(f, 0, (flags & O_CLOEXEC) != 0);
+}
+
+void procfs_follow_exe(char *path, size_t size) {
+    size_t len = strlen(path);
+    proc_info_t pi;                                     /* exe is as long as what readlink can give */
+
+    if (len < 5 || strcmp(path + len - 4, "/exe")) return;
+    long n = procfs_readlink(path, pi.exe, sizeof(pi.exe) - 1);
+    if (n <= 0 || (size_t)n >= size) return;
+    memcpy(path, pi.exe, (size_t)n);
+    path[n] = '\0';
 }

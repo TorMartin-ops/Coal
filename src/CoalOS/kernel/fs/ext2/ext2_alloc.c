@@ -7,6 +7,7 @@
  * descriptor block (dirtying it) on every change; the superblock totals are summed when the volume is flushed.
  */
 #define LOG_MODULE "ext2"
+#include <kernel/process/cred.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/vfs/fs_errno.h>
 #include <kernel/lib/string.h>
@@ -169,7 +170,7 @@ out:
 int ext2_alloc_block(struct ext2_sb_info *sbi, uint32_t goal, uint32_t *out) {
     uint32_t g0, want;
 
-    if (!fs_is_root() && ext2_free_blocks_total(sbi) <= sbi->r_blocks) return -ENOSPC;
+    if (fs_uid() != 0 && !capable(CAP_SYS_RESOURCE) && ext2_free_blocks_total(sbi) <= sbi->r_blocks) return -ENOSPC;
     if (goal < sbi->first_data_block || goal >= sbi->blocks_count) goal = sbi->first_data_block;
     g0 = (goal - sbi->first_data_block) / sbi->blocks_per_group;
     want = goal - sbi->grp[g0].first_block;

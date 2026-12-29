@@ -1,0 +1,22 @@
+# What su and runuser need beyond the programs: the PAM modules and their configuration.
+/etc/login.defs
+/etc/pam.d/common-account
+/etc/pam.d/common-auth
+/etc/pam.d/common-password
+/etc/pam.d/common-session
+/etc/pam.d/other
+/etc/pam.d/runuser
+/etc/pam.d/su
+/etc/pam.d/su-l
+/etc/security/limits.conf
+/etc/security/pam_env.conf
+/usr/lib/x86_64-linux-gnu/security/pam_deny.so
+/usr/lib/x86_64-linux-gnu/security/pam_env.so
+/usr/lib/x86_64-linux-gnu/security/pam_keyinit.so
+/usr/lib/x86_64-linux-gnu/security/pam_limits.so
+/usr/lib/x86_64-linux-gnu/security/pam_mail.so
+/usr/lib/x86_64-linux-gnu/security/pam_permit.so
+/usr/lib/x86_64-linux-gnu/security/pam_rootok.so
+/usr/lib/x86_64-linux-gnu/security/pam_umask.so
+/usr/lib/x86_64-linux-gnu/security/pam_unix.so
+/etc/pam.d/runuser-l

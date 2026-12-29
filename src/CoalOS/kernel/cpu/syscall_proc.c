@@ -6,6 +6,7 @@
 #include <kernel/sync/bkl.h>
 #include <kernel/debug/racecheck.h>
 #include "syscall_internal.h"
+#include <kernel/fs/procfs.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/memory/kmalloc.h>
@@ -71,6 +72,7 @@ long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
 
     if (!kpath) return -ENOMEM;
     err = copy_path_from_user((const char *)path, kpath, PATH_MAX_SYS);
+    if (!err) procfs_follow_exe(kpath, PATH_MAX_SYS);           /* programs start themselves again by this name */
     if (!err) err = vfs_stat_at(NULL, kpath, LOOKUP_FOLLOW, &st);
     if (!err) err = S_ISDIR(st.st_mode) ? -EACCES : !S_ISREG(st.st_mode) ? -EACCES : 0;
     if (!err) err = vfs_access_at(NULL, kpath, MAY_EXEC, LOOKUP_FOLLOW, true);
@@ -82,6 +84,7 @@ long sc_execve(uintptr_t path, uintptr_t argv, uintptr_t envp) {
     kfree(kpath);
     if (err == 0) {
         get_current_process()->tg->execed = true;
+        cred_exec(get_current_process());
         proc_exec_reset(get_current_process());
         return regs->rax;               /* the new image's initial rax */
     }
@@ -166,7 +169,7 @@ long sc_getpriority(int which, uint32_t who) {
 
 /* The caller's effective uid is the target's real or effective uid (Linux check_same_owner). */
 static bool same_owner(const pcb_t *me, const pcb_t *t) {
-    return cred_is_root(me) || me->uid[1] == t->uid[0] || me->uid[1] == t->uid[1];
+    return cred_capable(me, CAP_SYS_NICE) || me->uid[1] == t->uid[0] || me->uid[1] == t->uid[1];
 }
 
 long sc_setpriority(int which, uint32_t who, int nice) {
@@ -181,7 +184,7 @@ long sc_setpriority(int which, uint32_t who, int nice) {
     else {
         int level = nice < -20 ? -20 : nice > 19 ? 19 : nice;
 
-        if (level < p->task.nice && !cred_is_root(me)) rc = -EACCES;      /* RLIMIT_NICE is 0: only lower priorities */
+        if (level < p->task.nice && !cred_capable(me, CAP_SYS_NICE) && (uint64_t)(20 - level) > p->tg->rlim[RL_NICE].cur) rc = -EACCES;
         else scheduler_set_nice(&p->task, level);
     }
     tasklist_unlock(fl);
@@ -239,7 +242,7 @@ long sc_getpgrp(void) { return get_current_process()->tg->pgid; }
 static bool prlimit_permitted(const pcb_t *me, const tgroup_t *g) {
     const pcb_t *t = g->threads;
 
-    if (cred_is_root(me) || !t) return true;
+    if (cred_capable(me, CAP_SYS_ADMIN) || !t) return true;           /* Linux: CAP_SYS_RESOURCE, which nobody has here */
     return me->uid[0] == t->uid[0] && me->uid[0] == t->uid[1] && me->uid[0] == t->uid[2] &&
            me->gid[0] == t->gid[0] && me->gid[0] == t->gid[1] && me->gid[0] == t->gid[2];
 }
@@ -284,7 +287,6 @@ long sc_prctl(int op, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5) {
     pcb_t *p = get_current_process();
     char name[16];
 
-    (void)a3; (void)a4; (void)a5;
     switch (op) {
     case PR_SET_PDEATHSIG:
         if (a2 > NSIG) return -EINVAL;
@@ -318,7 +320,7 @@ long sc_prctl(int op, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5) {
         int v = 0;
         return copy_to_user((void *)a2, &v, sizeof(v)) ? -EFAULT : 0;
     }
-    default: return -EINVAL;
+    default: return prctl_caps(op, a2, a3, a4, a5);
     }
 }
 

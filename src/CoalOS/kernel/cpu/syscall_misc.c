@@ -182,7 +182,7 @@ long sc_getegid(void) { return get_current_process()->gid[1]; }
 
 static bool is_one_of(const uint32_t id[3], uint32_t x) { return x == id[0] || x == id[1] || x == id[2]; }
 
-/* setuid/setgid: root sets all three, others only the effective id to the real or saved one. */
+/* setuid/setgid: a privileged caller sets all three, others only the effective id to the real or saved one. */
 static long set_one(uint32_t id[3], uint32_t x, bool priv) {
     if (priv) id[0] = id[1] = id[2] = x;
     else if (x == id[0] || x == id[2]) id[1] = x;
@@ -210,12 +210,22 @@ static long set_res(uint32_t id[3], uint32_t r, uint32_t e, uint32_t s, bool pri
     return 0;
 }
 
-long sc_setuid(uint32_t u)  { pcb_t *p = get_current_process(); return set_one(p->uid, u, p->uid[1] == 0); }
-long sc_setgid(uint32_t g)  { pcb_t *p = get_current_process(); return set_one(p->gid, g, p->uid[1] == 0); }
-long sc_setreuid(uint32_t r, uint32_t e) { pcb_t *p = get_current_process(); return set_re(p->uid, r, e, p->uid[1] == 0); }
-long sc_setregid(uint32_t r, uint32_t e) { pcb_t *p = get_current_process(); return set_re(p->gid, r, e, p->uid[1] == 0); }
-long sc_setresuid(uint32_t r, uint32_t e, uint32_t s) { pcb_t *p = get_current_process(); return set_res(p->uid, r, e, s, p->uid[1] == 0); }
-long sc_setresgid(uint32_t r, uint32_t e, uint32_t s) { pcb_t *p = get_current_process(); return set_res(p->gid, r, e, s, p->uid[1] == 0); }
+/* What a change of the uids does to the capability sets follows it. */
+static long uids_set(long rc, pcb_t *p, const uint32_t old[3]) {
+    if (!rc) cred_uids_changed(p, old);
+    return rc;
+}
+#define SET_UIDS(set, ...) \
+    pcb_t *p = get_current_process(); \
+    uint32_t old[3] = { p->uid[0], p->uid[1], p->uid[2] }; \
+    return uids_set(set(p->uid, __VA_ARGS__, cred_capable(p, CAP_SETUID)), p, old)
+
+long sc_setuid(uint32_t u)  { SET_UIDS(set_one, u); }
+long sc_setreuid(uint32_t r, uint32_t e) { SET_UIDS(set_re, r, e); }
+long sc_setresuid(uint32_t r, uint32_t e, uint32_t s) { SET_UIDS(set_res, r, e, s); }
+long sc_setgid(uint32_t g)  { return set_one(get_current_process()->gid, g, capable(CAP_SETGID)); }
+long sc_setregid(uint32_t r, uint32_t e) { return set_re(get_current_process()->gid, r, e, capable(CAP_SETGID)); }
+long sc_setresgid(uint32_t r, uint32_t e, uint32_t s) { return set_res(get_current_process()->gid, r, e, s, capable(CAP_SETGID)); }
 
 static long get_res(const uint32_t id[3], uintptr_t r, uintptr_t e, uintptr_t s) {
     const uintptr_t dst[3] = {r, e, s};
@@ -333,12 +343,12 @@ long sc_sysinfo(uintptr_t uinfo) {
 /* chroot, settimeofday, clock_settime, sethostname and setdomainname are not implemented. The privilege check still
  * comes first, so an unprivileged caller gets the answer Linux gives (EPERM) and root learns the truth. */
 long sc_root_only(void) {
-    return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;
+    return capable(CAP_SYS_ADMIN) ? -ENOSYS : -EPERM;
 }
 
 long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     (void)magic2;
-    if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
+    if (!capable(CAP_SYS_BOOT)) return -EPERM;       /* the capability is checked before the arguments */
     if (magic1 != LINUX_REBOOT_MAGIC1) return -EINVAL;
 
     switch (cmd) {
@@ -375,9 +385,9 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
     }
 }
 
-/* The kernel log is the superuser's, as with kernel.dmesg_restrict=1: every action, before the type is looked at. */
+/* The kernel log is for CAP_SYSLOG, as with kernel.dmesg_restrict=1: every action, before the type is looked at. */
 long sc_syslog(int type, uintptr_t ubuf, int len) {
-    if (!cred_is_root(get_current_process())) return -EPERM;
+    if (!capable(CAP_SYSLOG)) return -EPERM;
     if (type == SYSLOG_ACTION_CLOSE || type == SYSLOG_ACTION_OPEN) return 0;
     if (type == SYSLOG_ACTION_SIZE_BUFFER) return KLOG_RING_SIZE;
     if (type == SYSLOG_ACTION_CLEAR) { klog_ring_clear(); return 0; }

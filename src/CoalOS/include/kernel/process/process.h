@@ -11,6 +11,7 @@
 #include <kernel/memory/mm.h>
 #include <kernel/cpu/vdso_abi.h>
 #include <kernel/process/rlimit.h>
+#include <kernel/process/cred.h>
 #include <kernel/process/scheduler.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/process/signal.h>
@@ -107,6 +108,8 @@ typedef struct pcb {
     drv_waitq_t vfork_wait;
     bool     vfork_pending;
     uint32_t uid[3], gid[3];          /* real, effective, saved */
+    struct cred_caps caps;
+    struct cred_groups *groups;       /* supplementary groups, NULL: none */
     bool     no_new_privs;
     void    *unix_release;            /* net/unix.c: the descriptor releases in progress on this task, so they do not nest */
 
@@ -121,9 +124,6 @@ typedef struct pcb {
 } pcb_t;
 
 pcb_t *get_current_process(void);
-
-/** Credentials: euid 0 is the superuser and passes every check below (there are no capability sets). */
-static inline bool cred_is_root(const pcb_t *p) { return p->uid[1] == 0; }
 
 /** The register frame the current task entered the kernel with (a system call or interrupt from user mode). */
 static inline isr_frame_t *user_regs_of(pcb_t *p) { return (isr_frame_t *)p->kernel_stack_vaddr_top - 1; }

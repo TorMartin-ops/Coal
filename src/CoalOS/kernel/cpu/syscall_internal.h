@@ -171,6 +171,11 @@ DECL(sc_clock_nanosleep(uint32_t clk, uint32_t flags, uintptr_t ureq, uintptr_t 
 DECL(sc_nanosleep(uintptr_t, uintptr_t))
 DECL(sc_uname(uintptr_t))
 DECL(sc_getuid(void))
+DECL(sc_capget(uintptr_t, uintptr_t))
+DECL(sc_capset(uintptr_t, uintptr_t))
+DECL(sc_getgroups(int32_t, uintptr_t))
+DECL(sc_setgroups(int32_t, uintptr_t))
+long prctl_caps(int op, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);     /* syscall_cred.c */
 DECL(sc_geteuid(void))
 DECL(sc_getgid(void))
 DECL(sc_getegid(void))
