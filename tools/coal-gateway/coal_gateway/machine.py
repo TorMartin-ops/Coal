@@ -138,6 +138,12 @@ def machine_kind():
     return kind
 
 
+def ata_disk_args(disk):
+    """The disk on the first ATA channel. The format is named: with -hda QEMU guesses it from the first bytes, which the guest writes,
+    and an image header can name other files of the host."""
+    return ["-drive", "file=%s,format=raw,if=ide,index=0,media=disk" % disk.replace(",", ",,")]
+
+
 def free_pages_args(bus, modern):
     """The device over which the guest tells QEMU which memory it does not use, so that the host gets it back
     (kernel/drivers/virtio/virtio_balloon.c). COAL_FREE_PAGES=0 leaves it out, COAL_FREE_PAGES=MS sets how long it waits."""
@@ -276,7 +282,7 @@ class Machine:
             args += ["-drive", "file=%s,if=none,id=root,format=%s" % (disk, disk_format),
                      "-device", "virtio-blk-%s,drive=root%s" % (bus, modern)]
         else:
-            args += ["-hda", disk]
+            args += ata_disk_args(disk)
         if "port" in v:
             args += ["-device", "virtio-serial-%s,max_ports=2%s" % (bus, modern),
                      "-chardev", "socket,id=agent0,path=%s,server=on,wait=off" % com2,
@@ -383,7 +389,7 @@ class Machine:
                     cmdline.append("coal.freepages=" + wait)
                 cmd += args + ["-kernel", os.path.join(self.build_dir, "kernel.bin"), "-append", " ".join(cmdline)]
             else:
-                cmd += ["-cdrom", iso, "-hda", disk, "-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
+                cmd += ["-cdrom", iso] + ata_disk_args(disk) + ["-boot", "d", "-serial", "unix:%s,server=on,wait=off" % com2]
             if snapshot:
                 cmd.append("-snapshot")
             cmd += os.environ.get("COAL_QEMU_ARGS", "").split()

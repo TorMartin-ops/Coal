@@ -4,6 +4,7 @@
 
 December 2026, newest first:
 
+- Without virtio devices the ATA disk is opened as a raw image; QEMU guessed the format from bytes that the guest can write.
 - Gateway: a message from the guest that cannot be handled ends the link with a reason; calls no longer wait for their timeout. The transfer and frame
   sizes agentd announces are kept within bounds.
 - `coal_restore` no longer runs the command line stored in a VM snapshot: the program, the paths, the network mode and `COAL_QEMU_ARGS` are the

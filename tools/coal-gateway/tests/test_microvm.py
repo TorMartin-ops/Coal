@@ -96,6 +96,14 @@ class Microvm(StubQemu):
                 _, argv = self.started(m)
                 self.assertNotIn("microvm,", " ".join(argv))
 
+    def test_the_disk_format_is_never_guessed(self):
+        """The guest writes the disk: a header it left there must not turn the raw image into one that names other files."""
+        for virtio in ("", "port", "blk,port"):
+            _, argv = self.started(Machine(virtio=virtio))
+            self.assertNotIn("-hda", argv)
+            drives = [a for a in argv if a.startswith("file=%s/disk.img," % self.dir)]
+            self.assertEqual([",format=raw" in d for d in drives], [True], virtio)
+
     def test_the_small_program_only_under_kvm(self):
         self.stub("qemu-system-x86_64-microvm")
         with mock.patch.object(machine_mod, "kvm_usable", lambda: True):
