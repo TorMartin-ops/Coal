@@ -537,7 +537,7 @@ def coal_session_replay(call, a):
 
 # --- verdicts (docs/agent-vm/verdict.md) ----------------------------------------------------------------------------
 
-_TREE = "Host directory inside the gateway's context roots (COAL_CONTEXT_ROOTS), or DIR@REVISION of a git repository. Ignored files and secrets are left out."
+_TREE = "Host directory inside the gateway's context roots (COAL_CONTEXT_ROOTS), or DIR@REVISION of a git repository. Files that git ignores, files that look like secrets (even tracked ones) and submodules are left out; the answer names them."
 _CASE = {"command": {"type": "string", "description": "Shell text, run in the root of the tree, e.g. python3 -m pytest -q."},
          "image": {"type": "string", "enum": ["python", "base"], "description": "python (default): Python 3.12 and pytest; base: Coal's own shell and tools."},
          "seed": {"type": "integer", "description": "Seed of the guest's random numbers (default 1)."},
@@ -573,9 +573,9 @@ def _paths(a, key):
     return v
 
 
-@tool("coal_verdict", "Run a test command on a host source tree in a FRESH guest and get a verdict that anyone can compute again: the same tree, command, "
-      "image, seed and clock give the same output, bit for bit, with no recording and without KVM. Returns the exit code, the output and a small JSON "
-      "receipt (about 1 KB) that `tools/coal verify` or coal_verify checks from the checker's own files. With base_tree the receipt says "
+@tool("coal_verdict", "Run a test command on a host source tree in a FRESH guest and get a verdict that can be computed again: the same tree, command, "
+      "image, seed and clock gave the same output, bit for bit, in every check so far (one host, one QEMU version), with no recording and without KVM. Returns the exit code, the output and a small JSON "
+      "receipt (about 2 KB) that `tools/coal verify` or coal_verify checks from the checker's own files and a build of the same sources. With base_tree the receipt says "
       "both verdicts (fails on the old tree, passes on the new one). The guest has no network and none of this VM's state.",
       dict({"tree": {"type": "string", "description": _TREE},
             "base_tree": {"type": "string", "description": "An older tree to run the command on first."},
@@ -583,29 +583,36 @@ def _paths(a, key):
            **_CASE), ["tree", "command"], title="A repeatable test verdict", task="always")
 def coal_verdict(call, a):
     from . import verdict, verdict_text
-    case, tree = _case(a), _tree(a, "tree")
-    guest, overlay = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python"), _paths(a, "overlay")
+    case, tree, overlay = _case(a), _tree(a, "tree"), _paths(a, "overlay")
+    verdict.out_of_the_trees(verdict.receipt_dir(), [a["tree"]])
     if overlay and not a.get("base_tree"):
         raise ToolError("overlay needs base_tree")
-    sides = [("base_tree", verdict.with_overlay(_tree(a, "base_tree"), tree, overlay))] if a.get("base_tree") else []
-    runs = [(name, side, verdict.run(guest, side, case)) for name, side in sides + [("tree", tree)]]
+    guest, sides = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python"), [("tree", tree)]
+    if a.get("base_tree"):
+        base = _tree(a, "base_tree")
+        overlay = verdict.used_overlay(base, tree, overlay)
+        sides.insert(0, ("base_tree", verdict.with_overlay(base, tree, overlay)))
+    runs = [(name, side, verdict.run(guest, side, case)) for name, side in sides]
     receipt = verdict.make_receipt(guest, case, [(side, o) for _, side, o in runs], overlay)
     path = verdict.save(receipt)
-    return "%s\nreceipt: %s" % (verdict_text.verdict(case, [(n, o) for n, _, o in runs]), path), {
-        "exit_code": runs[-1][2].exit_code, "base_exit_code": runs[0][2].exit_code if sides else None, "receipt": receipt, "receipt_path": path}
+    return "%s\nreceipt: %s" % (verdict_text.verdict(case, [(n, o) for n, _, o in runs], sides), path), {
+        "exit_code": runs[-1][2].exit_code, "base_exit_code": runs[0][2].exit_code if len(runs) > 1 else None, "receipt": receipt, "receipt_path": path,
+        "left_out": {name: side.left_out for name, side in sides if side.left_out}}
 
 
 @tool("coal_verify", "Check a receipt of coal_verdict from your own files: the guest is built from the tree you name and the command runs again. "
-      "Says same, or names every field that differs. A receipt is a claim: nothing in it is believed.",
+      "Says same, or names every field that differs. The author's QEMU, e2fsprogs and build tools cannot be confirmed; where yours are others, the answer says so. "
+      "Needs a build of the same sources. Read the command it prints: a receipt for `true` is same too.",
       {"receipt": {"type": "object", "description": "The receipt's JSON."}, "tree": {"type": "string", "description": _TREE},
        "base_tree": {"type": "string", "description": "The older tree, for a receipt with two verdicts."}}, ["receipt", "tree"],
       title="Check a verdict receipt", read_only=True, task="always")
 def coal_verify(call, a):
     from . import verdict, verdict_text
     receipt = verdict.check_form(a.get("receipt"))
-    r = verdict.verify(receipt, verdict.coal_guest(call.machine.build_dir, receipt["guest"]["image"]), _tree(a, "tree"),
-                       _tree(a, "base_tree") if a.get("base_tree") else None)
-    return verdict_text.verified(r), {"same": r["same"], "differences": r["differences"], "notes": r["notes"]}
+    sides = [(key, _tree(a, key)) for key in ("base_tree", "tree") if key == "tree" or a.get(key)]
+    r = verdict.verify(receipt, verdict.coal_guest(call.machine.build_dir, receipt["guest"]["image"]), sides[-1][1], sides[0][1] if len(sides) > 1 else None)
+    return verdict_text.verified(r, sides), dict({k: r[k] for k in ("same", "differences", "unchecked", "notes")},
+                                                 left_out={name: tree.left_out for name, tree in sides if tree.left_out})
 
 
 @tool("coal_why_flipped", "Find what makes a test fail. With tree_pass: the smallest set of changed files, then changed blocks of lines in them, that turns the "
@@ -625,6 +632,7 @@ def coal_verify(call, a):
 def coal_why_flipped(call, a):
     from . import cause, verdict, verdict_text
     case, failing, runs = _case(a), _tree(a, "tree_fail"), _int(a, "max_runs", cause.MAX_RUNS, 2, 500)
+    verdict.out_of_the_trees(verdict.receipt_dir(), [a["tree_fail"]])
     guest = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python")
     if a.get("tree_pass") or a.get("passes_with") or a.get("fails_with"):
         sides = [cause.Side(tree, _changed(case, a, key)) for tree, key in (
@@ -632,6 +640,7 @@ def coal_why_flipped(call, a):
         r = cause.why_flipped(guest, sides[0], sides[1], runs, cancelled=call.cancel.is_set)
         text, pairs = verdict_text.flipped(r), list(zip(sides, (r["failing"], r["passing"])))
         data = {k: r[k] for k in ("changes", "minimal", "undo_passes", "holds", "of_seeds", "runs")}
+        data["left_out"] = {name: side.tree.left_out for name, side in zip(("failing", "passing"), sides) if side.tree.left_out}
     else:
         env = a.get("try_env") or {}
         if not isinstance(env, dict) or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in env.values()):
@@ -644,6 +653,8 @@ def coal_why_flipped(call, a):
     for name, (side, outcome) in zip(("failing", "passing"), pairs):
         paths[name] = verdict.save(verdict.make_receipt(guest, side.case, [(side.tree, outcome)]))
         text += "\nreceipt of the %s side: %s" % (name, paths[name])
+    text = "\n".join([verdict_text.clean(line) for line in verdict_text.left_out(
+        [("tree_fail", failing)] + ([("tree_pass", sides[1].tree)] if a.get("tree_pass") else []))] + [text])
     return text, dict(data, receipts=paths)
 
 

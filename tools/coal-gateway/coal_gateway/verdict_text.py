@@ -1,9 +1,19 @@
 """Verdicts, receipts and causes in words: one place for the command line (tools/coal) and the MCP tools."""
+import json
+
 from .verdict import CLOCK
 
 GUEST_S = 64e-9                         # guest seconds per instruction (icount shift=6)
 NOT_COVERED = ("Not covered: thread orders beyond what these settings happen to move (one CPU, one schedule per input; 'passes' does not mean 'no race'), "
                "the network (the guest has none), and the difference between this emulated guest and your own machine.")
+
+
+SHOWN = 5                               # names in a list of files that were left out
+
+
+def clean(text):
+    """The text with nothing in it that UTF-8 cannot say (bytes of a Latin-1 file name): it goes to a terminal or into JSON."""
+    return text.encode("utf-8", "backslashreplace").decode()
 
 
 def _settings(case):
@@ -12,18 +22,59 @@ def _settings(case):
 
 
 def run_line(name, o):
-    return "%s: %s, %d million guest instructions, %.1f s here" % (name, o.word(), o.guest_insn // 1000000, o.host_s)
+    waited = ", after %.0f s of waiting for another guest" % o.waited_s if o.waited_s >= 1 else ""
+    return "%s: %s, %d million guest instructions, %.1f s here%s" % (name, o.word(), o.guest_insn // 1000000, o.host_s, waited)
 
 
-def verdict(case, runs):
-    """runs: [(name, Outcome)]"""
-    return "\n".join(["%s (%s)" % (case.command, _settings(case))] + [run_line(n, o) for n, o in runs] + ["--- output of the last run ---", runs[-1][1].output])
+def _names(names):
+    more = len(names) - SHOWN
+    return ", ".join(names[:SHOWN]) + (" and %d more" % more if more > 0 else "")
 
 
-def verified(r):
-    head = {True: "SAME: every claim of the receipt was computed again here", False: "DIFFERENT", None: "NOT CHECKED"}[r["same"]]
-    return "\n".join([head] + ["  " + d for d in r["differences"]] + ["note: " + n for n in r["notes"]] +
-                     [run_line("run %d" % (i + 1), o) for i, o in enumerate(r["runs"])])
+def left_out(sides):
+    """sides: [(name, tree)]. Lines about the files that are not in the trees; the first kind is counted in a receipt."""
+    out = []
+    for name, tree in sides:
+        missing, ignored = getattr(tree, "left_out", {}), getattr(tree, "ignored", [])
+        if missing:
+            out.append("LEFT OUT of %s: %d: %s" % (name, len(missing), _names(["%s (%s)" % (json.dumps(p, ensure_ascii=False)[1:-1], w) for p, w in sorted(missing.items())])))
+        if ignored:
+            out.append("not in %s, because git ignores it: %s" % (name, _names([json.dumps(p, ensure_ascii=False)[1:-1] for p in sorted(ignored)])))
+    return out
+
+
+def verdict(case, runs, sides=()):
+    """runs: [(name, Outcome)], sides: [(name, tree)]"""
+    return clean("\n".join(["%s (%s)" % (case.command, _settings(case))] + left_out(sides) + [run_line(n, o) for n, o in runs] +
+                           ["--- output of the last run ---", runs[-1][1].output]))
+
+
+def _subject(r):
+    """What a receipt is about. Its strings come from somebody else: written as JSON, they cannot pretend to be lines of this answer."""
+    case = r["case"]
+    out = ["The receipt is about: %s" % json.dumps(case["command"], ensure_ascii=False),
+           "  image %s, seed %d, clock %s, %d MiB, at most %d guest seconds" % (json.dumps(r["guest"]["image"]), case["seed"], case["clock"], case["memory_mb"], case["timeout_s"]),
+           "  env: %s" % (json.dumps(case["env"], ensure_ascii=False, sort_keys=True) if case["env"] else "none")]
+    if len(r["runs"]) == 2:
+        out.append("  run 1 is the older tree%s, run 2 the tree" % (" with %s of the newer one" % json.dumps(r["overlay"], ensure_ascii=False) if r.get("overlay") else ""))
+    return out
+
+
+def verified(v, sides=()):
+    claims = v["receipt"]["runs"]
+    if v["same"]:
+        head = "SAME: the inputs, output, exit status and instruction count of the receipt were computed again here"
+        if v["unchecked"]:
+            head += ", EXCEPT these claims, which are not true of this machine and were not checked:"
+    elif v["other_verdict"]:
+        said = ["times out" if c["timeout"] else "exit status %d" % c["exit_code"] for c in claims]
+        head = "DIFFERENT VERDICT: the receipt says %s, here it is %s" % (
+            " and ".join(said), " and ".join("times out" if o.timeout else "exit status %d" % o.exit_code for o in v["runs"]))
+    else:
+        head = "NOT CHECKED" if v["same"] is None else "DIFFERENT"
+    return clean("\n".join([head] + ["  " + d for d in (v["differences"] or v["unchecked"])] + (["not checked: " + d for d in v["unchecked"]] if v["differences"] else []) +
+                           ["note: " + n for n in v["notes"]] + _subject(v["receipt"]) + left_out(sides) +
+                           [run_line("run %d" % (i + 1), o) for i, o in enumerate(v["runs"])]))
 
 
 def _change(c):

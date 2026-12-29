@@ -6,10 +6,12 @@
     coal why --fails DIR --passes DIR COMMAND                                      the smallest change that flips the verdict
     coal why --fails DIR COMMAND                                                   which seed, start time or variable flips it
 
-A tree is a directory (in a git repository: the files git does not ignore) or DIR@REVISION."""
+One guest runs at a time: a run waits for other Coal guests of this user. A tree is a directory (in a git repository: the files git does not ignore) or DIR@REVISION."""
 import argparse
 import os
+import signal
 import sys
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "tools", "coal-gateway"), os.path.join(ROOT, "tools", "testkit")]
@@ -40,16 +42,26 @@ def case(a):
     return verdict.Case(a.command, a.seed, a.clock, dict(a.env), a.memory_mb, a.timeout_s).check()
 
 
+def receipt_goes_to(a, *trees_used):
+    """The path for a receipt (None: a new file in the receipt directory). Checked before anything runs."""
+    path = getattr(a, "output", None)
+    verdict.out_of_the_trees(path or verdict.receipt_dir(), trees_used)
+    return path
+
+
 def do_verdict(a):
-    g, c, tree = guest(a), case(a), trees.read(a.tree)
-    sides = [("tree", tree)]
     if a.overlay and not a.base:
         raise ToolError("--overlay needs --base")
+    path = receipt_goes_to(a, a.tree, a.base)
+    g, c, tree = guest(a), case(a), trees.read(a.tree)
+    sides, overlay = [("tree", tree)], []
     if a.base:
-        sides.insert(0, ("base", verdict.with_overlay(trees.read(a.base), tree, a.overlay)))
+        base = trees.read(a.base)
+        overlay = verdict.used_overlay(base, tree, a.overlay)
+        sides.insert(0, ("base", verdict.with_overlay(base, tree, overlay)))
     runs = [(name, side, verdict.run(g, side, c)) for name, side in sides]
-    print(verdict_text.verdict(c, [(name, o) for name, _, o in runs]))
-    path = verdict.save(verdict.make_receipt(g, c, [(side, o) for _, side, o in runs], a.overlay), a.output)
+    print(verdict_text.verdict(c, [(name, o) for name, _, o in runs], sides))
+    path = verdict.save(verdict.make_receipt(g, c, [(side, o) for _, side, o in runs], overlay), path)
     print("receipt: %s (%d bytes)" % (path, os.path.getsize(path)))
     return 0
 
@@ -58,19 +70,27 @@ def do_verify(a):
     r = verdict.load(a.receipt)
     if not a.guest and r["guest"]["image"] not in verdict.IMAGES:
         raise ToolError("the receipt is about another guest (%s, %s): describe yours with --guest" % (r["guest"]["name"], r["guest"]["image"]))
-    v = verdict.verify(r, guest(a, r["guest"]["image"]), trees.read(a.tree), trees.read(a.base) if a.base else None)
-    print(verdict_text.verified(v))
+    sides = [(name, trees.read(spec, secrets=r["secrets_filter"])) for name, spec in (("base", a.base), ("tree", a.tree)) if spec]
+    for (name, tree), spec in zip(sides, filter(None, (a.base, a.tree))):
+        path = verdict.inside(a.receipt, spec)
+        if tree.pop(path, None):                            # a receipt cannot be part of the tree whose hash is in it
+            print("note: %s is the receipt itself, and does not count as a file of the %s" % (path, name))
+    v = verdict.verify(r, guest(a, r["guest"]["image"]), sides[-1][1], sides[0][1] if a.base else None)
+    print(verdict_text.verified(v, sides))
     return {True: 0, False: 1, None: 2}[v["same"]]
 
 
 def do_why(a):
+    receipt_goes_to(a, a.fails, a.passes)
     g, c = guest(a), case(a)
     say = (lambda text: print(text, file=sys.stderr, flush=True)) if not a.quiet else None
-    failing = trees.read(a.fails)
+    failing, passing = trees.read(a.fails), trees.read(a.passes) if a.passes else None
+    for line in verdict_text.left_out([("the failing side", failing)] + ([("the passing side", passing)] if a.passes else [])):
+        print(verdict_text.clean(line))
     if a.passes:
-        r = cause.why_flipped(g, cause.Side(failing, c), cause.Side(trees.read(a.passes), c), a.max_runs, say)
+        r = cause.why_flipped(g, cause.Side(failing, c), cause.Side(passing, c), a.max_runs, say)
         print(verdict_text.flipped(r))
-        sides = [(failing, r["failing"], c), (trees.read(a.passes), r["passing"], c)]
+        sides = [(failing, r["failing"], c), (passing, r["passing"], c)]
     else:
         env = {}
         for name, value in a.try_env:
@@ -115,10 +135,18 @@ def main():
     p.add_argument("--max-runs", type=int, default=cause.MAX_RUNS)
     p.add_argument("--quiet", action="store_true", help="no line per run on stderr")
     a = ap.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # by an exception, so that the guest and its files go away
     try:
         return {"verdict": do_verdict, "verify": do_verify, "why": do_why}[a.what](a)
     except ToolError as e:
-        print("coal: %s" % e, file=sys.stderr)
+        print("coal: %s" % verdict_text.clean(str(e)), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("coal: interrupted", file=sys.stderr)
+        return 130
+    except Exception:                                       # noqa: BLE001 - status 1 is an answer ("different"), a crash is none
+        traceback.print_exc()
+        print("coal: this is a bug in coal, not an answer", file=sys.stderr)
         return 2
 
 

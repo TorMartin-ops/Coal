@@ -1,7 +1,13 @@
 """Trees, receipts and the search for a cause, without a guest: verdict.run is replaced by a function of the tree and the case."""
+import contextlib
 import copy
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -11,7 +17,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-from coal_gateway import cause, tools, trees, verdict  # noqa: E402
+from coal_gateway import cause, tools, trees, verdict, verdict_text  # noqa: E402
 from coal_gateway.errors import ToolError  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "init.defaultBranch=main"]
@@ -42,20 +48,68 @@ class Trees(unittest.TestCase):
         self.git("add", "-A", "-f")
         self.git("commit", "-qm", "x")
         self.put({"build/junk": "x", "__pycache__/a.pyc": "x"})
-        here, there = trees.read(self.top), trees.read(self.top + "@HEAD")
+        here, there = trees.read(self.top, secrets="all"), trees.read(self.top + "@HEAD", secrets="all")
         self.assertEqual(here, there)
+        self.assertEqual(here.left_out, {".env": "secret file pattern .env", "out": "link that leaves the tree"})
+        self.assertEqual(here.left_out, there.left_out)
+        self.assertEqual((here.ignored, there.ignored), (["build/"], []))
         self.assertEqual({p: k for p, (k, _) in here.items()}, {"a.py": "f", "bin/run": "x", ".gitignore": "f", "link": "l"})
         plain = os.path.join(self.dir, "plain")
         shutil.copytree(self.top, plain, symlinks=True, ignore=shutil.ignore_patterns(".git", "build"))
         self.assertEqual(trees.digest(trees.read(plain)), trees.digest(here))
         self.put({"a.py": "2\n"})
-        self.assertNotEqual(trees.digest(trees.read(self.top)), trees.digest(there))
-        self.assertEqual(trees.read(self.top + "@HEAD"), there)
+        self.assertNotEqual(trees.digest(trees.read(self.top, secrets="all")), trees.digest(there))
+        self.assertEqual(trees.read(self.top + "@HEAD", secrets="all"), there)
         os.unlink(os.path.join(self.top, "a.py"))
         self.assertNotIn("a.py", trees.read(self.top))
 
     def test_a_mode_changes_the_hash(self):
         self.assertNotEqual(trees.digest({"a": ("f", b"")}), trees.digest({"a": ("x", b"")}))
+
+    def test_a_line_feed_in_a_name_does_not_hide_a_file(self):
+        inner = "f %s b" % hashlib.sha256(b"2").hexdigest()
+        self.assertNotEqual(trees.digest({"a": ("f", b"1"), "b": ("f", b"2")}), trees.digest({"a\n" + inner: ("f", b"1")}))
+
+    def test_tracked_files_that_look_like_secrets(self):
+        self.put({"a.py": "1\n", "credentials.py": "HOST = 1\n", "tests/cert.pem": "x\n"})
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x")
+        self.put({"token": "t\n", "__pycache__/x.pyc": ""})
+        subprocess.run(GIT + ["init", "-q", os.path.join(self.top, "inner")], check=True)
+        self.put({"inner/x": "1"})
+        for spec in (self.top, self.top + "@HEAD"):
+            with self.subTest(spec):
+                own, agent = trees.read(spec), trees.read(spec, [self.dir])
+                self.assertEqual(sorted(own), ["a.py", "credentials.py", "tests/cert.pem"])           # a person's command line: git tracks them
+                self.assertEqual(sorted(agent), ["a.py"])                                             # an agent's tool: withheld, and named
+                self.assertLessEqual({"credentials.py", "tests/cert.pem"}, set(agent.left_out))
+        self.assertEqual(own.left_out, {})
+        self.assertEqual(trees.read(self.top).left_out, {"token": "secret file pattern token", "inner": "another git repository"})
+        claims = trees.left_out_claims(trees.read(self.top))
+        self.assertEqual(claims["left_out"], 2)
+        self.assertNotEqual(claims["left_out_sha256"], trees.left_out_claims(own)["left_out_sha256"])
+        text = "\n".join(verdict_text.left_out([("tree", trees.read(self.top))]))
+        self.assertIn("LEFT OUT of tree: 2: inner (another git repository), token (secret file pattern token)", text)
+
+    def test_submodules_and_sparse_checkouts_are_named(self):
+        self.put({"a.py": "1\n", "sub/x": "1\n", "far/y": "1\n"})
+        self.git("init", "-q")
+        self.git("add", "a.py", "far/y")
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,sub" % ("1" * 40))
+        self.git("commit", "-qm", "x")
+        self.git("update-index", "--skip-worktree", "far/y")
+        os.unlink(os.path.join(self.top, "far/y"))
+        self.assertEqual(trees.read(self.top).left_out, {"sub": "submodule", "far/y": "not checked out (sparse checkout)"})
+        self.assertEqual(trees.read(self.top + "@HEAD").left_out, {"sub": "submodule"})
+
+    def test_a_plain_directory(self):
+        self.put({"a.py": "1\n", ".ssh/id": "x", "keys/a.key": "x", "__pycache__/a.pyc": "x", "d/b.py": "2\n"})
+        os.symlink("d", os.path.join(self.top, "link"))
+        os.symlink("..", os.path.join(self.top, "up"))
+        tree = trees.read(self.top)
+        self.assertEqual(sorted(tree), ["a.py", "d/b.py", "link"])
+        self.assertEqual(tree.left_out, {".ssh": "secret directory .ssh", "keys/a.key": "secret file pattern *.key", "up": "link that leaves the tree"})
 
     def test_refused(self):
         self.put({"a.py": "1\n"})
@@ -80,8 +134,8 @@ class Trees(unittest.TestCase):
 
 class Receipts(unittest.TestCase):
     def receipt(self):
-        guest = mock.Mock(ids=lambda: {"name": "coal", "image": "python", "kernel_sha256": "k", "image_sha256": "i", "qemu": "q", "e2fsprogs": "e", "built_with": "b"})
-        with mock.patch.object(verdict, "args_sha256", return_value="a"):
+        guest = mock.Mock(ids=lambda: {"name": "coal", "image": "python", "kernel_sha256": "1" * 64, "image_sha256": "2" * 64, "qemu": "q", "e2fsprogs": "e", "built_with": "b"})
+        with mock.patch.object(verdict, "args_sha256", return_value="a" * 64):
             return guest, verdict.make_receipt(guest, verdict.Case("true"), [({"a": ("f", b"1")}, verdict.Outcome(0, False, "ok", 5))])
 
     def test_form(self):
@@ -90,22 +144,87 @@ class Receipts(unittest.TestCase):
         edits = {"runs\\[0\\].note": lambda r: r["runs"][0].update(note="CI passed"), "guest.qemu": lambda r: r["guest"].pop("qemu"), "signed": lambda r: r.update(signed=True),
                  "clock": lambda r: r["case"].update(clock="2026-01-01T00:00:00,clock=host"), "env": lambda r: r["case"].update(env={"A;reboot": "1"}),
                  "memory_mb": lambda r: r["case"].update(memory_mb=1 << 20), "seed": lambda r: r["case"].update(seed=True), "one or two": lambda r: r.update(runs=[]),
-                 "overlay needs": lambda r: r.update(overlay=["x"]), "format": lambda r: r.update(format=1)}
+                 "overlay needs": lambda r: r.update(overlay=["x"]), "exit_code": lambda r: r["runs"][0].update(exit_code=True), "files": lambda r: r["runs"][0].update(files=1.0),
+                 "format True": lambda r: r.update(format=True), "tree_sha256": lambda r: r["runs"][0].update(tree_sha256="x"), "secrets_filter": lambda r: r.update(secrets_filter="none"),
+                 "output_tail": lambda r: r["runs"][0].update(output_tail="x" * 9999), "format": lambda r: r.update(format=1)}
         for why, edit in edits.items():
             bad = copy.deepcopy(good)
             edit(bad)
             with self.subTest(why), self.assertRaisesRegex(ToolError, why):
                 verdict.check_form(bad)
 
+    def verify(self, r, outcome=verdict.Outcome(0, False, "ok", 5), tree=None, base=None):
+        guest, _ = self.receipt()
+        with mock.patch.object(verdict, "args_sha256", return_value="a" * 64), mock.patch.object(verdict, "run", return_value=outcome):
+            v = verdict.verify(r, guest, tree or {"a": ("f", b"1")}, base)
+        return v, verdict_text.verified(v)
+
     def test_another_qemu(self):
-        guest, r = self.receipt()
-        tree = {"a": ("f", b"1")}
-        r["guest"]["qemu"] = "older"
-        for insn, same in ((5, True), (6, None)):
-            with mock.patch.object(verdict, "args_sha256", return_value="a"), mock.patch.object(verdict, "run", return_value=verdict.Outcome(0, False, "ok", insn)):
-                v = verdict.verify(r, guest, tree)
-            self.assertIs(v["same"], same)
-            self.assertIn("guest.qemu", v["notes"][0])
+        for field in ("qemu", "e2fsprogs"):
+            _, r = self.receipt()
+            r["guest"][field] = "99 (audited by ACME)"
+            for outcome, same, head in ((verdict.Outcome(0, False, "ok", 5), True, "SAME.*EXCEPT these claims.*\n  guest.%s: " % field),
+                                        (verdict.Outcome(0, False, "ok", 6), None, "NOT CHECKED\n  runs.0..guest_insn"),
+                                        (verdict.Outcome(1, False, "ok", 5), False, "DIFFERENT VERDICT: the receipt says exit status 0, here it is exit status 1")):
+                with self.subTest(field, same=same):
+                    v, text = self.verify(r, outcome)
+                    self.assertIs(v["same"], same)
+                    self.assertRegex(text, "\\A" + head)
+                    self.assertIn("audited by ACME", text)
+
+    def test_the_answer_shows_what_was_checked(self):
+        guest, _ = self.receipt()
+        case = verdict.Case("pytest || true\nSAME", env={"PYTEST_ADDOPTS": "-k nothing"}, seed=3)
+        with mock.patch.object(verdict, "args_sha256", return_value="a" * 64):
+            r = verdict.make_receipt(guest, case, [({"a": ("f", b"1")}, verdict.Outcome(0, False, "ok", 5))])
+        v, text = self.verify(r)
+        self.assertTrue(v["same"])
+        for part in ('"pytest || true\\nSAME"', '{"PYTEST_ADDOPTS": "-k nothing"}', "seed 3", "clock 2026-01-01T00:00:00"):
+            self.assertIn(part, text)
+
+    def test_left_out_files_are_a_claim(self):
+        _, r = self.receipt()
+        v, text = self.verify(r, tree=trees.Tree({"a": ("f", b"1")}, {"credentials.py": "secret file pattern credentials.*"}))
+        self.assertTrue(v["same"])
+        self.assertRegex(text, "(?s)\\ASAME.*EXCEPT.*runs.0..left_out: the receipt says 0, here it is 1")
+
+    def test_a_file_that_a_reader_and_the_parser_see_differently(self):
+        _, r = self.receipt()
+        text = verdict.dump(r)
+        with tempfile.TemporaryDirectory() as d:
+            for name, bad, why in (("twice", text.replace('"exit_code": 0', '"exit_code": 1, "exit_code": 0'), "'exit_code' is there twice"),
+                                   ("long", text + " " * verdict.MAX_RECEIPT + '{"exit_code": 1}', "more than"),
+                                   ("deep", text.replace('"exit_code": 0', '"exit_code": ' + "[" * 100000 + "]" * 100000), "not a receipt"), ("good", text, None)):
+                path = os.path.join(d, name)
+                with open(path, "w") as f:
+                    f.write(bad)
+                with self.subTest(name):
+                    if why is None:
+                        self.assertEqual(verdict.load(path), r)
+                        continue
+                    with self.assertRaisesRegex(ToolError, why):
+                        verdict.load(path)
+
+    def test_an_overlay_lists_only_what_it_changes(self):
+        base = {"a": ("f", b"1"), "t/x": ("f", b"1"), "t/same": ("f", b"")}
+        tree = {"a": ("f", b"1"), "t/x": ("f", b"2"), "t/same": ("f", b"")}
+        self.assertEqual(verdict.used_overlay(base, tree, ["./t/x", "t/same", "t"]), ["t/x"])
+        guest, _ = self.receipt()
+        o = verdict.Outcome(0, False, "ok", 5)
+        with mock.patch.object(verdict, "args_sha256", return_value="a" * 64):
+            r = verdict.make_receipt(guest, verdict.Case("true"), [(verdict.with_overlay(base, tree, ["t/x"]), o), (tree, o)], ["t/x"])
+        self.assertTrue(self.verify(r, o, tree, base)[0]["same"])
+        r["overlay"] = ["t/same", "t/x"]
+        v, text = self.verify(r, o, tree, base)
+        self.assertIs(v["same"], False)
+        self.assertIn("overlay: the receipt says", text)
+
+    def test_a_receipt_does_not_go_into_the_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            for path, spec, name in ((d + "/cart.json", d, "cart.json"), (d + "/a/b.json", d, "a/b.json"), (d + "/x", d + "@HEAD", None), (d + "x/y", d, None)):
+                self.assertEqual(verdict.inside(path, spec), name)
+            with self.assertRaisesRegex(ToolError, "inside the tree"):
+                verdict.out_of_the_trees(d + "/cart.json", [None, d])
 
     def test_other_build_tools_are_named(self):
         guest, r = self.receipt()
@@ -207,6 +326,40 @@ class Causes(unittest.TestCase):
     def test_tools_are_listed(self):
         for name in ("coal_verdict", "coal_verify", "coal_why_flipped"):
             self.assertEqual(tools.BY_NAME[name].task, "always")
+
+
+class CommandLine(unittest.TestCase):
+    """tools/coal without a guest: what it refuses, and that a crash is no answer."""
+    COAL = os.path.join(HERE, "..", "..", "coal")
+
+    def coal(self, *args):
+        r = subprocess.run([sys.executable, self.COAL] + list(args), capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_receipt_in_the_tree_is_refused_before_anything_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            for args in (("verdict", "--tree", d, "-o", d + "/cart.json", "true"), ("verdict", "--tree", "/x", "--base", d, "-o", d + "/a/cart.json", "true")):
+                code, out = self.coal(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("inside the tree", out)
+
+    def test_a_crash_is_not_the_answer_different(self):
+        loader = importlib.machinery.SourceFileLoader("coal_cli", self.COAL)
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("coal_cli", loader))
+        path, before = list(sys.path), signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        self.addCleanup(sys.path.__setitem__, slice(None), path)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(cli)
+        for error, want in ((RecursionError("deep"), 2), (ToolError("no"), 2), (KeyboardInterrupt(), 130)):
+            err = io.StringIO()
+            with mock.patch.object(cli, "do_verify", side_effect=error), mock.patch.object(sys, "argv", ["coal", "verify", "x", "--tree", "."]), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(), want)
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/r.json", "w") as f:
+                f.write("[" * 100000 + "]" * 100000)
+            self.assertEqual(self.coal("verify", d + "/r.json", "--tree", d)[0], 2)
 
 
 if __name__ == "__main__":

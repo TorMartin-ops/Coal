@@ -94,7 +94,7 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, body=None, headers=()):
-        data = b"" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+        data = b"" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "backslashreplace")
         self.send_response(status)
         if body is not None:
             self.send_header("Content-Type", "application/json")

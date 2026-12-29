@@ -60,13 +60,21 @@ def receipts(build, tmp):
     # somebody else: copies in other directories, files with other times, a host whose clock moved on
     old2, new2 = shutil.copytree(old, os.path.join(tmp, "some", "where", "else", "o")), shutil.copytree(new, os.path.join(tmp, "n"))
     os.utime(os.path.join(new2, "cart.py"), (1, 1))
-    write(new2, {"__pycache__/cart.cpython-312.pyc": "junk", ".env": "SECRET=1\n"})
+    write(new2, {"__pycache__/cart.cpython-312.pyc": "junk"})
     time.sleep(1.1)
     code, out = coal("verdict", "--tree", new2, "--base", old2, "-o", two, *args)
     check("the receipt made from copies elsewhere is the same file, byte for byte", code == 0 and open(one, "rb").read() == open(two, "rb").read(), out)
-    check("a receipt is at most 2 KB", os.path.getsize(one) <= 2048, os.path.getsize(one))
+    check("a receipt is at most 2.2 KB", os.path.getsize(one) <= 2200, os.path.getsize(one))
     code, out = coal("verify", one, "--tree", new2, "--base", old2, "--build-dir", build)
-    check("verify says same", code == 0 and out.startswith("SAME"), out)
+    check("verify says same", code == 0 and out.startswith("SAME: ") and "EXCEPT" not in out, out)
+    check("verify shows the command", json.dumps(PYTEST, ensure_ascii=False) in out, out)
+    # the way the documentation shows it: the receipt lies next to the sources that are checked
+    write(new2, {".env": "SECRET=1\n", "cart.json": open(one).read()})
+    code, out = coal("verify", os.path.join(new2, "cart.json"), "--tree", new2, "--base", old2, "--build-dir", build)
+    check("a receipt that lies in the tree is not a file of the tree", code == 0 and "cart.json is the receipt itself" in out, out)
+    check("a withheld file is named, and the count in the receipt is not called checked", "LEFT OUT of tree: 1: .env" in out and "EXCEPT" in out and "runs[1].left_out:" in out, out)
+    os.unlink(os.path.join(new2, "cart.json"))
+    os.unlink(os.path.join(new2, ".env"))
 
     def refused(name, edit, field, want=1, tree=new2):
         bad = copy.deepcopy(r)

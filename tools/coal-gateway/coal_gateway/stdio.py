@@ -60,7 +60,8 @@ class StdioServer:
         self.pool = Pool(8)
 
     def send(self, msg):
-        data = json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n"
+        # A file name that is no UTF-8 has lone surrogates in it; written as \udcXX they are still JSON.
+        data = json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "backslashreplace").decode() + "\n"
         with self.out_lock:
             self.stdout.write(data)
             self.stdout.flush()

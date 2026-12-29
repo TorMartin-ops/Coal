@@ -32,6 +32,7 @@ CLOCK = "2026-01-01T00:00:00"
 CLOCK_FORM = re.compile(r"20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DUMP = re.compile(r"\n?\[ *\d+\.\d+\] \[WARN \] stall: STALL DUMP .*", re.S)       # the kernel's state, printed when the time is up
+MAX_RECEIPT = 1 << 20                   # characters
 TAIL = 240                              # characters of output in a receipt
 IMAGES = ("python", "base")
 IMAGE_MB = {"python": 96, "base": 64}
@@ -213,6 +214,9 @@ def _into_ext2(image, files, out):
                       "sif %s uid 0" % q, "sif %s gid 0" % q]
         r = m.debugfs(out, lines)
     trouble = [x for x in r.stderr.splitlines() if x and not x.startswith("debugfs 1.")]
+    if any("Could not allocate" in x for x in trouble):
+        size = sum(len(data) for _, data in files.values())
+        raise NoVerdict("the tree does not fit into the image: %d files with %.1f MiB (the python image has room for about 11,000 files and 50 MiB)" % (len(files), size / (1 << 20)))
     if r.returncode or trouble:
         raise ToolError("cannot put the tree into the image: " + "; ".join(trouble[:3]))
 
@@ -242,6 +246,14 @@ def _into_cpio(image, files, out):
 # --- one run ------------------------------------------------------------------------------------------------------------
 
 
+def _is_text(v):
+    """A string that can go into a UTF-8 file and a shell script."""
+    try:
+        return isinstance(v, str) and b"\0" not in v.encode()
+    except UnicodeEncodeError:
+        return False
+
+
 @dataclass
 class Case:
     """Everything besides the tree and the guest that can change a verdict."""
@@ -255,12 +267,11 @@ class Case:
     def check(self):
         def number(v, lo, hi):
             return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
-        bad = [] if isinstance(self.command, str) and self.command.strip() and "\0" not in self.command else ["command"]
+        bad = [] if _is_text(self.command) and self.command.strip() else ["command"]
         bad += [n for n, lo, hi in (("seed", 0, 1 << 31), ("memory_mb", 64, 2048), ("timeout_s", 1, 7200)) if not number(getattr(self, n), lo, hi)]
         if not isinstance(self.clock, str) or not CLOCK_FORM.fullmatch(self.clock):
             bad.append("clock (like %s, UTC)" % CLOCK)
-        if not isinstance(self.env, dict) or not all(isinstance(k, str) and isinstance(v, str) and ENV_NAME.fullmatch(k) and "\0" not in v
-                                                     for k, v in self.env.items()):
+        if not isinstance(self.env, dict) or not all(isinstance(k, str) and ENV_NAME.fullmatch(k) and _is_text(v) for k, v in self.env.items()):
             bad.append("env (names to strings)")
         if bad:
             raise ToolError("not usable: " + ", ".join(bad))
@@ -271,13 +282,18 @@ class Case:
         return "echo %s\n%s%scd %s\n%s\n" % (BEGIN, PRELUDE, exports, WORK, self.command)
 
 
+class NoVerdict(ToolError):
+    """The guest crashed, hung or could not hold the tree: neither a pass nor a failure of the command."""
+
+
 @dataclass
 class Outcome:
     exit_code: int                      # -1: killed by a signal or by the time limit
     timeout: bool
     output: str
     guest_insn: int                     # guest time over 64 ns: instructions executed, and the time the guest slept
-    host_s: float = 0.0
+    host_s: float = 0.0                 # without waited_s
+    waited_s: float = 0.0               # for the slot: one guest runs at a time
 
     def claims(self):
         return {"exit_code": self.exit_code, "timeout": self.timeout, "guest_insn": self.guest_insn,
@@ -304,14 +320,15 @@ def args_sha256(guest, case):
 
 
 def run(guest, tree, case):
-    """The command's verdict on the tree. ToolError when there is none (the guest crashed or hung)."""
+    """The command's verdict on the tree. NoVerdict when there is none (the guest crashed or hung)."""
     case.check()
     qemu = recorder._qemu()
     t0 = time.monotonic()
     files = {WORK + "/" + p: v for p, v in tree.items()}
     files[SCRIPT] = ("f", case.script().encode())
     key = qemu.new_key()
-    work = tempfile.mkdtemp(prefix="coal-verdict-")
+    # QEMU's sockets lie in this directory, and a socket's path has at most 107 bytes.
+    work = tempfile.mkdtemp(prefix="coal-verdict-", dir="/tmp" if len(os.fsencode(tempfile.gettempdir())) > 70 else None)
     try:
         image = os.path.join(work, "root.img")
         if guest.format == "ext2":
@@ -321,58 +338,85 @@ def run(guest, tree, case):
             with open(guest.init, "rb") as f:
                 files["/coal-init"] = ("x", f.read())
             _into_cpio(guest.image, files, image)
-        r = qemu.run_guest(_spec(qemu, guest, case, key), guest.kernel, image, case.seed, workdir=work, ram_root=True)
+        with qemu.slots.acquire("verdict") as slot:
+            waited = slot.waited
+            r = qemu.run_guest(_spec(qemu, guest, case, key), guest.kernel, image, case.seed, workdir=work, ram_root=True, slot=slot)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     text = r.serial.replace("\r\n", "\n")
     end, begin = qemu.find_result(text, key), text.find(BEGIN + "\n")
     if end is None or begin < 0:
-        raise ToolError("the guest gave no verdict: %s %s\n%s" % (r.verdict, r.detail, text[-600:]))
+        raise NoVerdict("the guest gave no verdict: %s %s\n%s" % (r.verdict, r.detail, text[-600:]))
     output, timeout = text[begin + len(BEGIN) + 1:end.start()], end.group(3) == "1"
     if timeout:
         output = DUMP.sub("", output)
-    return Outcome(int(end.group(1)), timeout, output.strip("\n"), r.guest_insn, time.monotonic() - t0)
+    return Outcome(int(end.group(1)), timeout, output.strip("\n"), r.guest_insn, time.monotonic() - t0 - waited, waited)
 
 
 # --- receipts -------------------------------------------------------------------------------------------------------------
 
 GUEST_FIELDS = ("name", "image", "kernel_sha256", "image_sha256", "qemu", "e2fsprogs", "built_with", "args_sha256")
 CASE_FIELDS = ("command", "seed", "clock", "env", "memory_mb", "timeout_s")
-RUN_FIELDS = ("tree_sha256", "files", "exit_code", "timeout", "output_sha256", "output_tail", "guest_insn")
+RUN_FIELDS = ("tree_sha256", "files", "left_out", "left_out_sha256", "exit_code", "timeout", "output_sha256", "output_tail", "guest_insn")
 
 
 def with_overlay(base, tree, overlay):
     """`base` with the files of `tree` that `overlay` names (paths or directories): a new test on the old code."""
-    out = dict(base)
+    left = dict(getattr(base, "left_out", {}))
+    out, missing = dict(base), getattr(tree, "left_out", {})
     for name in overlay:
         n = os.path.normpath(name)
-        hit = {p: v for p, v in tree.items() if p == n or p.startswith(n + "/")}
+
+        def under(p, n=n):
+            return p == n or p.startswith(n + "/")
+        hit = {p: v for p, v in tree.items() if under(p)}
         if not hit:
-            raise ToolError("overlay: the tree has no %s" % name)
-        out = {p: v for p, v in out.items() if p != n and not p.startswith(n + "/")}
+            why = next((w for p, w in sorted(missing.items()) if under(p)), None)
+            raise ToolError("overlay: the tree has no %s%s" % (name, " (left out: %s)" % why if why else ""))
+        out = {p: v for p, v in out.items() if not under(p)}
         out.update(hit)
-    return out
+        left = dict({p: w for p, w in left.items() if not under(p)}, **{p: w for p, w in missing.items() if under(p)})
+    return trees.Tree(out, left, getattr(base, "ignored", ()), getattr(base, "secrets", "all"))
+
+
+def used_overlay(base, tree, overlay):
+    """The paths of `overlay` in their shortest form, sorted, without those that change nothing: what a receipt lists."""
+    names = sorted({os.path.normpath(n) for n in overlay})
+    want = trees.digest(with_overlay(base, tree, names))
+    for name in list(names):
+        rest = [n for n in names if n != name]
+        if trees.digest(with_overlay(base, tree, rest)) == want:
+            names = rest
+    return names
 
 
 def make_receipt(guest, case, runs, overlay=()):
-    """runs: [(tree, Outcome)], one, or two for "on the base tree, on the tree"."""
+    """runs: [(tree, Outcome)], one, or two for "on the base tree, on the tree". overlay: from used_overlay()."""
     r = {"format": FORMAT, "kind": KIND, "guest": dict(guest.ids(), args_sha256=args_sha256(guest, case)),
-         "case": {k: getattr(case, k) for k in CASE_FIELDS},
-         "runs": [dict(outcome.claims(), tree_sha256=trees.digest(tree), files=len(tree)) for tree, outcome in runs]}
+         "case": {k: getattr(case, k) for k in CASE_FIELDS}, "secrets_filter": getattr(runs[-1][0], "secrets", "all"),
+         "runs": [dict(outcome.claims(), **tree_claims(tree)) for tree, outcome in runs]}
     if overlay:
-        r["overlay"] = sorted(overlay)
+        r["overlay"] = list(overlay)
     return r
+
+
+def tree_claims(tree):
+    return dict(trees.left_out_claims(tree), tree_sha256=trees.digest(tree), files=len(tree))
 
 
 def dump(receipt):
     return json.dumps(receipt, sort_keys=True, ensure_ascii=False, indent=1) + "\n"
 
 
+def receipt_dir():
+    return os.environ.get("COAL_RECEIPT_DIR") or os.path.join(os.path.expanduser("~"), "coal-bundles", "receipts")
+
+
 def save(receipt, path=None):
     """Writes the receipt to `path`, or to a new file in ~/coal-bundles/receipts ($COAL_RECEIPT_DIR), and returns the path."""
     text = dump(receipt)
     if path is None:
-        d = os.environ.get("COAL_RECEIPT_DIR") or os.path.join(os.path.expanduser("~"), "coal-bundles", "receipts")
+        d = receipt_dir()
         os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, _sha(text.encode())[:16] + ".json")
     with open(path, "w", encoding="utf-8") as f:
@@ -380,34 +424,86 @@ def save(receipt, path=None):
     return path
 
 
+def inside(path, spec):
+    """The name of the file `path` in the tree `spec`, or None: a commit does not change with the directory."""
+    top, rev = trees.split(spec)
+    name = os.path.relpath(os.path.realpath(path), os.path.realpath(top))
+    return None if rev is not None or name.split(os.sep)[0] == ".." else name
+
+
+def out_of_the_trees(path, specs):
+    """ToolError when a receipt written to `path` would lie in a directory that is tested: it would then be a file of that tree, and
+    checking it there would find another tree than the one it names."""
+    for spec in filter(None, specs):
+        if inside(path, spec) is not None:
+            raise ToolError("the receipt would lie inside the tree %s and change it: write it somewhere else" % spec)
+
+
+def _no_twice(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        names = [k for k, _ in pairs]
+        raise ValueError("the field %r is there twice" % next(k for k in names if names.count(k) > 1))
+    return out
+
+
 def load(path):
+    """A receipt from a file. Nothing in the file may escape the check: not a second value for a field, and not what follows after 1 MiB."""
     try:
         with open(path, encoding="utf-8") as f:
-            return check_form(json.loads(f.read(1 << 20)))
-    except (OSError, ValueError) as e:
+            text = f.read(MAX_RECEIPT + 1)
+        if len(text) > MAX_RECEIPT:
+            raise ValueError("more than %d characters" % MAX_RECEIPT)
+        return check_form(json.loads(text, object_pairs_hook=_no_twice))
+    except (OSError, ValueError, RecursionError) as e:
         raise ToolError("not a receipt: %s (%s)" % (path, e))
 
 
+def _is_hash(v):
+    return isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) is not None
+
+
+def _is_count(v):
+    return type(v) is int and 0 <= v < 1 << 63
+
+
+def _is_name(v):
+    return isinstance(v, str) and len(v) <= 300
+
+
+KINDS_OF = {"tree_sha256": _is_hash, "files": _is_count, "left_out": _is_count, "left_out_sha256": lambda v: v == "" or _is_hash(v), "output_sha256": _is_hash,
+            "exit_code": lambda v: type(v) is int and -1 <= v <= 255, "timeout": lambda v: type(v) is bool, "guest_insn": _is_count,
+            "output_tail": lambda v: isinstance(v, str) and len(v) <= TAIL,
+            "kernel_sha256": _is_hash, "image_sha256": _is_hash, "args_sha256": _is_hash,
+            "name": _is_name, "image": _is_name, "qemu": _is_name, "e2fsprogs": _is_name, "built_with": _is_name}
+
+
 def check_form(r):
-    """A receipt comes from somebody else: every field is there, is usable, and nothing else is in it. Returns the receipt."""
+    """A receipt comes from somebody else: every field is there, has the right type, and nothing else is in it. Returns the receipt."""
     def fields(where, d, names, optional=()):
         if not isinstance(d, dict):
             raise ToolError("not a receipt: %s is not an object" % (where or "it"))
+        at = where and where + "."
         wrong = sorted(set(names) - set(d)) + sorted(set(d) - set(names) - set(optional))
         if wrong:
-            raise ToolError("not a receipt: %s%s is missing or unknown" % (where and where + ".", wrong[0]))
-    fields("", r, ("format", "kind", "guest", "case", "runs"), ("overlay",))
-    if r["format"] != FORMAT or r["kind"] != KIND:
+            raise ToolError("not a receipt: %s%s is missing or unknown" % (at, wrong[0]))
+        for k in names:
+            if k in KINDS_OF and not KINDS_OF[k](d[k]):
+                raise ToolError("not a receipt: %s%s has a value that no receipt has" % (at, k))
+    fields("", r, ("format", "kind", "guest", "case", "runs", "secrets_filter"), ("overlay",))
+    if type(r["format"]) is not int or r["format"] != FORMAT or r["kind"] != KIND:
         raise ToolError("not a receipt this version reads (format %r, kind %r)" % (r["format"], r["kind"]))
+    if r["secrets_filter"] not in ("all", "untracked"):
+        raise ToolError("not a receipt: secrets_filter is all or untracked")
     fields("guest", r["guest"], GUEST_FIELDS)
     fields("case", r["case"], CASE_FIELDS)
     if not isinstance(r["runs"], list) or len(r["runs"]) not in (1, 2):
         raise ToolError("not a receipt: runs holds one or two runs")
     for i, x in enumerate(r["runs"]):
         fields("runs[%d]" % i, x, RUN_FIELDS)
-    if not isinstance(r.get("overlay", []), list) or not all(isinstance(p, str) for p in r.get("overlay", [])):
+    if "overlay" in r and not (isinstance(r["overlay"], list) and r["overlay"] and all(isinstance(p, str) for p in r["overlay"])):
         raise ToolError("not a receipt: overlay is a list of paths")
-    if r.get("overlay") and len(r["runs"]) != 2:
+    if "overlay" in r and len(r["runs"]) != 2:
         raise ToolError("not a receipt: an overlay needs two runs")
     Case(**r["case"]).check()
     return r
@@ -421,41 +517,54 @@ def differs(name, claimed, seen):
 
 
 def verify(r, guest, tree, base=None):
-    """Runs a receipt that check_form has passed on the checker's own guest and trees. {"same": True | False | None, "differences": [...], "notes": [...], "runs":
-    [Outcome]}; None means that it could not be checked here (another kernel, image or QEMU)."""
+    """Runs a receipt that check_form has passed on the checker's own guest and trees. {"same": True | False | None, "differences": [...],
+    "unchecked": [...], "notes": [...], "runs": [Outcome], "receipt": r}. None: it could not be checked here (another kernel, image, QEMU
+    or e2fsprogs). `unchecked`: claims about the author's machine that are not true here and that no run can confirm."""
     case = Case(**r["case"]).check()
-    out = {"same": None, "differences": [], "notes": [], "runs": []}
+    out = {"same": None, "differences": [], "unchecked": [], "notes": [], "runs": [], "other_verdict": False, "receipt": r}
     ids = guest.ids()
-    out["differences"] = [differs("guest." + k, r["guest"][k], ids[k]) for k in ("name", "image", "kernel_sha256", "image_sha256") if r["guest"][k] != ids[k]]
+
+    def machine(*names):
+        return [differs("guest." + k, r["guest"][k], ids[k]) for k in names if r["guest"][k] != ids[k]]
+    out["differences"] = machine("name", "image", "kernel_sha256", "image_sha256")
     if out["differences"]:
         out["notes"].append("this machine starts another guest than the receipt names, so nothing was run")
-        if r["guest"]["built_with"] != ids["built_with"]:
-            out["notes"].append("other build tools may be the reason: " + differs("guest.built_with", r["guest"]["built_with"], ids["built_with"]))
+        out["notes"] += ["other build tools may be the reason: " + d for d in machine("built_with")]
         return out
+    out["unchecked"] = machine("qemu", "e2fsprogs", "built_with")
     if len(r["runs"]) == 2 and base is None:
         raise ToolError("this receipt compares two trees: give the older one with --base DIR (or DIR@REV)")
+    if len(r["runs"]) == 1 and base is not None:
+        raise ToolError("this receipt is about one tree: leave the older one out")
     if r["guest"]["args_sha256"] != args_sha256(guest, case):
         out["differences"].append(differs("guest.args_sha256", r["guest"]["args_sha256"], args_sha256(guest, case)) +
                                   " (command, seed, clock, env, memory_mb or timeout_s was edited, or this version starts guests in another way)")
-    sides = [tree] if len(r["runs"]) == 1 else [with_overlay(base, tree, r.get("overlay", [])), tree]
+    overlay = r.get("overlay", [])
+    if overlay and used_overlay(base, tree, overlay) != overlay:
+        out["differences"].append(differs("overlay", overlay, used_overlay(base, tree, overlay)))
+    sides = [tree] if len(r["runs"]) == 1 else [with_overlay(base, tree, overlay), tree]
     for i, (side, claim) in enumerate(zip(sides, r["runs"])):
-        at = "runs[%d]." % i
-        for name, seen in (("tree_sha256", trees.digest(side)), ("files", len(side))):
-            if claim[name] != seen:
-                out["differences"].append(differs(at + name, claim[name], seen))
+        seen = tree_claims(side)
+        out["differences"] += [differs("runs[%d].%s" % (i, k), claim[k], seen[k]) for k in ("tree_sha256", "files") if claim[k] != seen[k]]
+        out["unchecked"] += [differs("runs[%d].%s" % (i, k), claim[k], seen[k]) for k in ("left_out", "left_out_sha256") if claim[k] != seen[k]]
+    here = getattr(tree, "secrets", "all")
+    if r["secrets_filter"] != here:
+        out["unchecked"].append(differs("secrets_filter", r["secrets_filter"], here))
     if out["differences"]:
         out["same"] = False
         out["notes"].append("the inputs are not the ones the receipt names, so nothing was run")
+        if r["secrets_filter"] == "untracked" and here == "all":
+            out["notes"].append("this check withholds files that look like secrets even when git tracks them, and the author's did not: `tools/coal verify` reads them")
         return out
     for i, (side, claim) in enumerate(zip(sides, r["runs"])):
         o = run(guest, side, case)
         out["runs"].append(o)
         seen = o.claims()
-        out["differences"] += [differs("runs[%d].%s" % (i, k), claim[k], seen[k]) for k in seen if claim[k] != seen[k] or type(claim[k]) is not type(seen[k])]
-    other = [k for k in ("qemu", "e2fsprogs") if r["guest"][k] != ids[k]]
-    out["notes"] += [differs("guest." + k, r["guest"][k], ids[k]) for k in other]
+        wrong = [k for k in seen if claim[k] != seen[k]]
+        out["differences"] += [differs("runs[%d].%s" % (i, k), claim[k], seen[k]) for k in wrong]
+        out["other_verdict"] |= "exit_code" in wrong or "timeout" in wrong
+    other = machine("qemu", "e2fsprogs")
     if other and out["differences"]:
-        out["notes"].append("another QEMU may count differently, and another e2fsprogs may lay out the files differently, so this does not show that the receipt is wrong")
-        return out
-    out["same"] = not out["differences"]
+        out["notes"].append("another QEMU may count differently, and another e2fsprogs may lay out the files differently, so this does not show that the receipt was edited")
+    out["same"] = True if not out["differences"] else None if other and not out["other_verdict"] else False
     return out

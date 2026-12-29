@@ -249,7 +249,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 
 | Tool | What it does | Mode |
 |---|---|---|
-| `coal_verdict` | Run a test command on a host source tree in a FRESH guest and get a verdict that anyone can compute again: the same tree, command, image, seed and clock give the same output, bit for bit, with no recording and without KVM. Returns the exit code, the output and a small JSON receipt (about 1 KB) that `tools/coal verify` or coal_verify checks from the checker's own files. | changes state |
+| `coal_verdict` | Run a test command on a host source tree in a FRESH guest and get a verdict that can be computed again: the same tree, command, image, seed and clock gave the same output, bit for bit, in every check so far (one host, one QEMU version), with no recording and without KVM. Returns the exit code, the output and a small JSON receipt (about 2 KB) that `tools/coal verify` or coal_verify checks from the checker's own files and a build of the same sources. | changes state |
 | `coal_verify` | Check a receipt of coal_verdict from your own files: the guest is built from the tree you name and the command runs again. | read-only |
 | `coal_why_flipped` | Find what makes a test fail. | changes state |
 
