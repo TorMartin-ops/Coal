@@ -243,10 +243,14 @@ long sc_shmdt(uintptr_t addr) {
     long rc = -EINVAL;
 
     if (addr & (PAGE_SIZE - 1)) return -EINVAL;
+    mutex_lock(&g_mutex);                                   /* no shmat of another thread gets the addresses freed here before the loop ends */
     while (mm_shm_next(get_current_process()->mm, addr, &ino, &start, &len)) {
-        rc = sc_munmap(start, len);
+        rc = remove_vma_range(get_current_process()->mm, start, len);
         if (rc) break;
     }
+    mutex_unlock(&g_mutex);
+    shm_reap();
+    mc_close_unlinked();
     return rc;
 }
 
