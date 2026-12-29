@@ -66,6 +66,13 @@ class GuestPaths(Dirs):
         for name in ("/etc/passwd", "../manifest.json", "inputs/../manifest.json", "inputs/link", "inputs/none", "inputs/"):
             self.refused(self.replay(file=name), "inputs directory")
 
+    def test_a_link_that_appears_after_the_check_is_not_followed(self):
+        call = self.replay()
+        os.unlink(os.path.join(self.bundle, "inputs", "00.bin"))
+        os.symlink("/etc/passwd", os.path.join(self.bundle, "inputs", "00.bin"))
+        with mock.patch.object(recorder.os.path, "islink", return_value=False):
+            self.refused(call, "the input 'inputs/00.bin' of the bundle: Too many levels of symbolic links")
+
     def test_a_bundle_from_before_the_key_is_refused_with_the_reason(self):
         self.refused(self.replay_without_key, "no key for its result line .*record the command again")
 

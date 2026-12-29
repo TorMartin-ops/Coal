@@ -88,8 +88,11 @@ def _read_inputs(m, d):
         f = os.path.join(d, "inputs", os.path.basename(i["file"]))
         if i["file"] != "inputs/" + os.path.basename(f) or os.path.islink(f) or os.path.islink(os.path.dirname(f)) or not os.path.isfile(f):
             raise ToolError("cannot replay: the input %r is not a file in the bundle's inputs directory" % i["file"])
-        with open(f, "rb") as fh:
-            files[i["path"]] = fh.read()
+        try:
+            with os.fdopen(os.open(f, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:         # a link put there since the check is not followed
+                files[i["path"]] = fh.read()
+        except OSError as e:
+            raise ToolError("cannot replay: the input %r of the bundle: %s" % (i["file"], e.strerror))
     return files
 
 
