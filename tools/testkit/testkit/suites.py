@@ -134,6 +134,7 @@ def unit_tests():
         host("unit", "gateway_restore_command", [gw + "test_restore_command.py", "RestoreCommand"], 7, deterministic=True),
         host("unit", "gateway_recorder", [gw + "test_recorder.py"], 1, deterministic=True),
         host("unit", "gateway_bundle", [gw + "test_bundle.py"], 1, deterministic=True),
+        host("unit", "gateway_verdict", [gw + "test_verdict.py"], 2, deterministic=True, needs=("git",)),
         host("unit", "docs_check", ["tools/harness/docs_check.py"], 5, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "gateway_context", [gw + "test_context.py"], 5, deterministic=True),
@@ -180,7 +181,10 @@ def smoke_tests():
                  tags=("host-io", "network"), qemu=True, count=re.compile(r"^(ok)", re.M)),
             # the command of the README quick start
             host("smoke", "quickstart", ["tools/coal-gateway/examples/quickstart.py", "--build-dir", "{build}"], 60,
-                 tags=("host-io",), qemu=True, count=None)]
+                 tags=("host-io",), qemu=True, count=None),
+            # docs/agent-vm/verdict.md's demo: exits 1 when an edited receipt passes or a step fails
+            host("smoke", "verdict_demo", ["{sh}", "tools/coal-gateway/examples/verdict_demo.sh", "{build}"], 40, tags=("host-io",), qemu=True,
+                 count=None, needs=("e2fsprogs", "strip", "git"))]
 
 
 def net_regressions(text):
@@ -250,6 +254,9 @@ def replay_tests():
             # a session forked and its child replayed, through tools/call of the stdio server
             host("replay", "mcp_fork", ["tools/harness/mcp_fork_test.py", "--build-dir", "{build}"], 120, tags=("replay",),
                  qemu=True, needs=("qemu",), count=re.compile(r"^(ok) ", re.M)),
+            # verdicts that repeat bit for bit, receipts checked and forged, planted causes found (no recording: every run is plain icount)
+            host("replay", "verdict", ["tools/harness/verdict_test.py", "--build-dir", "{build}"], 200, tags=("replay",),
+                 qemu=True, deterministic=True, needs=("qemu", "e2fsprogs", "strip"), count=re.compile(r"^(ok) ", re.M)),
             # the same recordings with three busy-loop processes on the host: they must replay all the same
             host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/session_load_test.py",
                                              "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),
@@ -361,7 +368,8 @@ def all_suites():
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",
                 "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py", "tools/harness/mcp_fork_test.py",
                 "tools/coal-gateway/coal_gateway/transport.py", "tools/harness/context_test.py", "tools/coal-gateway/coal_gateway/context.py",
-                SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
+                "tools/coal", "tools/coal-gateway/coal_gateway/verdict.py", "tools/coal-gateway/coal_gateway/cause.py", "tools/coal-gateway/coal_gateway/trees.py",
+                "tools/harness/verdict_test.py", SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
                replay_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",
                ("conformance",), ("tools/harness", SRC + "/userspace/coalbox", SRC + "/userspace/sh", "tools/testkit/baselines"),

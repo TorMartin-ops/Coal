@@ -101,6 +101,8 @@ class GuestSpec:
     files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto the private copy of the disk image
     image: object = None           # optional function(base disk path) -> path of the disk image to boot instead
     key: str = ""                  # proves that the result line is init's (see find_result); empty: run_guest makes one
+    start: str = RTC               # -rtc: the guest's clock at power-on
+    append: str = ""               # the whole kernel command line, for a kernel that is not Coal's; its image is a RAM root (see verdict.py of the gateway)
     log_writes: str = ""           # path: QEMU's blklogwrites records every write and flush of the disk there (crash suite)
 
 
@@ -197,6 +199,8 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
         cmdline.append("coal.smp=%d" % smp)
     machine = ["-machine", "pc"]
     memory = spec.memory_mb
+    if spec.append:
+        cmdline = [spec.append]
     ram_root = (ram_root or (RAM_ROOT_FOR_RECORD and mode != "run")) and spec.profile != "microvm" and spec.fs == "ext2" and not persist
     if ram_root:                                            # no host block device at all
         cmdline = ["root=ram" if w.startswith("root=") else w for w in cmdline]
@@ -224,7 +228,7 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
         raise ValueError("unknown profile %r" % spec.profile)
     monitor = ["-monitor", "unix:%s,server,nowait" % os.path.join(workdir, "mon.sock")]
     args = ["-display", "none"] + monitor + ["-m", str(memory), "-smp", str(smp), "-no-reboot"] + machine
-    args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", RTC,
+    args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", spec.start,
              "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid"),
              "-debugcon", "file:" + os.path.join(workdir, "result.log")]
     args += drive

@@ -1,0 +1,286 @@
+"""Why did the verdict flip? Changes one thing at a time between a side that fails and a side that passes, and reruns the command.
+
+    why_flipped(guest, Side(tree, case), Side(tree, case))   the smallest set of changes that still flips the verdict: changed files, then
+                                                             changed blocks of lines in them, seed, clock and environment variables
+    probe(guest, tree, case, seeds, clocks, env)             no passing side: which seeds, start times or variables change the verdict
+
+A rerun of the same inputs gives the same verdict (verdict.py), so one run per question is enough. That also means that a test which
+depends on chance is not noisy here, only sensitive: any change may move it. Every cause is therefore run again under other seeds, and one
+that does not hold there is not blamed."""
+import datetime
+import difflib
+from dataclasses import dataclass, replace
+
+from . import verdict
+from .errors import ToolError
+from .trees import digest
+
+OTHER_SEEDS = (7919, 104729, 15485863)            # added to the seed of the case, for the control runs
+MAX_RUNS = 80
+CLOCKS = ("2026-01-01T12:00:00", "2026-01-01T23:30:00", "2026-03-31T12:00:00", "2026-12-31T23:59:00", "2028-02-29T12:00:00")
+CLOCK_STEP_S = 60                       # how exactly the start time of a flip is searched
+
+
+@dataclass
+class Side:
+    tree: dict
+    case: object
+
+
+class OutOfRuns(Exception):
+    pass
+
+
+class Runner:
+    """Runs sides on one guest and remembers the outcomes by content."""
+
+    def __init__(self, guest, max_runs=MAX_RUNS, log=None, cancelled=lambda: False):
+        self.guest, self.max_runs, self.log, self.cancelled = guest, max_runs, log or (lambda text: None), cancelled
+        self.seen, self.runs, self.host_s = {}, 0, 0.0
+
+    def __call__(self, side, what):
+        c = side.case
+        key = (digest(side.tree), c.command, c.seed, c.clock, tuple(sorted(c.env.items())), c.memory_mb, c.timeout_s)
+        if key not in self.seen:
+            if self.cancelled():
+                raise ToolError("cancelled after %d runs" % self.runs)
+            if self.runs >= self.max_runs:
+                raise OutOfRuns()
+            self.runs += 1
+            self.seen[key] = o = verdict.run(self.guest, side.tree, c)
+            self.host_s += o.host_s
+            self.log("run %d: %s: %s (%.1f s)" % (self.runs, what, o.word(), o.host_s))
+        return self.seen[key]
+
+
+def minimal(items, fails):
+    """Delta debugging (Zeller's ddmin). fails(all items) is true and fails([]) is false; returns a list that still fails and of which no
+    single item can be left out. It is minimal in that sense; a smaller set that is no part of it may exist."""
+    n = 2
+    while len(items) > 1:
+        size = [len(items) * i // n for i in range(n + 1)]
+        parts = [items[a:b] for a, b in zip(size, size[1:])]
+        part = next((p for p in parts if fails(p)), None)
+        if part is not None:
+            items, n = part, 2
+            continue
+        rests = [items[:a] + items[b:] for a, b in zip(size, size[1:])] if n > 2 else []       # with two parts a rest is the other part
+        rest = next((r for r in rests if fails(r)), None)
+        if rest is not None:
+            items, n = rest, n - 1
+        elif n >= len(items):
+            break
+        else:
+            n = min(len(items), 2 * n)
+    return items
+
+
+# --- the differences between two sides ------------------------------------------------------------------------------------
+# A change is ("file", path), ("block", path, number), ("mode", path), ("seed",), ("clock",) or ("env", name).
+
+
+def _lines(data):
+    return data.decode("utf-8", "surrogateescape").splitlines(keepends=True)
+
+
+def _blocks(old, new):
+    """The changed blocks of lines: [(from, to, new lines)] with line numbers in the old text."""
+    a, b = _lines(old), _lines(new)
+    ops = difflib.SequenceMatcher(None, a, b, autojunk=len(a) > 5000).get_opcodes()
+    return [(i1, i2, b[j1:j2]) for tag, i1, i2, j1, j2 in ops if tag != "equal"]
+
+
+def _is_text(entry):
+    return entry is not None and entry[0] != "l" and b"\0" not in entry[1]
+
+
+class Changes:
+    """What leads from the passing side to the failing one."""
+
+    def __init__(self, passing, failing):
+        self.a, self.b = passing, failing
+        self.files = sorted(p for p in set(passing.tree) | set(failing.tree) if passing.tree.get(p) != failing.tree.get(p))
+        self.axes = [(k,) for k in ("seed", "clock") if getattr(passing.case, k) != getattr(failing.case, k)]
+        ea, eb = passing.case.env, failing.case.env
+        self.axes += [("env", k) for k in sorted(set(ea) | set(eb)) if ea.get(k) != eb.get(k)]
+        self.blocks = {}
+
+    def all(self):
+        return self.axes + [("file", p) for p in self.files]
+
+    def split(self, change):
+        """A changed text file as its blocks of lines; anything else, or a file with one block, stays one change."""
+        path = change[1] if change[0] == "file" else None
+        old, new = self.a.tree.get(path), self.b.tree.get(path)
+        if not (_is_text(old) and _is_text(new)):
+            return [change]
+        self.blocks[path] = _blocks(old[1], new[1])
+        out = [("block", path, i) for i in range(len(self.blocks[path]))] + ([("mode", path)] if old[0] != new[0] else [])
+        return out if len(out) > 1 else [change]
+
+    def apply(self, changes, backwards=False):
+        """The passing side with these changes (backwards: the failing side without them)."""
+        tree, case = dict(self.a.tree), replace(self.a.case, env=dict(self.a.case.env))
+        chosen = set(changes)
+        if backwards:
+            split = {c[1] for c in chosen if c[0] in ("block", "mode")}
+            every = [c for f in self.all() for c in (self.split(f) if f[0] == "file" and f[1] in split else [f])]
+            chosen = set(every) - chosen
+        for c in chosen:
+            if c[0] == "file":
+                if c[1] in self.b.tree:
+                    tree[c[1]] = self.b.tree[c[1]]
+                else:
+                    tree.pop(c[1], None)
+            elif c[0] == "env":
+                case.env.pop(c[1], None)
+                if c[1] in self.b.case.env:
+                    case.env[c[1]] = self.b.case.env[c[1]]
+            elif c[0] in ("seed", "clock"):
+                case = replace(case, **{c[0]: getattr(self.b.case, c[0])})
+        for path in {c[1] for c in chosen if c[0] in ("block", "mode")}:
+            kind, data = self.a.tree[path]
+            text = _lines(data)
+            for i in sorted((c[2] for c in chosen if c[0] == "block" and c[1] == path), reverse=True):
+                start, end, new = self.blocks[path][i]
+                text[start:end] = new
+            tree[path] = (self.b.tree[path][0] if ("mode", path) in chosen else kind, "".join(text).encode("utf-8", "surrogateescape"))
+        return Side(tree, case)
+
+    def describe(self, changes):
+        """The changes for a reader: [{"kind", ...}], the ones in files as one unified diff per file."""
+        out = []
+        for c in [c for c in self.axes if c in changes]:
+            get = (lambda s, c=c: s.case.env.get(c[1])) if c[0] == "env" else (lambda s, c=c: getattr(s.case, c[0]))
+            out.append({"kind": c[0], "name": c[-1], "passes_with": get(self.a), "fails_with": get(self.b)})
+        side = self.apply(changes)
+        for path in sorted({c[1] for c in changes if c[0] in ("file", "block", "mode")}):
+            old, new = self.a.tree.get(path), side.tree.get(path)
+            d = {"kind": "file", "name": path, "change": "added" if old is None else "deleted" if new is None else "changed",
+                 "blocks": sum(c[0] == "block" and c[1] == path for c in changes) or None, "of_blocks": len(self.blocks.get(path, [])) or None}
+            if all(x is None or _is_text(x) for x in (old, new)):
+                d["diff"] = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in difflib.unified_diff(
+                    _lines(old[1]) if old else [], _lines(new[1]) if new else [], "passes/" + path if old else "/dev/null", "fails/" + path if new else "/dev/null"))
+            if old and new and old[0] != new[0]:
+                d["mode"] = "%s -> %s" % (old[0], new[0])
+            out.append({k: v for k, v in d.items() if v is not None})
+        return out
+
+
+# --- two sides ------------------------------------------------------------------------------------------------------------
+
+
+def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=lambda: False):
+    """The minimal set of changes that turns the passing side into one that fails in the same way (same exit code)."""
+    if failing.case.command != passing.case.command:
+        raise ToolError("both sides must run the same command")
+    run = Runner(guest, max(2, max_runs), log, cancelled)
+    bad, good = run(failing, "the failing side"), run(passing, "the passing side")
+    if good.exit_code != 0 or bad.verdict() == good.verdict():
+        raise ToolError("nothing flips: the side that should fail %s, the side that should pass %s\n--- output that should pass ---\n%s" % (
+            bad.word(), good.word(), good.output[-1000:]))
+    ch = Changes(passing, failing)
+    other = set()
+
+    def fails(changes):
+        o = run(ch.apply(changes), "with %d of the changes" % len(changes))
+        if o.verdict() not in (bad.verdict(), good.verdict()):
+            other.add(o.word())                                # broken in another way, by half a change perhaps: this is no answer
+        if o.verdict() != bad.verdict():
+            return False
+        found[:] = changes                                     # the best answer so far, should the runs run out
+        return True
+
+    found, done = ch.all(), True
+    try:
+        minimal(list(found), fails)
+        finer = [c for f in found for c in ch.split(f)]
+        if finer != found:
+            found = finer
+            minimal(list(found), fails)
+    except OutOfRuns:
+        done = False
+    side = ch.apply(found)
+    out = {"changes": ch.describe(found), "minimal": done, "of_files": len(ch.files), "of_settings": len(ch.axes), "other_failures": sorted(other),
+           "failing": bad, "passing": good, "cause_output": None, "undo_passes": None, "holds": None, "of_seeds": None}
+    try:
+        out["cause_output"] = run(side, "the changes that were found").output
+        out["undo_passes"] = run(ch.apply(found, backwards=True), "the failing side without them").exit_code == 0
+        if ("seed",) not in found:                              # chance, or the change?
+            out["holds"], out["of_seeds"] = _holds(run, side, passing)
+    except OutOfRuns:
+        pass
+    out.update(runs=run.runs, host_s=run.host_s, settings=failing.case)
+    return out
+
+
+def _holds(run, failing, passing):
+    """Under how many other seeds the two sides still fail and pass: (that many, of how many)."""
+    holds = 0
+    for extra in OTHER_SEEDS:
+        def seeded(side, extra=extra):
+            return Side(side.tree, replace(side.case, seed=(side.case.seed + extra) % (1 << 31)))
+        holds += run(seeded(failing), "control: fails with another seed?").exit_code != 0 and run(seeded(passing), "control: passes with another seed?").exit_code == 0
+    return holds, len(OTHER_SEEDS)
+
+
+# --- one side: which setting matters? -----------------------------------------------------------------------------------
+
+
+def _bisect(run, side, early, late):
+    """The start time at which the verdict changes between two times that differ, to CLOCK_STEP_S seconds."""
+    a, b = (datetime.datetime.fromisoformat(t) for t in (early, late))
+    first = run(_at(side, early), "clock " + early).verdict()
+    while (b - a).total_seconds() > CLOCK_STEP_S:
+        mid = a + datetime.timedelta(seconds=int((b - a).total_seconds()) // 2)
+        if run(_at(side, mid.isoformat()), "clock " + mid.isoformat()).verdict() == first:
+            a = mid
+        else:
+            b = mid
+    return a.isoformat(), b.isoformat()
+
+
+def _at(side, clock):
+    return Side(side.tree, replace(side.case, clock=clock))
+
+
+def probe(guest, tree, case, seeds=tuple(range(1, 11)), clocks=CLOCKS, env=None, max_runs=MAX_RUNS, log=None, cancelled=lambda: False):
+    """Varies one setting at a time around `case`. env: name -> values to try (None: unset)."""
+    run = Runner(guest, max_runs, log, cancelled)
+    here = Side(tree, case)
+    base = run(here, "as given")
+    axes = [("seed", "seed", [(s, Side(tree, replace(case, seed=s))) for s in seeds if s != case.seed]),
+            ("clock", "clock", [(c, _at(here, c)) for c in sorted(set(clocks)) if c != case.clock])]
+    for name, values in sorted((env or {}).items()):
+        rows = []
+        for v in values:
+            e = {k: x for k, x in dict(case.env, **{name: v}).items() if x is not None}
+            if e != case.env:
+                rows.append((v, Side(tree, replace(case, env=e))))
+        axes.append(("env", name, rows))
+    out, pair, complete = [], None, True
+    for kind, name, rows in axes:
+        a = {"kind": kind, "name": name, "fails": [], "passes": [], "matters": False}
+        given = case.seed if kind == "seed" else case.clock if kind == "clock" else case.env.get(name)
+        try:
+            tried = [(given, here)]
+            for value, side in rows:
+                run(side, "%s %s" % (name, value))
+                tried.append((value, side))
+            tried.sort(key=lambda t: (t[0] is None, t[0]))
+            flipped = [(v, s) for v, s in tried if (run(s, "").exit_code == 0) != (base.exit_code == 0)]
+            if flipped and kind != "seed":                      # the control: another seed must not undo it
+                good, bad = (flipped[0][1], here) if base.exit_code else (here, flipped[0][1])
+                a["holds"], a["of_seeds"] = _holds(run, bad, good)
+            a["matters"] = bool(flipped) and a.get("holds", 1) == a.get("of_seeds", 1)
+            if a["matters"] and kind == "clock":
+                i = next(i for i in range(1, len(tried)) if (run(tried[i][1], "").exit_code == 0) != (run(tried[i - 1][1], "").exit_code == 0))
+                a["between"] = _bisect(run, here, tried[i - 1][0], tried[i][0])
+            if flipped and pair is None and a["matters"]:
+                pair = (flipped[0][1], here) if base.exit_code == 0 else (here, flipped[0][1])
+        except OutOfRuns:
+            complete = False
+        for value, side in tried:
+            a["passes" if run(side, "").exit_code == 0 else "fails"].append(value)
+        out.append(a)
+    return {"base": base, "axes": out, "pair": pair, "outcomes": pair and tuple(run(s, "") for s in pair), "complete": complete, "runs": run.runs, "host_s": run.host_s}
