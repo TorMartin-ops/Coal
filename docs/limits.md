@@ -17,6 +17,9 @@ What the lock-free read changed: `rg -j4` over the Django 4.2 source on 4 CPUs h
 What a second CPU costs (TCG on a 2-core host, 25 December 2026): 0.6 MiB of host memory, no measurable CPU time when idle, and a slower
 short command: one `echo` took 3.1 ms instead of 2.0 ms on `pc`. It has not been measured under KVM.
 
+Under KVM on a host with 20 CPUs (29 December 2026) four guest CPUs made file work much slower than one: unpacking a tree of 6,725 files took 5.9 s
+instead of 0.5, and `rg` over it 1.8 s instead of 0.04. Use one CPU unless the work is computation.
+
 ## Older SMP numbers
 
 From before the lock-free read and before the boot CPU halted while it waits for the lock; not measured again since.
