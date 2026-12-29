@@ -738,9 +738,10 @@ class Machine:
 
 
 def _drain(pipe, lines):
-    """Keeps the last lines of QEMU's stderr (and the pipe from filling up)."""
-    for raw in iter(pipe.readline, b""):
-        lines.append(raw.decode("utf-8", "replace").rstrip())
+    """Keeps the last lines of QEMU's stderr (and the pipe from filling up), and closes the pipe when QEMU is gone."""
+    with pipe:
+        for raw in iter(pipe.readline, b""):
+            lines.append(raw.decode("utf-8", "replace").rstrip())
 
 
 PR_SET_PDEATHSIG, PR_SET_THP_DISABLE = 1, 41

@@ -608,6 +608,8 @@ def _end(m):
     if m.proc is not None and m.proc.poll() is None:
         m.proc.kill()
         m.proc.wait()
+    if getattr(m, "stderr_thread", None):
+        m.stderr_thread.join(1.0)                                # it closes the pipe
     if m.workdir:
         shutil.rmtree(m.workdir, ignore_errors=True)
     m.proc, m.workdir = None, None
