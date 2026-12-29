@@ -59,7 +59,7 @@ The reviews were done by reading code, and the first by also running reproducers
 Found by the two reviews and still open, listed in general terms and not fixed on `main` at the time of writing:
 
 - Smaller guest-internal problems: any guest user can open raw ICMP sockets and take the agent's vsock port, and console job control needs no permission. These stay inside the guest.
-- Gateway and host side, lower severity: file names from the guest are not filtered for control characters; a guest can make host loops and disk use unbounded or kill the gateway's reader thread; recorder and fork paths are put into shell-interpreted QEMU URIs unquoted; a replay bundle's input list can name a host file by absolute path; the HTTP server starts a thread per connection with no limit before authentication. **Treat bundles from others as untrusted code.**
+- Gateway and host side, lower severity: file names from the guest are not filtered for control characters; a guest can make host loops and disk use unbounded; recorder and fork paths are put into shell-interpreted QEMU URIs unquoted; a replay bundle's input list can name a host file by absolute path; the HTTP server starts a thread per connection with no limit before authentication. **Treat bundles from others as untrusted code.**
 - Network stack: incomplete protection against forged TCP resets and DHCP parsing errors that read one byte past an option.
 - Arithmetic overflow in a few rarely used calls (`timerfd_settime`, `copy_file_range`) and a few suspected races that become real once the big kernel lock is split.
 
