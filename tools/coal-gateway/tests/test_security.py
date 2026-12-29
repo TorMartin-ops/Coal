@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quiet                                             # noqa: E402,F401
 from coal_gateway import hostfiles, machine, tools       # noqa: E402
-from coal_gateway.errors import AgentError, ToolError                # noqa: E402
+from coal_gateway.errors import AgentError, ToolError    # noqa: E402
 
 
 class Network(unittest.TestCase):

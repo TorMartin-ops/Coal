@@ -1,6 +1,7 @@
 """The Coal OS virtual machine: build, boot in QEMU, snapshots, and the link to agentd (virtio console, COM2 or vsock)."""
 import ctypes
 import os
+import queue
 import re
 import shutil
 import signal
@@ -392,9 +393,9 @@ class Machine:
                 self.disk_file = disk
                 self.ram_private = False
             try:
-                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=qemu_child_setup(small_pages=forkable and "kvm" in accel), start_new_session=True, env=vmfork.shim_env(qemu))
+                self.proc = start_process(cmd, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                          preexec_fn=qemu_child_setup(small_pages=forkable and "kvm" in accel), start_new_session=True, env=vmfork.shim_env(qemu))
             except OSError:
                 self._release_slot()
                 raise
@@ -691,6 +692,45 @@ def qemu_child_setup(small_pages):
         except (OSError, AttributeError):
             pass
     return setup
+
+
+class _Starter:
+    """One thread that starts processes for the others and lives as long as the gateway."""
+
+    def __init__(self):
+        self.pid = os.getpid()
+        self.q = queue.Queue()
+        threading.Thread(target=self._run, daemon=True, name="qemu-start").start()
+
+    def _run(self):
+        while True:
+            args, kw, done = self.q.get()
+            try:
+                done.put((subprocess.Popen(*args, **kw), None))
+            except BaseException as e:           # noqa: BLE001 - raised again in the caller's thread
+                done.put((None, e))
+            del args, kw, done
+
+
+_starter = None
+_starter_lock = threading.Lock()
+
+
+def start_process(*args, **kw):
+    """subprocess.Popen on a thread that does not end before the gateway does. PR_SET_PDEATHSIG (qemu_child_setup) fires when
+    the thread that started the process ends, not the process: a VM started by a tool call that runs as an MCP task, or on the
+    thread of an HTTP connection, was killed when that call was over."""
+    global _starter
+    with _starter_lock:
+        if _starter is None or _starter.pid != os.getpid():      # a fork (shared.py) has the object but not the thread
+            _starter = _Starter()
+        starter = _starter
+    done = queue.SimpleQueue()
+    starter.q.put((args, kw, done))
+    proc, error = done.get()
+    if error is not None:
+        raise error
+    return proc
 
 
 def _read_until(s, marker):

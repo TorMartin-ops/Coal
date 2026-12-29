@@ -78,6 +78,55 @@ class Sweep(unittest.TestCase):
         p.wait()
 
 
+STARTS = """
+import subprocess, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+from coal_gateway import machine, mcp, tasks, tools
+got = []
+def boot(call, a):
+    got.append(getattr(machine, "start_process", subprocess.Popen)(["sleep", "300"], preexec_fn=machine.qemu_child_setup(False)))
+    return "booted"
+tools.BY_NAME["coal_boot"].fn = boot
+gw = mcp.Gateway(type("M", (), {"agent": None, "workspace_id": "ws", "children": {}})(), type("L", (), {"record": lambda *a, **k: None})(), {})
+meta = {mcp.META_CAPS: {"extensions": {tasks.EXTENSION: {}}}}
+r = gw.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "coal_boot", "arguments": {}, "_meta": meta}})["result"]
+while gw.tasks.get(r["taskId"])["status"] == "working" or any(t.name.endswith("(_run)") and t.name.startswith("Thread-") for t in threading.enumerate()):
+    time.sleep(0.01)
+time.sleep(0.3)
+print(got[0].pid, got[0].poll(), flush=True)
+sys.stdin.read()
+"""
+
+
+class StartProcess(unittest.TestCase):
+    def test_a_vm_outlives_the_task_that_started_it_but_not_the_gateway(self):
+        p = subprocess.Popen([sys.executable, "-c", STARTS, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        pid, state = p.stdout.readline().split()
+        self.assertEqual(state, "None", "the VM died with the task's thread")
+        p.kill()
+        p.communicate()
+        end = time.monotonic() + 5
+        while time.monotonic() < end and vmfork._starttime(int(pid)) is not None:
+            time.sleep(0.01)
+        self.assertIsNone(vmfork._starttime(int(pid)), "the VM outlived the gateway")
+
+    def test_errors_reach_the_caller_and_a_forked_gateway_has_its_own_starter(self):
+        from coal_gateway import machine
+        with self.assertRaises(FileNotFoundError):
+            machine.start_process(["/no/such/program"])
+        r, w = os.pipe()
+        child = os.fork()
+        if child == 0:                                           # as shared.py does; the starter's thread is not in the copy
+            p = machine.start_process(["true"])
+            os.write(w, b"ok" if p.wait() == 0 else b"no")
+            os._exit(0)
+        os.close(w)
+        with os.fdopen(r, "rb") as f:
+            self.assertEqual(f.read(), b"ok")
+        os.waitpid(child, 0)
+
+
 HOLES = """
 import ctypes, time, os
 c = ctypes.CDLL(None)
