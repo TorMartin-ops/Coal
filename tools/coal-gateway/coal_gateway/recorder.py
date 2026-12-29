@@ -944,10 +944,11 @@ def replay_session(build_dir, d):
         diffs += sd
         if m.get("audit_lines", len(audit)) != len(audit):
             diffs.append("audit_lines: the manifest says %s, the replay left %d" % (m["audit_lines"], len(audit)))
-        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"], claims.git_mounts(m, d)) or \
+        notes = claims.not_checked(m)
+        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"], claims.git_mounts(m, d), notes) or \
             ["expect: " + x for x in _compare_steps(m["steps"], audit, m["shift"])[0]]
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0, "stalls": stalls,
-                "not_checked": claims.not_checked(m),
+                "not_checked": notes,
                 "steps": [{"i": st["i"], "op": st["op"], "command": claims.describe(st), "error": st.get("error"),
                            "exit_code": st.get("exit_code"), "stdout": st.get("stdout", ""), "stderr": st.get("stderr", ""),
                            "end_insn": st.get("end_insn")} for st in m["steps"]]}

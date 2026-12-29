@@ -190,7 +190,8 @@ def describe(st):
 class _Steps:
     """Walks the steps of a manifest along the requests that the replayed guest received."""
 
-    def __init__(self, steps, audit, answers, shift, git):
+    def __init__(self, steps, audit, answers, shift, git, notes):
+        self.notes = notes
         self.steps, self.audit, self.answers, self.shift, self.git = steps, audit, answers, shift, git
         self.requests = [e for e in audit if e["kind"] in REQUESTS]
         self.pos, self.out, self.at = 0, [], ""
@@ -216,6 +217,9 @@ class _Steps:
     def answer(self, st, rid):
         """The guest's answer to a request when it succeeded, as the step also claims; else None, and the errors are compared."""
         if st.get("no_answer"):
+            for r in self.answers.get(rid, []):                 # the host may say so of a command that failed: name what the guest said
+                said = ("exit code %s" % r.get("exit_code") if "exit_code" in r else "ok") if r.get("ok") else str(AgentError(r.get("error")))
+                self.notes.append("%sthe guest did answer: %s" % (self.at, said))
             return None
         r = self.one(self.answers.get(rid, []), "answers to it")
         if r is None:
@@ -338,7 +342,8 @@ def git_mounts(m, d):
     return {c["name"] for c in m.get("context", []) if context.is_git(mounted_tree(d, c["name"]))}
 
 
-def check_steps(steps, audit, answers, shift, git=()):
+def check_steps(steps, audit, answers, shift, git=(), notes=None):
     """The steps of a session against the replayed guest: which requests it received, in which order, and what it answered.
-    `audit`: its @@AGENTD lines with their ids; `answers`: see replies(); `git`: see git_mounts()."""
-    return _Steps(steps, audit, answers, shift, git).run()
+    `audit`: its @@AGENTD lines with their ids; `answers`: see replies(); `git`: see git_mounts().
+    `notes`: a list that gets what a reader should know and is no difference."""
+    return _Steps(steps, audit, answers, shift, git, [] if notes is None else notes).run()

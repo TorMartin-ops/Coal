@@ -289,6 +289,8 @@ class SessionClaims(Dirs):
         st.update(error="no answer", no_answer=True)
         self.assertEqual(self.differences(), [])
         self.assertIn("step 2", " ".join(claims.not_checked(self.m)))
+        r = self.replay()                                      # a failed command can be passed off as one that never answered
+        self.assertEqual((r["differences"], r["not_checked"][-1]), ([], "step 2: the guest did answer: exit code 1"))
         st["exit_code"] = 0
         self.assertIn("step 2: exit_code", self.differences()[0])
 

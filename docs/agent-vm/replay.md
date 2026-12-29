@@ -91,7 +91,7 @@ and reports an edit as DIFFERS with the name of the field (`tools/coal-gateway/c
   `qemu_icount_at_poweroff`, and of a mounted directory its name on the host and what was denied, skipped and fetched. The number of its entries, files and
   bytes is counted again from the stored manifest of the mount.
 
-A request that failed is kept as a step with its `error`. Bundles made before December 2026 name another kernel and disk image than the
+A request that failed is kept as a step with its `error`. Of one that the host stopped waiting for, `not_checked` gives the guest's own answer, if there is one. Bundles made before December 2026 name another kernel and disk image than the
 current ones and are refused for that; with their own build they are held to the same rules.
 
 This makes the manifest as good as the recording, not better.
