@@ -36,7 +36,7 @@ Options: `--build-dir DIR` (or `COAL_BUILD_DIR`) selects the CMake build directo
 (default `build/coal-mcp`), `COAL_PREBUILT=1` boots the images already in that directory (`kernel.bin`, `kernel.iso`,
 `disk.img`) and never builds, for a host without CMake and the compilers (a missing image is named in the error),
 `COAL_QEMU_ARGS` adds extra QEMU arguments, `COAL_NET` picks the
-network: `restricted` (default, `user,model=e1000,restrict=on`: no host, no LAN, no internet) or `open`
+network: `restricted` (default: no host, no LAN, no internet) or `open`
 (NAT: the host's loopback at 10.0.2.2, its LAN and the internet), `COAL_NIC` replaces the network device
 outright (add `hostfwd=tcp::HOSTPORT-:GUESTPORT` to reach a guest server), `--memory` / `COAL_MEMORY_MB` sets the default guest RAM (512 MiB), and
 `--attach unix:PATH|tcp:HOST:PORT|vsock:CID:PORT` talks to an already running agentd instead of
@@ -58,8 +58,8 @@ managing QEMU, and `--log-dir DIR` moves the per-run JSONL logs (default `<build
 | `coal_snapshot`, `coal_restore`, `coal_reset` | Save the disk under a name, put it back (reboots), or rebuild the pristine image (reboots) |
 | `coal_ls`, `coal_ps`, `coal_sysinfo` | Directory listing, process list (`/proc`), uname, uptime, meminfo |
 | `coal_kernel_log` | Tail of the COM1 serial log; first stop for boot failures and panics |
-| `coal_screen` | The 80x25 VGA text screen as text |
-| `coal_keys` | Type text and named keys (arrows, Enter, Ctrl-C) on the console keyboard |
+| `coal_screen` | The 80x25 VGA text screen as text (needs `coal_boot screen=true`) |
+| `coal_keys` | Type text and named keys (arrows, Enter, Ctrl-C) on the console keyboard (needs `coal_boot screen=true`) |
 | `coal_status` | Whether the VM is running |
 
 The server speaks MCP 2026-07-28 (stateless, `server/discover`) and the

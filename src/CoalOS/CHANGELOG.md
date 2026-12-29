@@ -4,6 +4,10 @@
 
 December 2026, newest first:
 
+- Gateway: a VM is a QEMU `microvm` unless something it needs is only on `pc` or this QEMU has no `microvm`; before, `pc` was the default. Under KVM a
+  sandbox starts in 121 ms instead of 178 and takes 33 MiB instead of 61. **`coal_screen` and `coal_keys` now need `coal_boot screen=true`**, and
+  without `COAL_NET=open` the guest has no network card. `COAL_MACHINE=pc` gives the old machine. VM snapshots come back on the machine they were
+  made on (`docs/agent-vm/gateway.md`).
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is

@@ -10,7 +10,7 @@ the guest side is written for Firecracker as well (same hooks, see "Firecracker 
 |------|--------------|
 | `coal_boot forkable=true` | Boots a VM whose RAM lives in a file and whose disk is a qcow2 overlay. Also `COAL_FORKABLE=1`. |
 | `coal_snapshot NAME` | A forkable VM is saved whole and goes on running. Any other VM saves its disk only, as before. |
-| `coal_restore NAME` | A whole-VM snapshot resumes with its processes and memory. A disk snapshot replaces the disk and reboots, as before. |
+| `coal_restore NAME` | A whole-VM snapshot resumes with its processes and memory, on the QEMU machine (`microvm` or `pc`) it was made on. A disk snapshot replaces the disk and reboots, as before. |
 | `coal_fork n [pause_parent]` | Starts n children (1 to 64) from the VM as it is now. The parent runs on; with `pause_parent` it stays paused until the branch ends (a little faster, no RAM copy). Returns one `workspace_id` per child and the timings. Pass a child's `workspace_id` to fork that child again (nested branches). |
 | `coal_branch_commit child` | The named child becomes the VM; the parent and the other children are discarded. |
 | `coal_branch_abort` | All children are discarded (and a paused parent runs again). |

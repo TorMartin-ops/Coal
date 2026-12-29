@@ -122,6 +122,7 @@ def unit_tests():
         host("unit", "gateway_protocol_pty", [gw + "test_protocol.py", "HostProtocol"], 10, env=no_qemu, needs=("gcc",)),
         host("unit", "gateway_vmfork", [gw + "test_vmfork.py"], 2, deterministic=True),
         host("unit", "gateway_microvm", [gw + "test_microvm.py", "Microvm"], 2, deterministic=True),
+        host("unit", "gateway_machine_choice", [gw + "test_machine_choice.py"], 3, deterministic=True),
         host("unit", "gateway_cpus", [gw + "test_cpus.py", "Cpus"], 2, deterministic=True),
         host("unit", "gateway_shared", [gw + "test_shared.py"], 4, deterministic=True),
         host("unit", "gateway_credit", [gw + "test_credit.py"], 2, deterministic=True),
@@ -163,8 +164,9 @@ def gateway_tests():
              needs=("qemu", "cmake", "vhost-device-vsock")),
         host("gateway", "microvm_program", ["tools/coal-gateway/tests/test_microvm.py", "SmallProgram"], 5, tags=("host-io", "microvm"),
              qemu=True, needs=("qemu-system-x86_64-microvm", "qemu-img", "gcc")),
-        host("gateway", "link_fallback", ["tools/coal-gateway/tests/test_link.py", "GuestLink"], 90, tags=("host-io", "virtio"),
-             needs=("qemu", "cmake")),
+    ] + [
+        host("gateway", "link_fallback" + suffix, ["tools/coal-gateway/tests/test_link.py", "GuestLink"], 90, tags=("host-io", "virtio") + tags,
+             needs=("qemu", "cmake"), env=env) for suffix, tags, env in ON_BOTH_MACHINES
     ]
 
 
@@ -201,15 +203,23 @@ def net_loss_tests():
                  expect=r"\(dropped [3-9]\d* frames\)")]
 
 
+# Every test of the gateway's own VMs names the machine: left to the gateway they would all run on microvm and none on pc, or, on a host whose
+# QEMU has no microvm, all on pc. unit/kit checks that both are in the CI profile.
+ON_BOTH_MACHINES = (("", (), {"COAL_MACHINE": "pc"}), ("_microvm", ("microvm",), {"COAL_MACHINE": "microvm"}))
+
+
 def fork_tests():
-    return [host("fork", "vm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 20, tags=("fork",),
-                 qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
-            host("fork", "vm_microvm", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 20, tags=("fork", "microvm"),
-                 env={"COAL_MACHINE": "microvm"}, qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
-            host("fork", "vm_2cpus", ["tools/harness/fork_test.py", "--build-dir", "{build}"], 30, tags=("fork", "smp"),
-                 env={"COAL_CPUS": "2"}, qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
-            host("fork", "free_pages", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--free-pages"], 40, tags=("fork",),
-                 qemu=True, needs=("qemu-img", "gcc"), count=re.compile(r"^(ok) ", re.M)),
+    ok = re.compile(r"^(ok) ", re.M)
+    tests = [host("fork", "machine_types", ["tools/harness/machine_test.py", "--build-dir", "{build}"], 30, tags=("fork", "microvm"), qemu=True,
+                  deterministic=True, needs=("qemu-img", "gcc"), count=ok)]
+    for suffix, tags, env in ON_BOTH_MACHINES:
+        cmd = ["tools/harness/fork_test.py", "--build-dir", "{build}"]
+        tests += [host("fork", "vm" + suffix, cmd, 20, tags=("fork",) + tags, env=env, qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=ok),
+                  host("fork", "vm_2cpus" + suffix, cmd, 30, tags=("fork", "smp") + tags, env=dict(env, COAL_CPUS="2"), qemu=True,
+                       needs=("qemu-img", "gcc"), count=ok),
+                  host("fork", "free_pages" + suffix, cmd + ["--free-pages"], 40, tags=("fork",) + tags, env=env, qemu=True,
+                       needs=("qemu-img", "gcc"), count=ok)]
+    return tests + [
             host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
 
@@ -338,7 +348,7 @@ def all_suites():
                ("host-io", "network", "smoke"), ("tools/coal-mcp", "tools/coal-gateway", SRC + "/userspace/agentd"),
                smoke_tests()),
          Suite("fork", "whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort (host-driven)",
-               ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
+               ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", "tools/harness/machine_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
                fork_tests()),
          Suite("replay", "replay bundles: a command, or a session of steps over the agent link, recorded in a fresh guest replays with identical bytes and instruction count",
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",

@@ -32,7 +32,8 @@ QEMU_ARGS = "-accel tcg,thread=single"      # one host thread runs the guest: le
 
 class Mcp(McpClient):
     def __init__(self, build_dir, memory_mb, qemu_args):
-        super().__init__(build_dir, memory_mb, {"COAL_QEMU_ARGS": qemu_args}, "coal-bench")
+        # pc: the machine the stored baselines were measured on
+        super().__init__(build_dir, memory_mb, {"COAL_QEMU_ARGS": qemu_args, "COAL_MACHINE": os.environ.get("COAL_MACHINE") or "pc"}, "coal-bench")
 
 
 def percentile(values, p):

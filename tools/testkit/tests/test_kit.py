@@ -238,6 +238,28 @@ class Registry(unittest.TestCase):
         xml.dom.minidom.parseString(report.to_junit([r]))
 
 
+class BothMachines(unittest.TestCase):
+    """The gateway chooses microvm when nobody names a machine, so a test that names none says nothing about pc."""
+
+    def gateway_tests(self, argv):
+        return [t for t in cli.select(cli.parse(argv), suites.all_suites()) if t.suite == "fork"]
+
+    def test_the_ci_profile_runs_the_gateway_on_both(self):
+        by = {"pc": set(), "microvm": set()}
+        for t in self.gateway_tests(["--ci"]):
+            if t.name == "machine_types":                       # boots both itself, one of them by the gateway's choice
+                continue
+            self.assertIn(t.env.get("COAL_MACHINE"), by, "%s does not name its machine" % t.id)
+            by[t.env["COAL_MACHINE"]].add((" ".join(t.cmd), t.env.get("COAL_CPUS")))
+        self.assertGreaterEqual(len(by["pc"]), 3)
+        self.assertEqual(by["pc"], by["microvm"])
+        self.assertIn("fork/machine_types", [t.id for t in self.gateway_tests(["--ci"])])
+
+    def test_the_guest_suites_run_on_both(self):
+        profiles = {t.guest.profile for t in cli.select(cli.parse(["--ci"]), suites.all_suites()) if t.guest}
+        self.assertLessEqual({"virtio", "ide", "microvm"}, profiles)
+
+
 class Resume(unittest.TestCase):
     """--resume: verdicts of a cut-short run are kept per test and reused only for the same source, build and settings."""
 

@@ -10,7 +10,7 @@ Read for this: the sources and documentation of Firecracker (`4c43556`, 2026-12-
 
 QEMU 8.2.2 without KVM, MiB per sandbox at density:
 
-| part of one sandbox | `pc` | `COAL_MACHINE=microvm`, small program | Firecracker |
+| part of one sandbox | `pc` | `microvm`, small program | Firecracker |
 | --- | ---: | ---: | --- |
 | VMM private memory | 15.7 | 8.4 | at most 5 promised, for 1 CPU and 128 MiB of guest RAM |
 | VMM program and libraries, once per host | 29 | 10 | the program file of v1.19.0 is 3.8 |

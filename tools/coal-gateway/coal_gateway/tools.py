@@ -179,13 +179,15 @@ def coal_guide(call, a):
        "forkable": {"type": "boolean", "description": "Keep RAM in a file and the disk as an overlay so the VM can be "
                     "snapshotted whole (coal_snapshot) and forked (coal_fork). Disk changes then do not reach the image "
                     "(default: COAL_FORKABLE)."},
+       "screen": {"type": "boolean", "description": "Give the VM a screen and a keyboard, for coal_screen and coal_keys (default false: a "
+                  "smaller VM that starts faster and has neither)."},
        "timeout_s": {"type": "integer", "description": "Seconds to wait for agentd (default 60)."}},
       title="Boot Coal OS", idem=True, task="always")
 def coal_boot(call, a):
     return call.machine.boot(rebuild=bool(a.get("rebuild", False)),
                              memory_mb=_int(a, "memory_mb", default_memory_mb(), 16, 4096),
                              snapshot=bool(a.get("snapshot", False)), timeout=_int(a, "timeout_s", 60, 5, 600),
-                             forkable=a.get("forkable"))
+                             forkable=a.get("forkable"), screen=bool(a.get("screen", False)))
 
 
 @tool("coal_shutdown", "Power off the VM immediately (QEMU quit; unsynced writes may be lost, run `sync` first). "
@@ -522,8 +524,8 @@ def coal_reset(call, a):
     return call.machine.restore(None)
 
 
-@tool("coal_status", "Report whether the VM is running, the workspace_id, which build directory is used and which link carries the "
-      "agent protocol (virtio serial port, COM2 or vsock).",
+@tool("coal_status", "Report whether the VM is running, the workspace_id, which build directory is used, which QEMU machine it is (pc or "
+      "microvm) and which link carries the agent protocol (virtio serial port, COM2 or vsock).",
       title="Coal OS status", read_only=True)
 def coal_status(call, a):
     m = call.machine
@@ -534,6 +536,9 @@ def coal_status(call, a):
     if m.link_name and (m.attached or m.running()):
         data["link"] = m.link_name
         extra = "\nlink: %s%s" % (m.link_name, extra)
+    if m.running():
+        data["machine"] = m.machine_type
+        extra = "\nmachine: %s%s" % (m.machine_type, extra)
     return "Coal: %s\nworkspace_id: %s\nrun_id: %s\nbuild dir: %s%s" % (up, m.workspace_id, call.run_id, m.build_dir, extra), data
 
 
@@ -948,7 +953,8 @@ def coal_kernel_log(call, a):
     return call.machine.kernel_log(_int(a, "lines", 100, 1, 5000))
 
 
-@tool("coal_screen", "Read the 80x25 VGA text screen of the VM as plain text (what a monitor would show).",
+@tool("coal_screen", "Read the 80x25 VGA text screen of the VM as plain text (what a monitor would show). "
+      "The VM has a screen only when it was booted with coal_boot screen=true.",
       title="Screen text", read_only=True)
 def coal_screen(call, a):
     return call.machine.screen()
@@ -979,7 +985,7 @@ def _qemu_key(ch):
       "(letters, digits, space, newline and common punctuation), then each name in `keys` is pressed "
       "(up, down, left, right, ret, esc, tab, backspace, ctrl-c, ctrl-d, ctrl-s, ctrl-q, ...). Use it for interactive, "
       "full-screen programs on the console (the shell on the screen, games, editors) and read the result "
-      "with coal_screen. Input goes to whatever runs on the console; coal_run is better for scripted commands.",
+      "with coal_screen. Needs coal_boot screen=true. Input goes to whatever runs on the console; coal_run is better for scripted commands.",
       {"text": {"type": "string", "description": "Characters to type."},
        "keys": {"type": "array", "items": {"type": "string"}, "description": "Named keys to press after the text."},
        "delay_ms": {"type": "integer", "description": "Pause between keys (default 30)."}},
