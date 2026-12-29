@@ -738,8 +738,10 @@ def stored_command(meta, build_dir, virtio=()):
     from .machine import MICROVM, accel_args, nic_arg
     extra = os.environ.get("COAL_QEMU_ARGS", "").split()
     old = [str(a).replace(meta["workdir"], WD) for a in meta["cmd"]]
-    if extra and old[-len(extra):] == extra:
-        old = old[:-len(extra)]
+    if extra and old[-len(extra):] != extra:
+        raise ToolError("COAL_QEMU_ARGS is %r now, and the snapshot was taken without it: a device in it would not fit the saved state. Set it to "
+                        "what it was then, or take the snapshot again" % " ".join(extra))
+    old = old[:len(old) - len(extra)]
     name = "qemu-system-x86_64" + ("-microvm" if os.path.basename(old[0]) == "qemu-system-x86_64-microvm" else "")
     qemu = shutil.which(name)
     if qemu is None:

@@ -82,6 +82,11 @@ class RestoreCommand(test_microvm.StubQemu):
         self.assertEqual(cmd[0], os.path.join(self.dir, "qemu-system-x86_64"))
         self.assertEqual(cmd[cmd.index("-kernel") + 1], os.path.join(self.dir, "kernel.bin"))
 
+    def test_more_arguments_than_the_snapshot_had(self):
+        meta = self.taken()
+        with self.assertRaisesRegex(ToolError, "COAL_QEMU_ARGS is '-device virtio-rng-pci' now"):
+            self.restored(meta, COAL_QEMU_ARGS="-device virtio-rng-pci")
+
     def test_a_build_directory_with_any_name(self):
         meta = self.taken()
         build = "/home/u/coal-snapshots/build"
