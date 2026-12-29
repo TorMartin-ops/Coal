@@ -4,11 +4,17 @@
                                                              changed blocks of lines in them, seed, clock and environment variables
     probe(guest, tree, case, seeds, clocks, env)             no passing side: which seeds, start times or variables change the verdict
 
+"The same failure" is more than the same exit status, which is 1 for nearly every way in which a test can fail: half of a harmless
+renaming fails too. Failures are compared by what the output says about them (signature()): failed tests and error messages. That is a
+way to compare two runs of one search; receipts, verify() and probe() do not use it.
+
 A rerun of the same inputs gives the same verdict (verdict.py), so one run per question is enough. That also means that a test which
 depends on chance is not noisy here, only sensitive: any change may move it. Every cause is therefore run again under other seeds, and one
 that does not hold there is not blamed."""
 import datetime
 import difflib
+import hashlib
+import re
 from dataclasses import dataclass, replace
 
 from . import verdict
@@ -17,6 +23,7 @@ from .trees import digest
 
 OTHER_SEEDS = (7919, 104729, 15485863)            # added to the seed of the case, for the control runs
 MAX_RUNS = 80
+RESERVE = 7                             # runs that the search leaves for the controls of its answer (when it may use many)
 CLOCKS = ("2026-01-01T12:00:00", "2026-01-01T23:30:00", "2026-03-31T12:00:00", "2026-12-31T23:59:00", "2028-02-29T12:00:00")
 CLOCK_STEP_S = 60                       # how exactly the start time of a flip is searched
 
@@ -47,10 +54,64 @@ class Runner:
             if self.runs >= self.max_runs:
                 raise OutOfRuns()
             self.runs += 1
-            self.seen[key] = o = verdict.run(self.guest, side.tree, c)
+            try:
+                self.seen[key] = o = verdict.run(self.guest, side.tree, c)
+            except verdict.NoVerdict as e:
+                self.seen[key] = e
+                self.log("run %d: %s: no verdict" % (self.runs, what))
+                raise
             self.host_s += o.host_s
-            self.log("run %d: %s: %s (%.1f s)" % (self.runs, what, o.word(), o.host_s))
+            self.log("run %d: %s: %s (%.1f s%s)" % (self.runs, what, o.word(), o.host_s, " and %.0f s of waiting" % o.waited_s if o.waited_s >= 1 else ""))
+        if isinstance(self.seen[key], ToolError):
+            raise self.seen[key]
         return self.seen[key]
+
+
+# --- the same failure? ----------------------------------------------------------------------------------------------------
+
+ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
+FAILED = re.compile(r"(FAILED|ERROR) ([^\s(].*?)( - .*)?")                                 # pytest's summary
+NAMED = re.compile(r"((?:FAIL|ERROR): .+|not ok .+|--- FAIL: \S+).*")                  # unittest, TAP, Go
+ERROR = re.compile(r"(?:E +)?([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt))\b(.*)")      # Python, alone or in pytest's report
+ASSERT = re.compile(r"E +(assert .*)")
+COMPILER = re.compile(r"\S+?:\d+(?::\d+)?: ((?:fatal )?error: .*)")
+
+
+def signature(output, messages=True):
+    """What the output says about the failure: the set of failed tests and errors, with their messages or without. Empty: nothing known."""
+    out = set()
+    for line in ADDRESS.sub("0x", output).split("\n"):
+        line = line.rstrip()
+        for form in (FAILED, NAMED, ERROR, ASSERT, COMPILER):
+            m = form.fullmatch(line)
+            if m is None:
+                continue
+            if form is FAILED:
+                out.add(line if messages else m.group(2))
+            elif form is ERROR:
+                out.add(m.group(1) + (m.group(2) if messages else ""))
+            elif form is not ASSERT or messages:
+                out.add(m.group(1))
+            break
+    return out
+
+
+def _alike(level, a, b):
+    """Whether two outcomes are the same failure. level: "messages", "names" (failed tests and kinds of errors) or "status"."""
+    return a.verdict() == b.verdict() and (level == "status" or signature(a.output, level == "messages") == signature(b.output, level == "messages"))
+
+
+def _levels(run, failing, bad, seed_differs):
+    """The ways to compare failures with this one, strictest first, and whether other random numbers leave the first of them alone. A
+    message that moves with the seed ("0.37 != 0.5") would move with any change too, so it is not used."""
+    if not signature(bad.output):
+        return ["status"], True
+    levels = ["messages", "names"]
+    if seed_differs:
+        return levels, False
+    again = run(_seeded(failing, OTHER_SEEDS[0]), "control: fails with another seed?")
+    steady = [i for i in levels if _alike(i, again, bad)]
+    return (steady, True) if steady else (levels, False)
 
 
 def minimal(items, fails):
@@ -80,7 +141,20 @@ def minimal(items, fails):
 
 
 def _lines(data):
-    return data.decode("utf-8", "surrogateescape").splitlines(keepends=True)
+    """Lines end with a line feed and nothing else: a form feed inside a line does not end it."""
+    return re.findall("[^\n]*\n|[^\n]+", data.decode("utf-8", "surrogateescape"))
+
+
+def _shown(lines, carriage_returns):
+    """Lines of a diff for a reader: bytes that are no UTF-8 as \\xe9, and, where the two sides end lines differently, \\r as such."""
+    out = [line.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace") for line in lines]
+    return [line.replace("\r", "\\r") for line in out] if carriage_returns else out
+
+
+def _brief(entry):
+    if entry[0] == "l":
+        return "link to " + entry[1].decode("utf-8", "backslashreplace")
+    return "%d bytes, SHA-256 %s" % (len(entry[1]), hashlib.sha256(entry[1]).hexdigest()[:16])
 
 
 def _blocks(old, new):
@@ -114,7 +188,8 @@ class Changes:
         old, new = self.a.tree.get(path), self.b.tree.get(path)
         if not (_is_text(old) and _is_text(new)):
             return [change]
-        self.blocks[path] = _blocks(old[1], new[1])
+        if path not in self.blocks:
+            self.blocks[path] = _blocks(old[1], new[1])
         out = [("block", path, i) for i in range(len(self.blocks[path]))] + ([("mode", path)] if old[0] != new[0] else [])
         return out if len(out) > 1 else [change]
 
@@ -159,8 +234,12 @@ class Changes:
             d = {"kind": "file", "name": path, "change": "added" if old is None else "deleted" if new is None else "changed",
                  "blocks": sum(c[0] == "block" and c[1] == path for c in changes) or None, "of_blocks": len(self.blocks.get(path, [])) or None}
             if all(x is None or _is_text(x) for x in (old, new)):
+                marks = bool(old and new) and old[1].count(b"\r\n") != new[1].count(b"\r\n")
+                before, after = (_shown(_lines(x[1]) if x else [], marks) for x in (old, new))
                 d["diff"] = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in difflib.unified_diff(
-                    _lines(old[1]) if old else [], _lines(new[1]) if new else [], "passes/" + path if old else "/dev/null", "fails/" + path if new else "/dev/null"))
+                    before, after, "passes/" + path if old else "/dev/null", "fails/" + path if new else "/dev/null"))
+            else:
+                d.update({k: _brief(x) for k, x in (("passes_with", old), ("fails_with", new)) if x})
             if old and new and old[0] != new[0]:
                 d["mode"] = "%s -> %s" % (old[0], new[0])
             out.append({k: v for k, v in d.items() if v is not None})
@@ -171,7 +250,8 @@ class Changes:
 
 
 def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=lambda: False):
-    """The minimal set of changes that turns the passing side into one that fails in the same way (same exit code)."""
+    """A minimal set of changes that makes the passing side fail in the same way as the failing one. "compared" says what "the same way"
+    meant (see _levels), and doubts() what speaks against the answer."""
     if failing.case.command != passing.case.command:
         raise ToolError("both sides must run the same command")
     run = Runner(guest, max(2, max_runs), log, cancelled)
@@ -180,47 +260,97 @@ def why_flipped(guest, failing, passing, max_runs=MAX_RUNS, log=None, cancelled=
         raise ToolError("nothing flips: the side that should fail %s, the side that should pass %s\n--- output that should pass ---\n%s" % (
             bad.word(), good.word(), good.output[-1000:]))
     ch = Changes(passing, failing)
-    other = set()
+    other = {}                                                  # broken in another way, by half a change perhaps: how -> the outcomes
 
-    def fails(changes):
-        o = run(ch.apply(changes), "with %d of the changes" % len(changes))
-        if o.verdict() not in (bad.verdict(), good.verdict()):
-            other.add(o.word())                                # broken in another way, by half a change perhaps: this is no answer
-        if o.verdict() != bad.verdict():
+    def search(level):
+        """(the changes found, whether the search came to its end)"""
+        def fails(changes):
+            try:
+                o = run(ch.apply(changes), "with %d of the changes" % len(changes))
+            except verdict.NoVerdict as e:
+                other.setdefault("no verdict: " + str(e).split("\n")[0][:200], []).append(None)
+                return False
+            if _alike(level, o, bad):
+                found[:] = changes                              # the best answer so far, should the runs run out
+                return True
+            if o.verdict() != good.verdict():
+                seen = other.setdefault(_how(o, bad), [])
+                if o not in seen:
+                    seen.append(o)
             return False
-        found[:] = changes                                     # the best answer so far, should the runs run out
-        return True
-
-    found, done = ch.all(), True
-    try:
-        minimal(list(found), fails)
-        finer = [c for f in found for c in ch.split(f)]
-        if finer != found:
-            found = finer
+        found = ch.all()
+        try:
             minimal(list(found), fails)
+            finer = [c for f in found for c in ch.split(f)]
+            if finer != found:
+                found = finer
+                minimal(list(found), fails)
+        except OutOfRuns:
+            return found, False
+        return found, True
+
+    try:
+        levels, steady = _levels(run, failing, bad, ("seed",) in ch.axes)
     except OutOfRuns:
-        done = False
+        levels, steady = ["messages"], False
+    level = levels[0]
+    if run.max_runs >= 4 * RESERVE:                             # an answer that is not minimal is still checked
+        run.max_runs -= RESERVE
+    found, done = search(level)
+    if done and _whole(ch, found) and "names" in levels[1:] and any(o and _alike("names", o, bad) for seen in other.values() for o in seen):
+        smaller, ended = search("names")                        # the same tests fail, but every change moves a message
+        if not _whole(ch, smaller):
+            found, done, level = smaller, ended, "names"
+    run.max_runs = max(2, max_runs)
     side = ch.apply(found)
-    out = {"changes": ch.describe(found), "minimal": done, "of_files": len(ch.files), "of_settings": len(ch.axes), "other_failures": sorted(other),
-           "failing": bad, "passing": good, "cause_output": None, "undo_passes": None, "holds": None, "of_seeds": None}
+    out = {"changes": ch.describe(found), "minimal": done, "of_files": len(ch.files), "of_settings": len(ch.axes), "compared": level,
+           "whole": _whole(ch, found) and bool(other), "other_failures": sorted(other), "failing": bad, "passing": good, "cause_output": None, "undo": None,
+           "undo_passes": None, "holds": None, "of_seeds": None}
     try:
         out["cause_output"] = run(side, "the changes that were found").output
-        out["undo_passes"] = run(ch.apply(found, backwards=True), "the failing side without them").exit_code == 0
+        try:
+            out["undo"] = run(ch.apply(found, backwards=True), "the failing side without them")
+            out["undo_passes"] = out["undo"].exit_code == 0
+        except verdict.NoVerdict:
+            pass
         if ("seed",) not in found:                              # chance, or the change?
-            out["holds"], out["of_seeds"] = _holds(run, side, passing)
+            out["holds"], out["of_seeds"] = _holds(run, side, passing, (lambda o: _alike(level, o, bad)) if steady else lambda o: o.exit_code != 0)
     except OutOfRuns:
         pass
-    out.update(runs=run.runs, host_s=run.host_s, settings=failing.case)
+    out.update(runs=run.runs, host_s=run.host_s, settings=failing.case, doubts=_doubts(out))
     return out
 
 
-def _holds(run, failing, passing):
+def _whole(ch, found):
+    """Whether `found` is every change there is."""
+    return not set(c for f in ch.all() for c in ch.split(f)) - set(c for f in found for c in (ch.split(f) if f[0] == "file" else [f]))
+
+
+def _how(o, bad):
+    """How an outcome differs from the failure that is looked for, in a few words."""
+    if o.verdict() != bad.verdict():
+        return o.word()
+    new = sorted(signature(o.output) - signature(bad.output))
+    return "%s, but %s" % (o.word(), new[0][:150] if new else "without some of the errors")
+
+
+def _doubts(r):
+    """Why the changes that were found may not be the cause: short names, for verdict_text and for programs."""
+    return [name for name, true in (("compared by exit status only", r["compared"] == "status"), ("no part of the changes gives this failure", r["whole"]),
+                                    ("the runs were used up", not r["minimal"]), ("still fails without them", r["undo_passes"] is False),
+                                    ("not checked without them", r["undo_passes"] is None), ("chance", r["holds"] != r["of_seeds"]),
+                                    ("not checked with other seeds", r["of_seeds"] is None and all(c["kind"] != "seed" for c in r["changes"]))) if true]
+
+
+def _seeded(side, extra):
+    return Side(side.tree, replace(side.case, seed=(side.case.seed + extra) % (1 << 31)))
+
+
+def _holds(run, failing, passing, fails=lambda o: o.exit_code != 0):
     """Under how many other seeds the two sides still fail and pass: (that many, of how many)."""
     holds = 0
     for extra in OTHER_SEEDS:
-        def seeded(side, extra=extra):
-            return Side(side.tree, replace(side.case, seed=(side.case.seed + extra) % (1 << 31)))
-        holds += run(seeded(failing), "control: fails with another seed?").exit_code != 0 and run(seeded(passing), "control: passes with another seed?").exit_code == 0
+        holds += fails(run(_seeded(failing, extra), "control: fails with another seed?")) and run(_seeded(passing, extra), "control: passes with another seed?").exit_code == 0
     return holds, len(OTHER_SEEDS)
 
 

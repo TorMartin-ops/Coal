@@ -261,7 +261,12 @@ class Causes(unittest.TestCase):
 
     def search(self, fails, bad, good, bad_case=None, **kw):
         case = verdict.Case("t")
-        with mock.patch.object(verdict, "run", side_effect=lambda g, t, c: verdict.Outcome(int(fails(t, c)), False, "", 0)):
+
+        def outcome(guest, tree, c):
+            r = fails(tree, c)
+            code, output = r if isinstance(r, tuple) else (int(r), "ValueError: it is broken" if r else "")
+            return verdict.Outcome(code, False, output, 0)
+        with mock.patch.object(verdict, "run", side_effect=outcome):
             return cause.why_flipped(None, cause.Side(bad, bad_case or case), cause.Side(good, case), **kw)
 
     def test_minimal(self):
@@ -290,13 +295,107 @@ class Causes(unittest.TestCase):
         r = self.search(lambda t, c: "gone" not in t and t["bin"][1] == b"\0b", bad, good)
         self.assertEqual([(c["name"], c["change"]) for c in r["changes"]], [("bin", "changed"), ("gone", "deleted")])
 
+    RENAMED = [{"app": ("f", b"import calc; calc.add"), "calc": ("f", b"add"), "rates": ("f", b"10")},
+               {"app": ("f", b"import calc; calc.sum"), "calc": ("f", b"sum"), "rates": ("f", b"11")}]
+
+    @staticmethod
+    def rename(tree, c, code=1):
+        """A test of a function that was renamed in two files, and a constant in a third that is wrong on one side."""
+        name = tree["calc"][1].decode()
+        if not tree["app"][1].decode().endswith(name):
+            return 1, "FAILED t.py::t - AttributeError: module 'calc' has no such attribute\n1 failed"
+        return (0, "1 passed") if tree["rates"][1] == b"10" else (1, "FAILED t.py::t - assert 33 == 30\n1 failed")
+
+    def test_half_a_renaming_is_not_the_failure(self):
+        r = self.search(self.rename, self.RENAMED[1], self.RENAMED[0])
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["undo_passes"], r["doubts"]), (["rates"], "messages", True, []))
+        text = verdict_text.flipped(r)
+        self.assertIn("AttributeError: module 'calc'", text.split("Mixtures of the changes that failed in another way")[1])
+        self.assertEqual(text.count("  | FAILED t.py::t - assert 33 == 30"), 2)                       # both failures, side by side
+
+    def test_two_causes_are_both_named(self):
+        def fails(t, c):
+            bad = ["FAILED t::%s - AssertionError" % n for n in "ab" if t[n][1] == b"2"]
+            return int(bool(bad)), "\n".join(bad)
+        r = self.search(fails, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
+        self.assertEqual(([c["name"] for c in r["changes"]], r["doubts"]), (["a", "b"], []))
+
+    def test_messages_that_move_with_every_change(self):
+        def fails(t, c):
+            draw = hashlib.sha256(repr((sorted(t.items()), c.seed)).encode()).hexdigest()[:4]
+            return t["b"][1] == b"2", "FAILED t::x - assert %s\nKeyError: %s" % (draw, draw)
+        r = self.search(lambda t, c: (int(fails(t, c)[0]), fails(t, c)[1]), {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", []))
+
+        def steady(t, c):                               # the seed leaves the message alone, a change does not
+            draw = hashlib.sha256(repr(sorted(t.items())).encode()).hexdigest()[:4]
+            return int(t["b"][1] == b"2"), "KeyError: " + draw
+        r = self.search(steady, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", []))
+
+    def test_nothing_narrower_fails_in_the_same_way(self):
+        def fails(t, c):
+            n = sum(v[1] == b"2" for v in t.values())
+            return int(n > 0), {0: "", 3: "KeyError: 'all'"}.get(n, "NameError: half")
+        r = self.search(fails, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
+        self.assertEqual((len(r["changes"]), r["whole"], r["doubts"]), (3, True, ["no part of the changes gives this failure"]))
+        self.assertRegex(verdict_text.flipped(r), "\\AUNCERTAIN(.|\n)*NOTHING WAS NARROWED DOWN")
+
+    def test_an_output_that_says_nothing(self):
+        r = self.search(lambda t, c: (int(t["b"][1] == b"2"), "oops"), {n: ("f", b"2") for n in "ab"}, {n: ("f", b"1") for n in "ab"})
+        self.assertEqual((r["compared"], r["doubts"]), ("status", ["compared by exit status only"]))
+        self.assertRegex(verdict_text.flipped(r), "\\AUNCERTAIN(.|\n)*ONLY THE EXIT STATUS")
+
+    def test_a_mixture_without_a_verdict_does_not_end_the_search(self):
+        def fails(t, c):
+            if (t["a"][1], t["b"][1]) == (b"2", b"1"):
+                raise verdict.NoVerdict("the guest gave no verdict: PANIC")
+            return t["b"][1] == b"2"
+        r = self.search(fails, {n: ("f", b"2") for n in "ab"}, {n: ("f", b"1") for n in "ab"})
+        self.assertEqual([c["name"] for c in r["changes"]], ["b"])
+
+    def test_signature(self):
+        text = "x\nFAILED a.py::t - assert <A at 0x7f01> == 3\nE   NameError: name 'info'\nERROR: test_q (m.T.test_q)\nerror in a log\nFAILED (failures=2)\nERROR    root:a.py:3 log\nm.c:3:5: error: no x"
+        self.assertEqual(cause.signature(text), {"FAILED a.py::t - assert <A at 0x> == 3", "NameError: name 'info'", "ERROR: test_q (m.T.test_q)", "error: no x"})
+        self.assertEqual(cause.signature(text, False), {"a.py::t", "NameError", "ERROR: test_q (m.T.test_q)", "error: no x"})
+        self.assertEqual(cause.signature("1 passed in 0.02s"), set())
+
+    def test_the_signature_stays_out_of_verdicts(self):
+        a, b = verdict.Outcome(1, False, "KeyError: 1", 5), verdict.Outcome(1, False, "KeyError: 2", 5)
+        self.assertEqual(a.verdict(), b.verdict())
+        with mock.patch.object(cause, "signature", side_effect=AssertionError("used")), mock.patch.object(verdict, "run", return_value=a):
+            cause.probe(None, {"a": ("f", b"")}, verdict.Case("t"), (1, 2), (), {})
+
+    def test_diffs(self):
+        def diff(old, new):
+            r = self.search(lambda t, c: t["p"] == new, {"p": new}, {"p": old})
+            return verdict_text.flipped(r)
+        text = diff(("f", b"a\n\x0c\nb\n"), ("f", b"a\n\x0c\nc\n"))
+        self.assertNotIn("No newline", text)
+        text = diff(("f", b"caf\xe9 = 1\n"), ("f", b"caf\xe9 = 2\n"))
+        self.assertIn("+caf\\xe9 = 2", text)
+        text.encode()                                   # no lone surrogate
+        text = diff(("f", b"a\r\n"), ("f", b"a\n"))
+        self.assertIn("-a\\r\n+a\n", text)
+        text = diff(("l", b"one"), ("l", b"two"))
+        self.assertIn("passes with: link to one\n  fails with: link to two", text)
+        self.assertIn("passes with: 2 bytes, SHA-256", diff(("f", b"\0a"), ("f", b"\0b")))
+
+    def test_the_seed_is_not_told_from_timing(self):
+        def run(guest, tree, c):
+            return verdict.Outcome(int(c.seed % 2 == 0 or c.env.get("L") == "x" and c.seed == 1), False, "", 0)
+        with mock.patch.object(verdict, "run", side_effect=run):
+            text = verdict_text.probed(cause.probe(None, {"a": ("f", b"")}, verdict.Case("t"), (1, 2, 3), (), {"L": ["x"]}))
+        self.assertIn("MOVES WITH THE SEED (random numbers, or timing", text)
+        self.assertIn("L moved it too", text)
+
     def test_two_problems(self):
         r = self.search(lambda t, c: t["a"][1] != b"1" or t["b"][1] != b"1", {"a": ("f", b"2"), "b": ("f", b"2")}, {"a": ("f", b"1"), "b": ("f", b"1")})
         self.assertEqual((len(r["changes"]), r["undo_passes"]), (1, False))
 
     def test_another_failure_is_not_the_failure(self):
         r = self.search(lambda t, c: 2 if t["a"] != t["b"] else t["a"][1] == b"2", {"a": ("f", b"2"), "b": ("f", b"2")}, {"a": ("f", b"1"), "b": ("f", b"1")})
-        self.assertEqual((len(r["changes"]), r["other_failures"]), (2, ["fails (exit 2)"]))
+        self.assertEqual((len(r["changes"]), r["other_failures"], r["whole"]), (2, ["fails (exit 2)"], True))
 
     def test_chance_is_said(self):
         r = self.search(lambda t, c: t["a"][1] == b"2" and c.seed == 1, {"a": ("f", b"2")}, {"a": ("f", b"1")})
@@ -313,6 +412,13 @@ class Causes(unittest.TestCase):
         self.assertEqual((r["runs"], r["minimal"]), (4, False))
         self.assertLess(len(r["changes"]), 32)
         self.assertIn("f09", [c["name"] for c in r["changes"]])
+
+    def test_controls_are_run_when_the_search_ran_out(self):
+        names = ["f%02d" % i for i in range(64)]
+        need = names[::2]
+        r = self.search(lambda t, c: all(t[n][1] == b"2" for n in need), {n: ("f", b"2") for n in names}, {n: ("f", b"1") for n in names}, max_runs=40)
+        self.assertLessEqual(r["runs"], 40)
+        self.assertEqual((r["minimal"], r["undo_passes"], r["holds"], r["doubts"]), (False, True, 3, ["the runs were used up"]))
 
     def test_the_tools_read_their_variables(self):
         case = tools._case({"command": "true", "env": {"A": "1"}, "seed": 2})

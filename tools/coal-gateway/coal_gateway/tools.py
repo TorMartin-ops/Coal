@@ -615,11 +615,12 @@ def coal_verify(call, a):
                                                  left_out={name: tree.left_out for name, tree in sides if tree.left_out})
 
 
-@tool("coal_why_flipped", "Find what makes a test fail. With tree_pass: the smallest set of changed files, then changed blocks of lines in them, that turns the "
-      "passing side into the failing one (delta debugging; every run is repeatable, so there are no reruns for noise). fails_with and passes_with "
+@tool("coal_why_flipped", "Find what makes a test fail. With tree_pass: a minimal set of changed files, then changed blocks of lines in them, that makes the "
+      "passing side fail in the same way: same exit status, failed tests and error messages (delta debugging; every run is repeatable, so there are no reruns for noise). "
+      "It is not always THE cause: the answer says what was compared, shows the output of both failures, and starts with UNCERTAIN when something speaks against it. fails_with and passes_with "
       "give the sides different seeds, clocks or variables too. Without tree_pass and passes_with: tries other seeds, start times and variables on "
       "tree_fail and says which one matters (a flaky test). A cause that does not hold under other seeds is reported as chance. Does NOT "
-      "search thread orders, and there is no network. Returns the minimal set as a diff, the number of runs and a receipt for each side.",
+      "search thread orders, and there is no network. Returns the set as a diff, the number of runs and a receipt for each side.",
       dict({"tree_fail": {"type": "string", "description": _TREE},
             "tree_pass": {"type": "string", "description": "The tree on which the command passes (default: tree_fail)."},
             "fails_with": {"type": "object", "description": "seed, clock, env of the failing side where they differ from the arguments."},
@@ -639,7 +640,7 @@ def coal_why_flipped(call, a):
             (failing, "fails_with"), (_tree(a, "tree_pass") if a.get("tree_pass") else failing, "passes_with"))]
         r = cause.why_flipped(guest, sides[0], sides[1], runs, cancelled=call.cancel.is_set)
         text, pairs = verdict_text.flipped(r), list(zip(sides, (r["failing"], r["passing"])))
-        data = {k: r[k] for k in ("changes", "minimal", "undo_passes", "holds", "of_seeds", "runs")}
+        data = {k: r[k] for k in ("changes", "doubts", "compared", "minimal", "undo_passes", "holds", "of_seeds", "other_failures", "runs")}
         data["left_out"] = {name: side.tree.left_out for name, side in zip(("failing", "passing"), sides) if side.tree.left_out}
     else:
         env = a.get("try_env") or {}

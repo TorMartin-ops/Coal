@@ -18,7 +18,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 COAL = os.path.join(HERE, "..", "coal")
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "coal-gateway"), os.path.join(HERE, "..", "testkit")]
-from coal_gateway import cause, verdict  # noqa: E402
+from coal_gateway import cause, verdict, verdict_text  # noqa: E402
 
 failures = []
 
@@ -146,6 +146,14 @@ def causes(build):
     bad = dict(good, **{"six.py": six(["0 + 0", "2", "2 + 0", "3 + 0", "5", "5 + 0"])})
     diff = flips("two hunks that only flip together", bad, good, ["six.py"], [2])
     check("two hunks that only flip together: the right two", diff.count("\n+ ") == 2 and "+    return 2\n" in diff and "+    return 5\n" in diff, diff)
+
+    files = {"app.py": "import calc\ndef total(xs):\n    return calc.add_all(xs)\n", "calc.py": "import rates\ndef add_all(xs):\n    return sum(xs) * rates.RATE\n",
+             "rates.py": "RATE = 10\n", "test_app.py": "import app\ndef test_total():\n    assert app.total([1, 2]) == 30\n"}
+    renamed = dict({p: t.replace("add_all", "sum_all") for p, t in files.items()}, **{"rates.py": "RATE = 11\n"})
+    r = cause.why_flipped(guest, cause.Side(tree(renamed), verdict.Case("python3 -m pytest -q", timeout_s=120)), cause.Side(tree(files), verdict.Case("python3 -m pytest -q", timeout_s=120)))
+    check("a renamed function and a wrong constant: only the constant is blamed", [c["name"] for c in r["changes"]] == ["rates.py"] and not r["doubts"], (r["changes"], r["doubts"]))
+    text = verdict_text.flipped(r)
+    check("both failures are shown", text.count("| FAILED test_app.py::test_total - assert 33 == 30") == 2, text)
 
     def probe(name, text, seeds=(1,), env=None, clocks=()):
         r = cause.probe(guest, tree({"check.py": text}), case, seeds, clocks, env)

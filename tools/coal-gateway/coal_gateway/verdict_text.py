@@ -83,26 +83,49 @@ def _change(c):
                                                        *(("nothing" if c[k] is None else c[k]) for k in ("fails_with", "passes_with")))
     part = ", %d of its %d changed blocks" % (c["blocks"], c["of_blocks"]) if c.get("blocks") else ""
     mode = ", mode %s" % c["mode"] if c.get("mode") else ""
-    return "file %s (%s%s%s)%s" % (c["name"], c["change"], part, mode, "\n" + c["diff"].rstrip("\n") if c.get("diff") else "")
+    sides = "".join("\n  %s with: %s" % (word, c[word + "_with"]) for word in ("passes", "fails") if word + "_with" in c)
+    return "file %s (%s%s%s)%s%s" % (c["name"], c["change"], part, mode, sides, "\n" + c["diff"].rstrip("\n") if c.get("diff") else "")
+
+
+COMPARED = {"messages": "Two failures count as the same when exit status, failed tests and error messages agree.",
+            "names": "Two failures count as the same when exit status, failed tests and kinds of errors agree; the messages differ from run to run or with every change, so they were not compared.",
+            "status": "The output names no failed test and no error that this tool knows, so ONLY THE EXIT STATUS was compared: this may be another failure than yours."}
+LAST = 8                                # lines of output shown for each side of a comparison
+
+
+def _last(output):
+    return ["  | " + line[:200] for line in output.rstrip().split("\n")[-LAST:]]
 
 
 def flipped(r):
     n = len(r["changes"])
-    out = ["The verdict flips with %s, out of %d changed files and %d changed settings (%d runs, %.0f s):" % (
+    out = ["%s with %s, out of %d changed files and %d changed settings (%d runs, %.0f s):" % (
+        "UNCERTAIN (%s). The verdict flips" % "; ".join(r["doubts"]) if r["doubts"] else "The verdict flips",
         "one change" if n == 1 else "%d changes together" % n, r["of_files"], r["of_settings"], r["runs"], r["host_s"])]
     out += [_change(c) for c in r["changes"]]
-    out.append("Minimal: leaving out any one of these stops the failure." if r["minimal"] else
+    out.append(COMPARED[r["compared"]])
+    if r["whole"]:
+        out.append("NOTHING WAS NARROWED DOWN: no part of the difference gives this failure alone, so this is all of it and not a cause that was found.")
+    out.append("Minimal: without any one of these (files, settings, blocks of lines) this failure does not appear. A smaller set of other changes may exist." if r["minimal"] else
                "NOT minimal: the runs were used up; this set fails, a smaller one may too.")
-    if r["undo_passes"] is not None:
-        out.append("The failing side without them passes." if r["undo_passes"] else "The failing side without them still does not pass: it has another problem too.")
+    if r["undo_passes"]:
+        out.append("The failing side without them passes.")
+    elif r["undo"] is not None:
+        same = r["undo"].output == r["failing"].output
+        out.append("The failing side without them still %s%s: there is a second cause, or these are part of a change that only works as a whole. It ends with:" % (
+            r["undo"].word(), ", with the same output" if same else ""))
+        out += _last(r["undo"].output)
     if r["holds"] is not None:
         if r["holds"] == r["of_seeds"]:
             out.append("Holds under %d of %d other seeds." % (r["holds"], r["of_seeds"]))
         else:
-            out.append("CHANCE IS INVOLVED: it holds under only %d of %d other seeds, so do not blame the change alone. Try the seeds on one tree." % (r["holds"], r["of_seeds"]))
+            out.append("CHANCE MAY BE INVOLVED: it holds under only %d of %d other seeds, so do not blame the change alone. Try the seeds on one tree." % (r["holds"], r["of_seeds"]))
     if r["other_failures"]:
-        out.append("Some mixtures of the changes failed in another way (%s); they were not counted." % ", ".join(r["other_failures"]))
-    return "\n".join(out + [NOT_COVERED])
+        out.append("Mixtures of the changes that failed in another way were not counted:")
+        out += ["  " + how for how in r["other_failures"][:SHOWN]] + (["  and %d more" % (len(r["other_failures"]) - SHOWN)] if len(r["other_failures"]) > SHOWN else [])
+    if r["cause_output"] is not None:
+        out += ["--- the failing side ends with ---"] + _last(r["failing"].output) + ["--- the passing side with only these changes ends with ---"] + _last(r["cause_output"])
+    return clean("\n".join(out + [NOT_COVERED]))
 
 
 def _values(vs):
@@ -112,9 +135,15 @@ def _values(vs):
 def probed(r):
     b = r["base"]
     out = ["As given the command %s. %d runs, %.0f s; one setting changed at a time:" % (b.word(), r["runs"], r["host_s"])]
+    # Without a control the seed cannot be told from timing: it also moves Python's hash seed, and so how long everything takes.
+    chance = [a["name"] for a in r["axes"] if a["kind"] != "seed" and a["fails"] and a["passes"] and not a["matters"]]
     for a in r["axes"]:
         mixed = bool(a["fails"] and a["passes"])
-        if a["matters"]:
+        if a["matters"] and a["kind"] == "seed":
+            line = "The verdict MOVES WITH THE SEED (random numbers, or timing, which the seed moves too): fails for %s; passes for %s" % (_values(a["fails"]), _values(a["passes"]))
+            if chance:
+                line += "\n  %s moved it too, though not under every seed: the command is sensitive to timing, or mixes this into its random numbers" % " and ".join(chance)
+        elif a["matters"]:
             line = "%s MATTERS: fails for %s; passes for %s" % (a["name"], _values(a["fails"]), _values(a["passes"]))
         elif mixed:
             line = "%s is not to blame: the verdict moved for some values (%s), but that holds under only %d of %d other seeds, so it is chance" % (
@@ -129,4 +158,4 @@ def probed(r):
         out.append("The runs were used up before every value was tried.")
     if not any(a["matters"] for a in r["axes"]):
         out.append("No cause found among these values.")
-    return "\n".join(out + [NOT_COVERED])
+    return clean("\n".join(out + [NOT_COVERED]))
