@@ -113,6 +113,9 @@ void scheduler_exit_current(void) __attribute__((noreturn));
 
 /** Clock event hook (timer.c): wheel timers have run; enforces time slices. May switch tasks. */
 void scheduler_timer_event(uint64_t now_ns);
+/** Nanoseconds CPU cpu has run tasks since boot; *now is the clock at that moment, the rest of it was idle. */
+uint64_t scheduler_cpu_busy_ns(uint32_t cpu, uint64_t *now);
+uint32_t scheduler_nr_running(void);     /* runnable tasks, the running ones included */
 void scheduler_charge_current(void);      /* up to now: the CPU time of the running task, for a read of its own CPU clock */
 
 /** Sets the nice value (clamped to NICE_MIN..NICE_MAX); the CPU share follows the Linux weight table. */

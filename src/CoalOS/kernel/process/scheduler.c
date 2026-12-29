@@ -84,6 +84,7 @@ struct runq {
     uint64_t origin;             /* reference point for the offsets; moved when they grow */
     tgroup_t *charge_tg;         /* CPU time to charge to this group once the lock is dropped: charging can send a signal, which wakes tasks */
     uint64_t charge_ns;
+    uint64_t busy_ns;            /* CPU time charged to tasks on this CPU (/proc/stat) */
     tcb_t   *prev;               /* the task that just switched away: still `on_cpu` until the next one calls finish_switch */
 #ifdef COAL_DEBUG_KERNEL
     uint32_t owner;              /* CPU index + 1 that holds `lock` (0: free): an unlock by another CPU is a bug */
@@ -266,6 +267,7 @@ static bool update_curr(struct runq *q, tcb_t *t, uint64_t now) {
     delta = now - t->exec_start;
     t->exec_start = now;
     t->process->cpu_ns += delta;
+    q->busy_ns += delta;
     if (t->process->tg) { q->charge_tg = t->process->tg; q->charge_ns += delta; }   /* charged at unlock; a thread that is exiting has left its group */
     t->ran_ns = delta > 0xFFFFFFFFu - t->ran_ns ? 0xFFFFFFFFu : t->ran_ns + (uint32_t)delta;
     dv = to_virtual(delta, t);
@@ -817,6 +819,32 @@ void scheduler_timer_event(uint64_t now) {
 
 /* The running task's CPU time is charged at scheduling events only, so a thread that runs undisturbed on its CPU (nothing else queued: no slice
  * timer) has the time of its current run missing when it reads its own CPU clock. Brings the accounting up to now. */
+/* The running task's time since its last charge is added, not charged (see avg_vruntime_now): a task alone on its CPU can go
+ * uncharged for seconds. Both numbers come from one reading of the clock, so neither busy nor idle time ever goes back. */
+uint64_t scheduler_cpu_busy_ns(uint32_t cpu, uint64_t *now) {
+    struct runq *q = &g_rq[cpu];
+    uintptr_t flags = rq_lock_irqsave(q);
+    const tcb_t *cur = g_cpus[cpu].current;
+    uint64_t busy = q->busy_ns;
+
+    *now = clock_ns();
+    if (cur && !IS_IDLE(cur) && (int64_t)(*now - cur->exec_start) > 0) busy += *now - cur->exec_start;
+    rq_unlock_irqrestore(q, flags);
+    return busy;
+}
+
+uint32_t scheduler_nr_running(void) {
+    uint32_t n = 0;
+
+    for (uint32_t c = 0; c < g_ncpus; c++) {
+        uintptr_t flags = rq_lock_irqsave(&g_rq[c]);
+        const tcb_t *cur = g_cpus[c].current;
+        n += g_rq[c].nr + (cur && !IS_IDLE(cur) ? 1 : 0);
+        rq_unlock_irqrestore(&g_rq[c], flags);
+    }
+    return n;
+}
+
 void scheduler_charge_current(void) {
     uintptr_t flags;
     tcb_t *cur = g_current;

@@ -25,12 +25,17 @@
 
 #define FIONREAD        0x541B
 #define FIONBIO         0x5421
+#define SIOCGIFNAME     0x8910
+#define SIOCGIFCONF     0x8912
 #define SIOCGIFFLAGS    0x8913
 #define SIOCGIFADDR     0x8915
 #define SIOCGIFBRDADDR  0x8919
 #define SIOCGIFNETMASK  0x891B
 #define SIOCGIFMTU      0x8921
 #define SIOCGIFHWADDR   0x8927
+#define SIOCGIFINDEX    0x8933
+#define IFINDEX_LO      1
+#define IFINDEX_ETH     2
 #define IFF_UP_RUNNING  (0x1 | 0x2 | 0x40 | 0x1000)    /* UP BROADCAST RUNNING MULTICAST */
 #define IFF_LO_FLAGS    (0x1 | 0x8 | 0x40)              /* UP LOOPBACK RUNNING */
 
@@ -38,16 +43,18 @@ struct sock *net_socks[NET_MAX_SOCKS];
 static uint16_t next_port = EPHEMERAL_FIRST;
 static bool next_port_random;
 
-/* The part of struct ifreq the SIOCGIF* requests use. */
+/* struct ifreq: the SIOCGIF* requests use the first 16 bytes of the union. */
 struct ifreq {
     char name[16];
     union {
         struct sockaddr_in addr;
         struct { uint16_t family; uint8_t data[14]; } hw;
         int16_t flags;
-        int32_t mtu;
+        int32_t mtu, index;
+        uint8_t all[24];
     } u;
 };
+_Static_assert(sizeof(struct ifreq) == 40, "SIOCGIFCONF hands out an array of these");
 
 /* ---- waiting ------------------------------------------------------------------ */
 
@@ -656,10 +663,46 @@ static uint32_t sockfs_poll(vnode_t *v) {
     return ev;
 }
 
-static int ifreq_ioctl(uint32_t cmd, void *uarg) {
+/* The interfaces that have an address, as many as fit; without a buffer, the room all of them need. */
+static int ifconf_ioctl(void *uarg) {
+    struct { int32_t len; uint32_t pad; uintptr_t buf; } c;
+    struct ifreq r[2];
+    int32_t n = 1;
+
+    if (copy_from_user(&c, uarg, sizeof(c)) != 0) return -EFAULT;
+    memset(r, 0, sizeof(r));
+    strcpy(r[0].name, "lo");
+    fill_from(&r[0].u.addr, IP4(127, 0, 0, 1), 0);
+    if (net_if.present && net_if.ip) {
+        strcpy(r[1].name, "eth0");
+        fill_from(&r[1].u.addr, net_if.ip, 0);
+        n = 2;
+    }
+    if (c.buf) {
+        while (n && n * (int32_t)sizeof(r[0]) > c.len) n--;
+        if (n && copy_to_user((void *)c.buf, r, (size_t)n * sizeof(r[0])) != 0) return -EFAULT;
+    }
+    c.len = n * (int32_t)sizeof(r[0]);
+    return copy_to_user(uarg, &c.len, sizeof(c.len)) ? -EFAULT : 0;
+}
+
+int net_if_ioctl(uint32_t cmd, void *uarg) {
     struct ifreq r;
 
+    switch (cmd) {
+    case SIOCGIFCONF: return ifconf_ioctl(uarg);
+    case SIOCGIFFLAGS: case SIOCGIFADDR: case SIOCGIFBRDADDR: case SIOCGIFNETMASK:
+    case SIOCGIFMTU: case SIOCGIFHWADDR: case SIOCGIFINDEX: case SIOCGIFNAME: break;
+    default: return -ENOTTY;
+    }
     if (copy_from_user(&r, uarg, sizeof(r)) != 0) return -EFAULT;
+    if (cmd == SIOCGIFNAME) {
+        if (r.u.index != IFINDEX_LO && (r.u.index != IFINDEX_ETH || !net_if.present)) return -ENODEV;
+        memset(r.name, 0, sizeof(r.name));
+        strcpy(r.name, r.u.index == IFINDEX_LO ? "lo" : "eth0");
+        return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
+    }
+    r.name[sizeof(r.name) - 1] = 0;
     bool lo = strcmp(r.name, "lo") == 0;
     if (!lo && (strcmp(r.name, "eth0") != 0 || !net_if.present)) return -ENODEV;
     memset(&r.u, 0, sizeof(r.u));
@@ -669,6 +712,7 @@ static int ifreq_ioctl(uint32_t cmd, void *uarg) {
     case SIOCGIFBRDADDR: fill_from(&r.u.addr, lo ? 0 : net_if.ip | ~net_if.mask, 0); break;
     case SIOCGIFFLAGS:   r.u.flags = lo ? IFF_LO_FLAGS : IFF_UP_RUNNING; break;
     case SIOCGIFMTU:     r.u.mtu = NET_MTU; break;
+    case SIOCGIFINDEX:   r.u.index = lo ? IFINDEX_LO : IFINDEX_ETH; break;
     case SIOCGIFHWADDR:  r.u.hw.family = lo ? 772 : 1; if (!lo) memcpy(r.u.hw.data, net_if.mac, 6); break;
     default: return -EINVAL;
     }
@@ -690,11 +734,8 @@ static int sockfs_ioctl(vnode_t *v, uint32_t cmd, void *arg) {
         local_irq_restore(irq);
         return copy_to_user(arg, &val, sizeof(val)) ? -EFAULT : 0;
     }
-    case SIOCGIFFLAGS: case SIOCGIFADDR: case SIOCGIFBRDADDR: case SIOCGIFNETMASK:
-    case SIOCGIFMTU: case SIOCGIFHWADDR:
-        return ifreq_ioctl(cmd, arg);
     }
-    return -ENOTTY;
+    return net_if_ioctl(cmd, arg);
 }
 
 static vfs_driver_t sockfs = {

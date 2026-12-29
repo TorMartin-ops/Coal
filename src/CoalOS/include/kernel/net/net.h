@@ -50,6 +50,8 @@ static inline uint32_t net_now(void) { return (uint32_t)timer_ticks(); }
 /** Internet checksum of len bytes, folded and complemented, added to a running sum. */
 uint32_t net_csum_add(uint32_t sum, const void *data, size_t len);
 uint16_t net_csum_fold(uint32_t sum);
+/** ioctl(SIOCGIF*) of a socket of any family: the interfaces and their addresses. -ENOTTY for any other request. */
+int net_if_ioctl(uint32_t cmd, void *uarg);
 /** Checksum over the TCP/UDP pseudo header plus the segment. */
 uint16_t net_l4_csum(uint32_t src, uint32_t dst, uint8_t proto, const void *seg, size_t len);
 

@@ -132,6 +132,7 @@ static inline isr_frame_t *user_regs_of(pcb_t *p) { return (isr_frame_t *)p->ker
  * while it is held). pcb pointers from process_find() and tg_find() are valid until it is released. */
 uintptr_t tasklist_lock(void);
 void tasklist_unlock(uintptr_t flags);
+extern uint32_t g_forks;                    /* processes and threads made since boot */
 pcb_t *process_find(uint32_t tid);          /* a thread by its id */
 tgroup_t *tg_find(uint32_t tgid);           /* a thread group by its id, zombies included */
 pcb_t *process_all(void);                   /* head of the list of every thread, linked by all_next */

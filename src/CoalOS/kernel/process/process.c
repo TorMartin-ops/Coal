@@ -268,6 +268,8 @@ static tgroup_t *tg_new(void) {
     return tg;
 }
 
+uint32_t g_forks;                                   /* processes and threads made since boot; tasklist lock */
+
 /** Gives p its id and links it in: as the first thread of the new group tg, or as one more thread of an existing group.
  *  parent is the group that will wait for a new group (NULL: nobody). */
 static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group) {
@@ -275,6 +277,7 @@ static bool pcb_publish(pcb_t *p, tgroup_t *tg, tgroup_t *parent, bool new_group
 
     p->pid = alloc_pid_locked();
     if (!p->pid) { tasklist_unlock(flags); return false; }
+    g_forks++;
     p->tg = tg;
     p->all_next = g_all;
     g_all = p;

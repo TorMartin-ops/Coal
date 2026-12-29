@@ -4,6 +4,7 @@
 
 December 2026, newest first:
 
+- `SIOCGIFCONF`, `SIOCGIFINDEX` and `SIOCGIFNAME` on any socket; `/proc/stat` in Linux's format with the busy and idle time of each CPU.
 - Capabilities (`capget`, `capset`, `prctl`), supplementary groups (`getgroups`, `setgroups`) and the resource limits that PAM sets. They decide: every privileged operation asks for
   its capability, no longer for uid 0. `su`, `runuser` and `setpriv` work (`distro/privs`). `execve` now sets the saved ids to the effective
   ones, as Linux does: a program run after `setresuid(1000, 1000, 0)` could take uid 0 back. `/proc/self/exe` can be opened and executed.

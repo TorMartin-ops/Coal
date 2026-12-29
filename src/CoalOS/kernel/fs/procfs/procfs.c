@@ -21,6 +21,8 @@
 #include <kernel/memory/paging.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/process/process.h>
+#include <kernel/process/scheduler.h>
+#include <kernel/drivers/timer/clock.h>
 #include <kernel/process/rlimit.h>
 #include <kernel/process/stalldump.h>
 #include <kernel/lib/string.h>
@@ -31,10 +33,10 @@
 #define MAX_PIDS 64
 #define SNAPSHOT_MAX 1024
 #define MAPS_MAX 12288
-#define STAT_MAX 4096                   /* a line per process, with its groups */
+#define STAT_MAX 4096                   /* a line per CPU */
 
 
-enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT, K_CACHESTAT, K_CAPLAST, K_NGROUPS };
+enum kind { K_ROOT, K_PIDDIR, K_TASKDIR, K_SYSDIR, K_KERNDIR, K_FDDIR, K_MEMINFO, K_UPTIME, K_VERSION, K_MOUNTS, K_INTERRUPTS, K_KCMDLINE, K_STATUS, K_CMDLINE, K_STAT, K_CPUINFO, K_PIDMAX, K_MAPS, K_STALL, K_VMGEN, K_BKLSTAT, K_SCHEDLAT, K_CACHESTAT, K_SYSSTAT, K_CAPLAST, K_NGROUPS };
 
 struct node {
     enum kind kind;
@@ -55,7 +57,32 @@ static int pf(char *buf, size_t size, const char *fmt, ...) {
 
 /* ---- Rendering ------------------------------------------------------------ */
 
-static size_t text_max(enum kind k) { return k == K_MAPS ? MAPS_MAX : k == K_STATUS ? STAT_MAX : SNAPSHOT_MAX; }
+static size_t text_max(enum kind k) { return k == K_MAPS ? MAPS_MAX : k == K_SYSSTAT || k == K_STATUS ? STAT_MAX : SNAPSHOT_MAX; }
+
+#define USER_HZ_NS 10000000u            /* /proc/stat counts in hundredths of a second */
+
+/* /proc/stat. The time of a task is not divided into user and system time (nor is it in getrusage), so all of it is in
+ * the user column; time in interrupts belongs to the task, or the idle time, it interrupted. */
+static size_t render_sysstat(char *out) {
+    uint64_t busy[MAX_CPUS], idle[MAX_CPUS], tb = 0, ti = 0, intr = 0, now;
+    uint32_t ncpu = g_ncpus ? g_ncpus : 1;
+    size_t len;
+
+    for (uint32_t c = 0; c < ncpu; c++) {
+        uint64_t ns = scheduler_cpu_busy_ns(c, &now);
+        busy[c] = ns / USER_HZ_NS;
+        idle[c] = now > ns ? (now - ns) / USER_HZ_NS : 0;
+        tb += busy[c];
+        ti += idle[c];
+    }
+    len = (size_t)pf(out, STAT_MAX, "cpu  %lu 0 0 %lu 0 0 0 0 0 0\n", (unsigned long)tb, (unsigned long)ti);
+    for (uint32_t c = 0; c < ncpu; c++)
+        len += (size_t)pf(out + len, STAT_MAX - len, "cpu%u %lu 0 0 %lu 0 0 0 0 0 0\n", c, (unsigned long)busy[c], (unsigned long)idle[c]);
+    for (unsigned v = IRQ0_VECTOR; v <= LAPIC_SPURIOUS_VECTOR; v++) intr += irq_count(v);
+    return len + (size_t)pf(out + len, STAT_MAX - len, "intr %lu\nctxt %lu\nbtime %lu\nprocesses %u\nprocs_running %u\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
+                            (unsigned long)intr, (unsigned long)RACE_BENIGN(g_switch_count),
+                            (unsigned long)((clock_realtime_ns() - clock_monotonic_ns()) / 1000000000u), RACE_BENIGN(g_forks), scheduler_nr_running());
+}
 
 static size_t render(const struct node *n, char *out) {
     proc_info_t pi;
@@ -141,6 +168,7 @@ static size_t render(const struct node *n, char *out) {
             len += (size_t)pf(out + len, SNAPSHOT_MAX - len, "processor\t: %u\nvendor_id\t: Coal\nmodel name\t: Coal virtual CPU\n\n", c);
         return len;
     }
+    case K_SYSSTAT: return render_sysstat(out);
     case K_BKLSTAT:
     {
         struct bkl_totals t;
@@ -256,6 +284,7 @@ static int procfs_open(void *fs, const char *path, int flags, mode_t mode, vnode
         else if (nc == 1 && cl[0] == 8 && !strncmp(c[0], "schedlat", 8)) kind = K_SCHEDLAT;
         else if (nc == 1 && cl[0] == 9 && !strncmp(c[0], "cachestat", 9)) kind = K_CACHESTAT;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "meminfo", 7)) kind = K_MEMINFO;
+        else if (nc == 1 && cl[0] == 4 && !strncmp(c[0], "stat", 4)) kind = K_SYSSTAT;
         else if (nc == 1 && cl[0] == 6 && !strncmp(c[0], "uptime", 6)) kind = K_UPTIME;
         else if (nc == 1 && cl[0] == 7 && !strncmp(c[0], "version", 7)) kind = K_VERSION;
         else if (nc == 1 && cl[0] == 5 && !strncmp(c[0], "vmgen", 5)) kind = K_VMGEN;
@@ -324,7 +353,7 @@ static ssize_t procfs_read(vnode_t *v, off_t pos, void *buf, size_t len) {
 }
 
 static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
-    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "bklstat", "cachestat", "self", "sys" };
+    static const char *const root_names[] = { "meminfo", "uptime", "version", "vmgen", "mounts", "interrupts", "cmdline", "cpuinfo", "bklstat", "cachestat", "stat", "self", "sys" };
     static const char *const pid_names[] = { "status", "cmdline", "stat", "maps", "task", "fd" };
     struct node *n = v->data;
     uint32_t i = (uint32_t)*pos;
@@ -357,13 +386,13 @@ static int procfs_readdir(vnode_t *v, off_t *pos, struct vfs_dirent *out) {
         strcpy(out->name, pid_names[i - 2]);
         out->type = i - 2 >= 4 ? DT_DIR : DT_REG;
         out->ino = 100 + i;
-    } else if (i - 2 < 10) {                          /* the files; self and sys resolve but are not listed */
+    } else if (i - 2 < 11) {                          /* the files; self and sys resolve but are not listed */
         strcpy(out->name, root_names[i - 2]);
         out->type = DT_REG;
         out->ino = 10 + i;
     } else {
         uint32_t pids[MAX_PIDS];
-        uint32_t k = i - 12;
+        uint32_t k = i - 13;
         int cnt = proc_info_list(pids, MAX_PIDS);
         if ((int)k >= cnt) return 0;
         pf(out->name, sizeof(out->name), "%u", pids[k]);
