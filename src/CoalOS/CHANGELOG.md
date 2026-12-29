@@ -4,6 +4,9 @@
 
 December 2026, newest first:
 
+- `tar -xzf` and `tar -tzf` (coalbox) no longer fail at random after unpacking everything: tar stopped reading at the end of the archive and
+  killed its own decompressor (SIGPIPE) if the last zeros of the padding were not yet written. It now reads
+  them, and reports a child killed by a signal as that, not as "returned status 2".
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
