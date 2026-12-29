@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Coverage-guided system call fuzzer for the Coal OS debug kernel.
 
-  flock /tmp/coal-testkit/slots/0 fuzz.py --build BUILD_DIR --out OUT_DIR --seconds 540
+  flock /tmp/coal-testkit-$(id -u)/0 fuzz.py --build BUILD_DIR --out OUT_DIR --seconds 540
 
 BUILD_DIR is a build made with COAL_PROFILE=test (it holds kernel.bin, disk.img and fuzz_executor.elf). OUT_DIR keeps
 state between runs: the qcow2 image with the clean snapshot, the corpus, the crashes. One run is meant to fit in one

@@ -8,6 +8,7 @@ import time
 import types
 import unittest
 import xml.dom.minidom
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -105,6 +106,37 @@ class Slots(SlotDir):
         self.assertEqual(slots.status()[0]["pid"], p.pid, "the holder of a shell flock is found through /proc/locks")
         self.assertEqual(slots.acquire().index, 1)
         p.wait()
+
+    def test_a_slot_file_that_is_a_link_is_refused(self):
+        """Whoever can write to the directory could otherwise have any file of ours emptied and made mode 0666."""
+        victim = os.path.join(self.tmp, "private")
+        with open(victim, "w") as f:
+            f.write("keep")
+        os.chmod(victim, 0o600)
+        os.mkdir(slots.slot_dir())
+        os.symlink(victim, os.path.join(slots.slot_dir(), "0"))
+        try:
+            with self.assertRaisesRegex(OSError, "symbolic link: remove it"):
+                slots.acquire().release()
+        finally:
+            with open(victim) as f:
+                self.assertEqual((f.read(), oct(os.stat(victim).st_mode & 0o777)), ("keep", "0o600"))
+
+    def test_the_default_directory_is_the_users_own(self):
+        del os.environ["COAL_TESTKIT_SLOT_DIR"]
+        self.assertEqual(slots.slot_dir(), "/tmp/coal-testkit-%d" % os.getuid())
+        d = os.path.join(self.tmp, "mine")
+        with mock.patch.object(slots, "slot_dir", lambda: d):
+            slots.acquire().release()
+            self.assertEqual(oct(os.stat(d).st_mode & 0o777), "0o700")
+            os.chmod(d, 0o777)                               # as if somebody else had made it for us
+            with self.assertRaisesRegex(OSError, "not a private directory"):
+                slots.acquire()
+            os.rename(d, d + ".real")
+            os.chmod(d + ".real", 0o700)
+            os.symlink(d + ".real", d)
+            with self.assertRaisesRegex(OSError, "not a private directory"):
+                slots.acquire()
 
     def test_children_inherit(self):
         s = slots.acquire()

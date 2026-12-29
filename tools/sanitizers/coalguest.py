@@ -1,7 +1,7 @@
 """Boot a Coal OS build in QEMU and talk to agentd; shared by the sanitizer suite and the fuzzer.
 
 Plain module, JSON-friendly results. It does not take the host-wide guest slot itself: run the
-calling script under `flock /tmp/coal-testkit/slots/0 ...` (one guest at a time on the shared host).
+calling script under `flock /tmp/coal-testkit-$(id -u)/0 ...` (one guest at a time on the shared host).
 """
 import os
 import re

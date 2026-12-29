@@ -6,7 +6,6 @@
 The slot lock is released between chunks so other users of the host get a turn. The result is a JSON summary on stdout.
 """
 import argparse
-import fcntl
 import json
 import os
 import subprocess
@@ -14,20 +13,14 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SLOT = "/tmp/coal-testkit/slots/0"
+sys.path.insert(0, os.path.join(HERE, "..", "testkit"))
+from testkit import slots  # noqa: E402
 
 
 def run_chunk(build, out, seconds, extra):
-    held = os.environ.get("COAL_TESTKIT_SLOT_HELD")       # a test kit slot is already ours
-    with open(SLOT, "a") as lock:
-        if not held:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            p = subprocess.run([sys.executable, os.path.join(HERE, "fuzz.py"), "--build", build, "--out", out,
-                                "--seconds", str(seconds)] + extra, capture_output=True, text=True, timeout=seconds + 240)
-        finally:
-            if not held:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+    with slots.acquire("fuzz", lease_s=seconds + 240):    # nothing to take when a test kit slot is already ours
+        p = subprocess.run([sys.executable, os.path.join(HERE, "fuzz.py"), "--build", build, "--out", out,
+                            "--seconds", str(seconds)] + extra, capture_output=True, text=True, timeout=seconds + 240)
     return p
 
 

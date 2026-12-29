@@ -4,6 +4,9 @@
 
 December 2026, newest first:
 
+- Admission slots lie in a directory of the user (`/tmp/coal-testkit-UID/`, mode 0700) instead of the shared `/tmp/coal-testkit/slots/`, and a slot
+  file that is a symbolic link is refused: another local user could have had a file of yours overwritten and made mode 0666. A checkout from before
+  this and one from after do not queue for each other; `COAL_TESTKIT_SLOT_DIR` sets a common directory.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
