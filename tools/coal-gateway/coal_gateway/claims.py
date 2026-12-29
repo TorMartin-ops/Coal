@@ -12,6 +12,7 @@ import json
 import os
 import re
 
+from . import context
 from .errors import AgentError
 from .frames import Decoder, FrameError
 
@@ -22,6 +23,9 @@ TOP = {"run": COMMON | {"command", "budget_s", "files", "inputs", "root_sha256",
        "session": COMMON | {"session_args", "rr_tick_ms", "link", "steps", "snapshot_sha256", "start", "context", "console_sha256",
                             "audit_lines", "audit"} | set(INFORMATIONAL)}
 RESULT = {"exit_code", "guest_ns", "guest_insn", "serial_sha256", "output", "qemu_icount_at_poweroff"}
+# Of one mount: what follows from the stored manifest of the directory, and what only the recorder knew.
+CONTEXT = {"name", "root_id", "entries", "files", "bytes"}
+CONTEXT_NOTES = ("denied", "skipped", "fetched", "fetched_bytes", "fetched_error")
 STEP = {"exec": {"command", "cmd_sha256", "exit_code", "stdout", "stderr", "out_bytes", "err_bytes", "stdout_sha256", "stderr_sha256",
                  "cwd", "end_ns", "end_insn"},
         "fs.write": {"what", "path", "bytes", "content_sha256", "mode", "append", "content_b64"},
@@ -60,7 +64,12 @@ def not_checked(m):
     out = [k for k in INFORMATIONAL if k in m]
     if m.get("snapshot_sha256"):
         out.append("seed")                          # used when the parent booted, not when the snapshot was loaded
+    if "qemu_icount_at_poweroff" in m.get("result", {}):
+        out.append("result.qemu_icount_at_poweroff")          # differs by a translation block from one replay to the next
+    for c in m.get("context", []):
+        out += ["context %s: %s" % (c.get("name"), k) for k in CONTEXT_NOTES if k in c]
     if m.get("kind") == "session":
+        out += ["step %d: the mounted directory's name on the host" % st["i"] for st in m["steps"] if st.get("op") == "ctx.mount"]
         out += ["step %d: the host stopped waiting, its error is not the guest's" % st["i"] for st in m["steps"] if st.get("no_answer")]
     return out
 
@@ -117,16 +126,28 @@ def check_session_inputs(m, d):
     claimed = [(c.get("name"), c.get("root_id")) for c in m.get("context", [])]
     if claimed != mounts:
         out.append(differs("context", claimed, mounts))
-    for name, root in mounts:
-        from . import context
+    for c in m.get("context", []):
+        out += unknown_fields(c, CONTEXT | set(CONTEXT_NOTES), "context %s: " % c.get("name"))
+    for n, (name, root) in enumerate(mounts):
         try:
-            with open(os.path.join(d, "context-%s.json" % os.path.basename(str(name)))) as f:
-                seen = context.root_id(json.load(f)["entries"])
+            entries = mounted_tree(d, name)
+            seen = context.root_id(entries)
+            files = [e["size"] for e in entries if e["type"] == "file"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             seen = "nothing readable (%s)" % e
         if seen != root:
             out.append(differs("context-%s.json" % name, root, seen))
+        elif claimed == mounts:
+            c = m["context"][n]
+            out += [differs("context %s: %s" % (name, k), c[k], v) for k, v in (("entries", len(entries)), ("files", len(files)), ("bytes", sum(files)))
+                    if k in c and c[k] != v]
     return out
+
+
+def mounted_tree(d, name):
+    """The entries of a mounted directory as the bundle in `d` keeps them."""
+    with open(os.path.join(d, "context-%s.json" % os.path.basename(str(name)))) as f:
+        return json.load(f)["entries"]
 
 
 # --- after the replay ----------------------------------------------------------------------------------------------------

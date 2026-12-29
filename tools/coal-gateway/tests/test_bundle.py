@@ -103,6 +103,7 @@ class RunClaims(unittest.TestCase):
 
     def test_every_claim_is_held_against_the_recording(self):
         self.assertEqual(self.differences(), [])
+        self.assertEqual(claims.not_checked({"result": {"qemu_icount_at_poweroff": 7}}), ["result.qemu_icount_at_poweroff"])
         for field, value in (("command", "pytest"), ("files", []), ("seed", 2), ("budget_s", 5), ("key", "cd"), ("cwd", "/work"), ("env", {"CI": "1"})):
             got = self.differences(**{field: value})
             self.assertEqual([g.split(":")[0] for g in got], [field], got)
@@ -162,6 +163,9 @@ class Guest:
         self.hello, self.console, self.link, self.rid, self.ns = {"fs_chunk": 6}, [], b"", 0, 1000
         self.results = {"false": (1, "", ""), "cat big": (0, "head\n[... 9 bytes omitted ...]\ntail", "")}
 
+    def add_listener(self, listener):
+        """No file of a mount is opened here, so nothing is asked for."""
+
     def line(self, kind, rid, extra=""):
         self.ns += 6400
         self.console.append("@@AGENTD %s id=%s%s ns=%d" % (kind, rid, extra, self.ns))
@@ -185,6 +189,9 @@ class Guest:
             r["written"] = len(base64.b64decode(f["data"]))
         elif op == "spawn":
             r["job_id"] = 3
+        elif op == "ctx.end":
+            r["root_id"] = f["path"]
+            self.line("ctx.mounted", rid, " root=" + f["path"])
         if op != "exec":
             self.line(op + ".done", rid, " ok=%d" % r["ok"])
         self.link += encode(r)
@@ -263,6 +270,33 @@ class SessionClaims(Dirs):
         self.assertIn("step 2", " ".join(claims.not_checked(self.m)))
         st["exit_code"] = 0
         self.assertIn("step 2: exit_code", self.differences()[0])
+
+    def mount(self, git=False):
+        """A host directory with two files mounted by the recorder itself; returns the manifest's account of it."""
+        src = os.path.join(self.dir, "project")
+        os.makedirs(os.path.join(src, "sub"))
+        for name in ("a.txt", "sub/b.txt") + ((".git",) if git else ()):
+            self.put("project/" + name, b"123")
+        s = object.__new__(recorder.Session)
+        s.client, s.manifest, s.dir, s.ctx = self.guest, self.m, self.bundle, None
+        with mock.patch.dict(os.environ, COAL_CONTEXT_ROOTS=self.dir, COAL_CONTEXT_CAS=os.path.join(self.dir, "cas")):
+            s.mount_context(src, "src")
+        self.addCleanup(s.ctx.close)
+        self.session = s
+        c, = self.m["context"]
+        c.update(fetched=["a.txt"], fetched_bytes=3)                              # as Session.end does
+        return c
+
+    def test_what_a_manifest_says_of_a_mount(self):
+        c = self.mount()
+        r = self.replay()
+        self.assertEqual(r["differences"], [])
+        n = len(self.m["steps"])
+        self.assertEqual(r["not_checked"], ["created"] + ["context src: " + k for k in ("denied", "skipped", "fetched", "fetched_bytes")]
+                         + ["step %d: the mounted directory's name on the host" % n])
+        for field, value in (("entries", 9), ("files", 9), ("bytes", 1), ("reviewed", True)):
+            r = self.replay(context=[dict(c, **{field: value})])
+            self.assertEqual([d.split(": ")[:2] for d in r["differences"][:-1]], [["context src", field]], r["differences"])
 
     def replay(self, **edit):
         """recorder.replay_session with QEMU replaced by the fake guest; the manifest's own `audit` is left as it was recorded."""

@@ -87,7 +87,9 @@ and reports an edit as DIFFERS with the name of the field (`tools/coal-gateway/c
   paths, modes, contents and job numbers. QEMU writes the guest's half of the link again during a replay, so agentd's own answers are there to compare with.
 - A field that the replay does not know (`env`, say) is a difference. A second result line for one request, printed by a program in
   the guest, is one too, also at the end of a recording.
-- Cannot be checked, and named in the result (`not_checked`): `created`, `parent`, `snapshot_hello`, the notes of the recorder, and the `seed` of a branch.
+- Cannot be checked, and named in the result (`not_checked`): `created`, `parent`, `snapshot_hello`, the notes of the recorder, the `seed` of a branch,
+  `qemu_icount_at_poweroff`, and of a mounted directory its name on the host and what was denied, skipped and fetched. The number of its entries, files and
+  bytes is counted again from the stored manifest of the mount.
 
 A request that failed is kept as a step with its `error`. Bundles made before December 2026 name another kernel and disk image than the
 current ones and are refused for that; with their own build they are held to the same rules.

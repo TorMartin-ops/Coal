@@ -16,7 +16,8 @@ December 2026, newest first:
 - The exit status in a replay comes from init by a way of its own (the kernel writes it to QEMU's debug console, for PID 1 only). Before, somebody who
   chose the key of a bundle could have the command print a result line that was believed. Bundles must be recorded again: the kernel is another one.
 - A replay reports an edited manifest and names the field: commands, order, exit codes, output and guest options are compared with the replayed
-  guest. Before, a changed `command` was printed as part of an "identical" replay. Failed requests are kept as steps.
+  guest. Before, a changed `command` was printed as part of an "identical" replay. Failed requests are kept as steps. What it says of a mounted
+  directory is counted again, or named as not checked.
 - Security: a newline in a guest path of `coal_record_run` or of a replay bundle ran commands of `debugfs` on the host, which can write host
   files. Such paths are refused, and a bundle's inputs are read only from its own directory.
 - The secrets filter also withholds `.envrc`, the configuration of git submodules and worktrees, the credential files of `gh` and under `.claude`, `.m2/settings.xml`,
