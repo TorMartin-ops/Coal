@@ -30,9 +30,9 @@ class RestoreCommand(test_microvm.StubQemu):
             shutil.rmtree(m.workdir)
         return {"cmd": m.qemu_cmd, "workdir": m.workdir}
 
-    def restored(self, meta, **env):
+    def restored(self, meta, virtio=None, **env):
         with mock.patch.dict(os.environ, env):
-            return vmfork.stored_command(meta, self.dir)
+            return vmfork.stored_command(meta, self.dir, Machine(virtio=virtio).virtio)
 
     def test_every_configuration_comes_back_as_it_was(self):
         pc = {"COAL_MACHINE": "pc"}
@@ -42,7 +42,7 @@ class RestoreCommand(test_microvm.StubQemu):
             with self.subTest(env=env, virtio=virtio), mock.patch.object(os, "sched_getaffinity", lambda pid: {0, 1}):
                 meta = self.taken(virtio, **env)
                 want = [a.replace(meta["workdir"], vmfork.WD).replace("top0.qcow2", "disk.qcow2") for a in meta["cmd"]]
-                self.assertEqual(self.restored(meta, **env), want)
+                self.assertEqual(self.restored(meta, virtio, **env), want)
 
     def test_the_network_policy_is_the_present_one(self):
         meta = self.taken(COAL_MACHINE="pc", COAL_NET="open")
@@ -64,6 +64,15 @@ class RestoreCommand(test_microvm.StubQemu):
                 meta["cmd"][at:at + 2] = meta["cmd"][at:at + 2] * times
                 with self.subTest(machine=machine, times=times), self.assertRaisesRegex(ToolError, "has %d -nic arguments" % times):
                     self.restored(meta)
+
+    def test_a_vsock_device_is_there_only_when_this_gateway_has_it(self):
+        meta = self.taken("blk,port,vsock=7", COAL_MACHINE="pc")
+        self.assertIn("vhost-vsock-pci,guest-cid=7,disable-legacy=on", self.restored(meta, "blk,port,vsock=7"))
+        for virtio in (None, "blk,port", "blk,port,vsock=8"):
+            with self.subTest(virtio=virtio), self.assertRaisesRegex(ToolError, "vsock device .*--virtio"):
+                self.restored(meta, virtio)
+        self.files()
+        self.assertIn("vsock device", self.load(meta))                                 # coal_restore hands its own devices over
 
     def test_the_program_and_the_kernel_are_the_gateways(self):
         meta = self.taken()

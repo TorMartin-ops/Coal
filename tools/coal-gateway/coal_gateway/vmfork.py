@@ -721,7 +721,7 @@ _KNOWN = {
     "-device": "|".join((r"virtio-blk-(pci|device),drive=root" + _MODERN, r"virtio-serial-(pci|device)(,max_ports=2)?" + _MODERN,
                          r"virtserialport,chardev=\w+,nr=1,name=coal\.agent", r"virtconsole,chardev=\w+(,nr=0)?",
                          r"isa-serial,chardev=com2,index=1", r"virtio-balloon-(pci|device),free-page-reporting=on" + _MODERN,
-                         r"virtio-rng-pci" + _MODERN, r"vhost-vsock-pci,guest-cid=\d+" + _MODERN)),
+                         r"virtio-rng-pci" + _MODERN)),
 }
 
 
@@ -730,10 +730,10 @@ def _card(nic):
     return "none" if nic == "none" else m.group(1) if m else "e1000"
 
 
-def stored_command(meta, build_dir):
+def stored_command(meta, build_dir, virtio=()):
     """The QEMU command line for a snapshot. The stored one says which devices the saved state belongs to and nothing more: the program,
     the paths, the network and COAL_QEMU_ARGS are this gateway's own, and an argument no VM of ours has is refused. The
-    snapshot may be from a gateway with another policy, or from somebody else."""
+    snapshot may be from a gateway with another policy, or from somebody else. `virtio`: the devices this gateway gives its VMs."""
     from .machine import MICROVM, accel_args, nic_arg
     extra = os.environ.get("COAL_QEMU_ARGS", "").split()
     old = [str(a).replace(meta["workdir"], WD) for a in meta["cmd"]]
@@ -753,6 +753,10 @@ def stored_command(meta, build_dir):
                     raise ToolError("the snapshot has a network card (%s) and this gateway gives its VMs %s: restore it with the COAL_NIC it "
                                     "was taken with, or take it again" % (_card(val), _card(nic_arg())))
                 val = nic_arg()
+        elif opt == "-device" and val.startswith("vhost-vsock-pci,"):        # a way to the host's vsock listeners, past the network policy
+            if "vsock" not in virtio or val != "vhost-vsock-pci,guest-cid=%d,disable-legacy=on" % virtio["vsock"]:
+                raise ToolError("the snapshot has a vsock device (%s) and this gateway does not give its VMs that one: restore it with the "
+                                "--virtio it was taken with, or take it again" % val)
         elif opt == "-kernel":
             val = os.path.join(build_dir, "kernel.bin")
         elif opt == "-object" and re.fullmatch(r"memory-backend-file,id=ram0,size=\d+M,mem-path=.+,share=on", val):
@@ -800,7 +804,7 @@ def load(machine, src):
     t0 = time.monotonic()
     shell = Machine(attach=None, virtio="")
     shell.virtio, shell.workdir, shell.memory_mb = machine.virtio, WD, meta["memory_mb"]
-    shell.qemu_cmd = stored_command(meta, machine.build_dir)
+    shell.qemu_cmd = stored_command(meta, machine.build_dir, machine.virtio)
     shell.build_dir = machine.build_dir
     shell.link_file = meta.get("link_file", shell.link_file)        # absent in snapshots from before the fallback link
     if shell.link_file not in (LINK_FILE, SERIAL_FILE):
