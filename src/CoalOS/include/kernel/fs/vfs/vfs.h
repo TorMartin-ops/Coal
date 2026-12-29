@@ -419,6 +419,8 @@ void           ktime_now(struct ktime *t);
 /* ---- Path walk and permissions ---- */
 extern struct path vfs_root;            /* the root directory every process sees */
 extern mutex_t vfs_rename_lock;
+/** From now on nobody opens the file `path` for writing or truncates it (ETXTBSY). One file at a time; its inode stays in memory. */
+void vfs_deny_write(const char *path);
 int  vfs_walk(const struct path *start, const char *name, unsigned flags, struct nameidata *nd);
 int  vfs_lookup_child(struct path *dir, const char *name, size_t len, struct dentry **out);
 /* Extended attributes. Names are complete ("user.x"); sizes follow getxattr(2): size 0 asks for the length, ERANGE if too small. */

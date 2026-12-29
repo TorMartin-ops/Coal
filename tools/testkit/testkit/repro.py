@@ -85,7 +85,7 @@ def make_bundle(test, ctx, result, bundle_root, started_at=0, record=True):
 
 def _guest_part(test, ctx, seed, d, manifest):
     spec = test.guest
-    spec = type(spec)(**{**spec.__dict__, "accel": "tcg"})
+    spec = type(spec)(**{**spec.__dict__, "accel": "tcg", "key": qemu.new_key()})      # one key: the replay must print the recording's bytes
     shutil.copy(ctx.build.kernel, os.path.join(d, "kernel.bin"))
     _copy(ctx.build.disk_for(spec.fs), os.path.join(d, "disk.img"))
     manifest.update(kernel_sha256=ctx.build.kernel_sha, disk_sha256=ctx.build.disk_sha, shift=ctx.shift,

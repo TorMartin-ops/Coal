@@ -6,15 +6,25 @@
 #include <kernel/lib/string.h>
 
 #define CMDLINE_MAX 256
+#define KEY_WORD    "coal.key="
 
 static char g_line[CMDLINE_MAX];
+static char g_key[CMDLINE_KEY_MAX];
 
 void cmdline_init(const char *line) {
     if (!line) return;
+    if (strncmp(line, KEY_WORD, sizeof(KEY_WORD) - 1) == 0) {
+        size_t k = 0;
+        for (line += sizeof(KEY_WORD) - 1; *line && *line != ' '; line++)
+            if (k < sizeof(g_key) - 1) g_key[k++] = *line;
+        while (*line == ' ') line++;
+    }
     size_t n = MIN(strlen(line), (size_t)CMDLINE_MAX - 1);
     memcpy(g_line, line, n);
     g_line[n] = '\0';
 }
+
+const char *cmdline_key(void) { return g_key; }
 
 const char *cmdline_raw(void) { return g_line; }
 

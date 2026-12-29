@@ -42,7 +42,7 @@ class GuestPaths(Dirs):
 
     def replay(self, **inp):
         empty = recorder.sha256_file(os.path.join(self.dir, "kernel.bin"))
-        m = {"format": 1, "kind": "run", "command": "true", "seed": 1, "memory_mb": 128, "budget_s": 120, "shift": 6,
+        m = {"format": 1, "kind": "run", "command": "true", "seed": 1, "memory_mb": 128, "budget_s": 120, "shift": 6, "key": "0" * 32,
              "result": {"exit_code": 0, "guest_ns": 64, "serial_sha256": ""}, "kernel_sha256": empty, "disk_sha256": empty,
              "inputs": [dict({"path": "/cmd.sh", "file": "inputs/00.bin"}, **inp)]}
         with open(os.path.join(self.bundle, "manifest.json"), "w") as f:
@@ -64,6 +64,18 @@ class GuestPaths(Dirs):
         for name in ("/etc/passwd", "../manifest.json", "inputs/../manifest.json", "inputs/link", "inputs/none", "inputs/"):
             self.refused(self.replay(file=name), "inputs directory")
 
+    def test_a_bundle_from_before_the_key_is_refused_with_the_reason(self):
+        self.refused(self.replay_without_key, "no key for its result line .*record the command again")
+
+    def replay_without_key(self):
+        self.replay()
+        with open(os.path.join(self.bundle, "manifest.json")) as f:
+            m = json.load(f)
+        del m["key"]
+        with open(os.path.join(self.bundle, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        recorder.replay(self.dir, self.bundle)
+
     def test_a_manifest_with_a_field_missing_is_refused(self):
         self.replay()
         with open(os.path.join(self.bundle, "manifest.json")) as f:
@@ -77,19 +89,19 @@ class GuestPaths(Dirs):
 class RunClaims(unittest.TestCase):
     """A single command: what the manifest says beside the recording is compared with the recording's own inputs."""
 
-    LOG = "[    0.006] [INFO ] boot: options: root=ram coal.seed=1 coal.budget=120 coal.test=/bin/sh,/cmd.sh\n"
+    LOG = "[    0.006] [INFO ] boot: options: root=ram coal.seed=1 coal.budget=120 coal.test=/bin/sh,/cmd.sh\n@@COALTEST exit=1 signal=0 timeout=0 ns=1 key=ab\n"
 
     def differences(self, **edit):
         files = {"/cmd.sh": b"exit 1", "/d.txt": b"q"}
         m = {"format": 1, "kind": "run", "command": "exit 1", "seed": 1, "memory_mb": 128, "budget_s": 120, "kernel_sha256": "k", "disk_sha256": "d",
-             "shift": 6, "files": ["/d.txt"], "root_sha256": "r", "result": {"exit_code": 1, "guest_ns": 1, "guest_insn": 0, "serial_sha256": "s", "output": ""},
+             "shift": 6, "key": "ab", "files": ["/d.txt"], "root_sha256": "r", "result": {"exit_code": 1, "guest_ns": 1, "guest_insn": 0, "serial_sha256": "s", "output": ""},
              "inputs": [{"path": p, "file": "inputs/x", "sha256": sha(b)} for p, b in files.items()]}
         m.update(edit)
         return claims.check_run_inputs(m, files, "/cmd.sh") + claims.check_boot(m, self.LOG, "")
 
     def test_every_claim_is_held_against_the_recording(self):
         self.assertEqual(self.differences(), [])
-        for field, value in (("command", "pytest"), ("files", []), ("seed", 2), ("budget_s", 5), ("cwd", "/work"), ("env", {"CI": "1"})):
+        for field, value in (("command", "pytest"), ("files", []), ("seed", 2), ("budget_s", 5), ("key", "cd"), ("cwd", "/work"), ("env", {"CI": "1"})):
             got = self.differences(**{field: value})
             self.assertEqual([g.split(":")[0] for g in got], [field], got)
 

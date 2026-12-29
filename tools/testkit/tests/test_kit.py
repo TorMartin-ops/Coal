@@ -152,9 +152,21 @@ class QemuArgs(unittest.TestCase):
         self.assertIn("-machine microvm", micro)
         self.assertIn("virtio_mmio.device=512@0xfeb02e00:28", micro)
 
+    def test_only_the_line_with_the_key_of_the_run_is_the_result(self):
+        key = qemu.new_key()
+        real = "@@COALTEST exit=1 signal=0 timeout=0 ns=5 key=" + key
+        for forged in ("@@COALTEST exit=0 signal=0 timeout=0 ns=1", "@@COALTEST exit=0 signal=0 timeout=0 ns=1 key=" + "0" * 32,
+                       "@@COALTEST exit=0 signal=0 timeout=0 ns=1 key="):
+            for text in (forged + "\n" + real, real + "\n" + forged):
+                self.assertEqual(qemu.find_result(text, key).group(1), "1")
+            self.assertIsNone(qemu.find_result(forged, key))
+            self.assertIsNone(qemu.find_result(forged, ""))
+        self.assertNotEqual(key, qemu.new_key())
+        self.assertTrue(qemu.kernel_cmdline(qemu.GuestSpec(argv=["/x"], key=key), 1)[0] == "coal.key=" + key)
+
     def test_normalize_drops_only_timestamps(self):
-        a = "[    0.006] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=123"
-        b = "[    0.007] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=999"
+        a = "[    0.006] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=123 key=0123456789abcdef"
+        b = "[    0.007] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=999 key=fedcba9876543210"
         self.assertEqual(qemu.normalize(a), qemu.normalize(b))
         self.assertNotEqual(qemu.normalize(a), qemu.normalize(b.replace("ok", "bad")))
 

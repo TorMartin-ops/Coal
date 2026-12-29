@@ -129,6 +129,7 @@ void kernel_main_init(uint32_t magic, uintptr_t boot_info) {
     if (fs_init() != FS_SUCCESS) KERNEL_PANIC_HALT("cannot mount the root file system");
     pcb_t *init = create_user_process(INIT_PATH);
     if (!init) KERNEL_PANIC_HALT("cannot start " INIT_PATH);
+    if (cmdline_key()[0]) vfs_deny_write(INIT_PATH);        /* its pages are the file's: a test could rewrite the code that reports it */
     scheduler_add_task(init);
     fs_start_flusher();
 

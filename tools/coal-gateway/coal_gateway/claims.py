@@ -18,7 +18,7 @@ from .frames import Decoder, FrameError
 # Kept for the reader; no replay can tell whether they are true.
 INFORMATIONAL = ("created", "parent", "snapshot_hello", "context_errors", "context_writeback", "quit_note", "replay_stalls", "error")
 COMMON = {"format", "kind", "seed", "memory_mb", "kernel_sha256", "disk_sha256", "shift", "dir"}
-TOP = {"run": COMMON | {"command", "budget_s", "files", "inputs", "root_sha256", "result", "created", "error"},
+TOP = {"run": COMMON | {"command", "budget_s", "files", "inputs", "root_sha256", "result", "key", "created", "error"},
        "session": COMMON | {"session_args", "rr_tick_ms", "link", "steps", "snapshot_sha256", "start", "context", "console_sha256",
                             "audit_lines", "audit"} | set(INFORMATIONAL)}
 RESULT = {"exit_code", "guest_ns", "guest_insn", "serial_sha256", "output", "qemu_icount_at_poweroff"}
@@ -82,6 +82,8 @@ def check_boot(m, log, args):
     want = {"coal.seed": ("seed", str(m.get("seed")))}
     if m.get("kind") != "session":
         want["coal.budget"] = ("budget_s", str(m.get("budget_s")))
+    if m.get("kind") != "session" and " key=%s" % m.get("key") not in log:
+        return [differs("key", m.get("key"), "another one")]
     seen = dict(w.split("=", 1) for w in words if "=" in w)
     out = [differs(name, value, seen.get(key)) for key, (name, value) in want.items() if seen.get(key) != value]
     for w in args.split():

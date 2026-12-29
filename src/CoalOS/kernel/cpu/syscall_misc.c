@@ -5,6 +5,7 @@
 
 #include <kernel/drivers/display/serial.h>
 #include <kernel/core/acpi.h>
+#include <kernel/core/cmdline.h>
 #include "syscall_internal.h"
 #include <kernel/sync/spinlock.h>
 #include <kernel/cpu/percpu.h>
@@ -336,7 +337,7 @@ long sc_root_only(void) {
     return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;
 }
 
-long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
+long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd, uintptr_t arg) {
     (void)magic2;
     if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
     if (magic1 != LINUX_REBOOT_MAGIC1) return -EINVAL;
@@ -359,6 +360,9 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd) {
         return scheduler_pingpong_test(magic2);
     case COAL_REBOOT_CMD_CPUCHECK:
         return scheduler_cpucheck_test(magic2);
+    case COAL_REBOOT_CMD_RESULT_KEY:            /* being root is not enough: a test is root too */
+        if (get_current_process()->tg->tgid != 1) return -EPERM;
+        return copy_to_user((void *)arg, cmdline_key(), CMDLINE_KEY_MAX) ? -EFAULT : 0;
     case COAL_REBOOT_CMD_SERIAL_HOLD:
         serial_hold_irqs(magic2 != 0);
         return 0;

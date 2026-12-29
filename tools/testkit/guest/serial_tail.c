@@ -4,16 +4,15 @@
  * has not been taken by the time another CPU powers off (the boot CPU busy or, in QEMU under host load, its vCPU thread
  * not running), the result line arrived cut short and the kit reported CRASH (threads/tlb_cow_musl, train-fix-2).
  *
- * The program does what init does with a larger tail, and makes the late interrupt certain: a test hook
+ * The program writes a larger tail right before init's, and makes the late interrupt certain: a test hook
  * (COAL_REBOOT_CMD_SERIAL_HOLD) keeps the serial interrupts masked at the PIC, so each write sends only what fits into
- * the UART's empty FIFO and leaves the rest queued. It writes PAYLOAD_LINES numbered lines, its check summary and a
- * result line in init's format, and powers off at once. The kit checks that every payload line arrived whole and in
- * order (check_serial_tail in threads_suites.py); a cut tail also loses the result line (verdict CRASH). Init runs the
- * tests as root, which the hook and reboot(2) need. */
+ * the UART's empty FIFO and leaves the rest queued. It writes PAYLOAD_LINES numbered lines and its check summary and ends;
+ * init, with the interrupts still held back, writes the result line and powers off at once. The kit checks that every payload
+ * line arrived whole and in order (check_serial_tail in threads_suites.py); a cut tail also loses the result line (verdict
+ * CRASH). Init runs the tests as root, which the hook needs. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -21,18 +20,9 @@
 #define LINE_LEN      72                        /* "serial_tail: line NN " + filler + "\n" */
 #define REBOOT_MAGIC1 0xfee1dead
 #define REBOOT_MAGIC2 672274793
-#define REBOOT_POWER_OFF   0x4321fedc
 #define REBOOT_SERIAL_HOLD 0x57A11D11u          /* COAL_REBOOT_CMD_SERIAL_HOLD (include/kernel/cpu/linux_abi.h) */
 
-static long now_ns(void) {
-    struct timespec ts;
-
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000000000L + ts.tv_nsec;
-}
-
 int main(void) {
-    long start = now_ns();
     char line[LINE_LEN + 1];
 
     CHECK(syscall(SYS_reboot, REBOOT_MAGIC1, REBOOT_MAGIC2, REBOOT_SERIAL_HOLD, 1) == 0);
@@ -45,10 +35,5 @@ int main(void) {
         fputs(line, stdout);
     }
     printf("serial_tail: %d checks, %d failed\n", g_checks, g_failed);
-    /* init's result line, then init's power-off, with the serial interrupts still held back */
-    printf("\n@@COALTEST exit=%d signal=0 timeout=0 ns=%ld\n", g_failed != 0, now_ns() - start);
-    fflush(stdout);
-    syscall(SYS_reboot, REBOOT_MAGIC1, REBOOT_MAGIC2, REBOOT_POWER_OFF, 0);
-    printf("serial_tail: reboot returned\n");
-    return 1;
+    return g_failed != 0;
 }

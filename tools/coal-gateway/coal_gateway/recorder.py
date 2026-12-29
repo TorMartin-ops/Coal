@@ -92,14 +92,15 @@ def _read_inputs(m, d):
 
 
 def _spec(qemu, manifest, files):
-    return qemu.GuestSpec(argv=["/bin/sh", SCRIPT], memory_mb=manifest["memory_mb"], budget_s=manifest["budget_s"], files=files)
+    return qemu.GuestSpec(argv=["/bin/sh", SCRIPT], memory_mb=manifest["memory_mb"], budget_s=manifest["budget_s"], files=files,
+                          key=manifest["key"])
 
 
-def _output(serial):
+def _output(serial, result):
     """What the command printed: the serial text between init's start and the result line."""
     start = serial.rfind("boot: starting /sbin/init")
     text = serial[serial.find("\n", start) + 1:] if start >= 0 else serial
-    end = text.find("@@COALTEST")
+    end = text.find(result.group(0)) if result else -1
     text = text[:end] if end >= 0 else text
     return text.replace("\r\n", "\n").strip("\n")
 
@@ -166,7 +167,7 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     os.makedirs(os.path.join(d, "inputs"))
     manifest = {"format": FORMAT, "kind": "run", "command": command, "seed": seed, "memory_mb": memory_mb, "budget_s": budget_s,
                 "kernel_sha256": sha256_file(kernel), "disk_sha256": sha256_file(disk), "shift": qemu.DEFAULT_SHIFT,
-                "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                "key": qemu.new_key(), "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     allfiles = {SCRIPT: command.encode(), **{p: bytes(b) for p, b in (files or {}).items()}}
     for i, (p, b) in enumerate(sorted(allfiles.items())):
         with open(os.path.join(d, "inputs", "%02d.bin" % i), "wb") as f:
@@ -205,7 +206,7 @@ def _finish(manifest, d, work, r, qemu, what):
         raise ToolError("the %s run did not finish (%s %s); bundle kept in %s" % (what, r.verdict, r.detail, d))
     manifest["result"] = {"exit_code": r.exit_code, "guest_ns": r.guest_ns, "guest_insn": r.guest_insn,
                           "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest(),
-                          "output": _output(r.serial)}
+                          "output": _output(r.serial, qemu.find_result(r.serial, manifest["key"]))}
     _write(d, manifest)
     manifest["dir"] = d
     return manifest
@@ -261,6 +262,8 @@ def replay(build_dir, d):
     m = load(d)
     if m.get("kind") == "session":
         return replay_session(build_dir, d)
+    if not re.fullmatch(r"[0-9a-f]{32}", str(m.get("key"))):
+        raise ToolError("cannot replay: the bundle has no key for its result line (made before December 2026): record the command again")
     if "result" not in m:
         raise ToolError("the bundle has no recorded result (%s)" % m.get("error", "the recording did not finish"))
     kernel, disk = _images(build_dir)
@@ -286,7 +289,7 @@ def replay(build_dir, d):
         got = {"exit_code": r.exit_code, "guest_ns": r.guest_ns,
                "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest()}
         got["guest_insn"] = r.guest_insn
-        got["output"] = _output(r.serial)
+        got["output"] = _output(r.serial, qemu.find_result(r.serial, m["key"]))
         want = m["result"]
         diffs = [claims.differs(k, want.get(k), got[k]) for k in got if want.get(k) != got[k]]
         root_img = os.path.join(work, "root.img")

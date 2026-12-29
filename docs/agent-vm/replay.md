@@ -19,6 +19,10 @@ The guest boots from a RAM root made of the build's pristine disk image plus the
 `blkreplay` hangs). The command is `/cmd.sh`, started by init like a test (`coal.test=`). A bundle replays only against
 the kernel and disk image it was recorded with; `coal_replay` refuses another build instead of replaying it wrongly.
 
+The manifest holds the `key` of the run, which the guest's result line must carry (`coal.key`, [virtio.md](virtio.md)): a result
+line that the command prints itself is output like any other. The replay uses the same key, so its bytes are the same. A bundle
+without a key (made before December 2026) is refused with that reason.
+
 Guest paths of inputs are absolute, in their shortest form and without control characters; anything else is refused when a
 bundle is recorded and when it is replayed (the paths go into a `debugfs` script on the host). An input's data is read only
 from the bundle's own `inputs/` directory, never through a link.

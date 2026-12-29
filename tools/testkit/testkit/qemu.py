@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import ext2img, load, slots
 
@@ -24,10 +24,11 @@ BASE_ICOUNT = "shift=%d,sleep=off,align=off"
 IO_DELAY = ""                    # coaltest --io-delay US[:SEED]: every guest boots with coal.iodelay= (see kernel_cmdline)
 SMP = 1                          # coaltest --smp N: CPUs of every guest run (>1: multi-threaded TCG, no icount, no record/replay)
 RTC = "base=2026-01-01T00:00:00,clock=vm"
-MARKER = re.compile(r"@@COALTEST exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)")
+MARKER = r"@@COALTEST exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)"
 PANIC = re.compile(r"KERNEL PANIC")
 STAMP = re.compile(r"^\[\s*\d+\.\d{3}\] ", re.M)
 MARKER_NS = re.compile(r"ns=\d+")
+MARKER_KEY = re.compile(r"(@@COALTEST .*) key=[0-9a-f]+")
 
 _live = {}                         # pid -> workdir of every QEMU this process started
 _live_lock = threading.Lock()
@@ -42,8 +43,20 @@ def sha256_file(path):
 
 
 def normalize(text):
-    """The serial log without what legitimately differs between runs: kernel log time stamps and the guest clock."""
-    return MARKER_NS.sub("ns=_", STAMP.sub("[ts] ", text.replace("\r", "")))
+    """The serial log without what legitimately differs between runs: kernel log time stamps, the guest clock and the key of the
+    result line."""
+    return MARKER_KEY.sub(r"\1", MARKER_NS.sub("ns=_", STAMP.sub("[ts] ", text.replace("\r", ""))))
+
+
+def new_key():
+    """The key of one run: random, always the same length."""
+    return os.urandom(16).hex()
+
+
+def find_result(text, key):
+    """The result line init wrote, as a match, or None. The program under test writes to the same port, and may print a line that
+    looks the same; it cannot know the key of the run (the kernel gives it to PID 1 only, after the program has ended)."""
+    return re.search(MARKER + " key=" + re.escape(key) + r"\b", text) if key else None
 
 
 def qemu_binary():
@@ -72,6 +85,7 @@ class GuestSpec:
     accel: str = "tcg"             # tcg (deterministic) | kvm (fast, not repeatable)
     files: dict = field(default_factory=dict)    # guest path -> bytes, copied onto the private copy of the disk image
     image: object = None           # optional function(base disk path) -> path of the disk image to boot instead
+    key: str = ""                  # proves that the result line is init's (see find_result); empty: run_guest makes one
     log_writes: str = ""           # path: QEMU's blklogwrites records every write and flush of the disk there (crash suite)
 
 
@@ -136,7 +150,7 @@ def effective_budget(spec):
 
 
 def kernel_cmdline(spec, seed):
-    words = ["root=%s" % ("hda" if spec.profile == "ide" else "vda")] + (["rootfstype=fat"] if spec.fs == "fat" else []) + [
+    words = (["coal.key=" + spec.key] if spec.key else []) + ["root=%s" % ("hda" if spec.profile == "ide" else "vda")] + (["rootfstype=fat"] if spec.fs == "fat" else []) + [
              "coal.seed=%d" % seed,
              "coal.budget=%d" % effective_budget(spec), "coal.test=" + ",".join(spec.argv)] + list(spec.cmdline)
     if IO_DELAY and SMP <= 1 and not any(w.startswith("coal.iodelay=") for w in words):
@@ -377,6 +391,8 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     The guest enforces spec.budget_s in guest time. The host watchdog (wall_s, default generous and scaled by host
     load) only catches a guest that stopped making progress at all, such as a hung kernel without timers. `ram_root`: the
     root disk in guest RAM (see build_args); what the guest writes is then not kept and not checked."""
+    if not spec.key:
+        spec = replace(spec, key=new_key())
     if spec.image:
         disk = spec.image(disk)         # built before the slot is taken: it is host work, not a guest
     own_slot = slot is None
@@ -417,7 +433,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
                 alive = True
             with open(serial, "rb") as f:
                 text = f.read().decode("utf-8", "replace")
-            if MARKER.search(text) and alive and grace_end is None:
+            if find_result(text, spec.key) and alive and grace_end is None:
                 grace_end = time.monotonic() + 3.0      # powered off by the guest, or stopped here (microvm)
             if PANIC.search(text):
                 time.sleep(1.0)                         # the stack trace follows the panic line
@@ -457,14 +473,15 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     host_s = time.monotonic() - t0
     with open(serial, "rb") as f:
         text = f.read().decode("utf-8", "replace")
-    m = MARKER.search(text)
+    m = find_result(text, spec.key)
     guest_ns = int(m.group(4)) if m else 0
     if verdict is None:
         if not m:
             with open(os.path.join(workdir, "qemu.stderr"), errors="replace") as f:
                 err = f.read().strip().splitlines()
-            verdict, detail = "CRASH", "no result line (QEMU %s)%s" % (
-                "exited %s" % proc.returncode, "; " + err[-1] if err else "")
+            verdict, detail = "CRASH", "no result line (QEMU %s)%s%s" % (
+                "exited %s" % proc.returncode, "; " + err[-1] if err else "",
+                "; a line without this run's key was printed: by the program, or by a kernel or init older than the key" if re.search(MARKER, text) else "")
         elif m.group(3) == "1":
             verdict, detail = "TIMEOUT", "guest budget of %d s exceeded" % effective_budget(spec)
         elif m.group(1) == "0":

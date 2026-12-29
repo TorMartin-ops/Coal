@@ -273,6 +273,16 @@ static int may_create(const struct inode *dir) {
     return inode_permission(dir, MAY_WRITE | MAY_EXEC);
 }
 
+/* The file of a running program that must not change (ETXTBSY). Linux refuses this for every running program; here it guards
+ * init in a test run, see cmdline_key(). */
+static struct inode *g_deny_write;
+
+void vfs_deny_write(const char *path) {
+    struct nameidata nd;
+
+    if (vfs_walk(NULL, path, LOOKUP_FOLLOW, &nd) == 0) g_deny_write = nd.path.dentry->inode;    /* the reference is kept */
+}
+
 static int do_open(struct path *p, int flags, bool created, file_t **out) {
     struct dentry *d = p->dentry;
     struct inode *i = d->inode;
@@ -283,6 +293,7 @@ static int do_open(struct path *p, int flags, bool created, file_t **out) {
     if (S_ISLNK(i->mode) && !(flags & O_PATH)) return -ELOOP;
     if ((flags & O_DIRECTORY) && !S_ISDIR(i->mode)) return -ENOTDIR;
     if (!(flags & O_PATH)) {
+        if (i == g_deny_write && (acc != O_RDONLY || (flags & O_TRUNC))) return -ETXTBSY;
         if (S_ISDIR(i->mode) && (acc != O_RDONLY || (flags & O_TRUNC))) return -EISDIR;
         if (S_ISSOCK(i->mode)) return -ENXIO;
         if (!created) {
