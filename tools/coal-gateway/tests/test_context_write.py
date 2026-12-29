@@ -265,6 +265,21 @@ class WriteBack(unittest.TestCase):
             with self.assertRaises(ToolError, msg=rel):
                 context_write._check_path(m, rel)
 
+    def test_names_that_forge_the_diff_or_alias_git_are_left_in_the_guest(self):
+        from coal_gateway import context_write
+        bad = ("a\n+++ b\\main.c", "esc\x1b[2K", "rtl\u202egnp.exe", "GIT~1/x", ".git./hooks/x", ".git /x", "main.c.")
+        for rel in bad:
+            self.edit(rel, b"x\n")
+        self.edit("caf\u00e9 \u65e5\u672c.txt", b"fine\n")
+        d, sha = self.reviewed()
+        self.assertEqual([c["path"] for c in d["changes"]], ["caf\u00e9 \u65e5\u672c.txt"])
+        for rel in bad:
+            self.assertTrue(any(repr(rel) in u for u in d["unsupported"]), rel)
+            with self.assertRaises(ToolError, msg=rel):
+                context_write._check_path(self.mounts.mounts["x"], rel)
+        self.assertNotRegex("; ".join(d["unsupported"]) + d["diff"], "[\x1b\u202e]")
+        self.mounts.apply("x", sha)
+
     def test_excluded_paths_are_not_written(self):
         self.mounts.close()
         self.mounts = context.ContextMounts(self.client, roots=[self.root], cas=os.path.join(self.t, "cas2"))

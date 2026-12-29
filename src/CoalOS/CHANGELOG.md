@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Write-back leaves files in the guest whose names have control or text direction characters (they could forge lines of the diff) or that Windows
+  file systems take for another name (`GIT~1`, `.git.`); `coal_context_diff` lists them.
 - A replay bundle's input list can no longer name a file outside the bundle, and the inputs must be as recorded. A build directory with a space or
   a shell character in its path no longer breaks snapshots and forks.
 - New replay bundles and the context cache are readable by their user only (mode 0700). Bundles from before keep their mode.

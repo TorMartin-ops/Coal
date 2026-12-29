@@ -9,6 +9,7 @@ import hashlib
 import base64
 import os
 import queue
+import re
 import stat
 import tempfile
 import threading
@@ -99,12 +100,25 @@ def in_git(rel):
     return any(p.lower() == ".git" for p in rel.split("/"))
 
 
+# Control characters, line separators and the marks that change the direction of text: such a name adds lines to a diff or shows another one.
+ODD_CHARS = re.compile("[\0-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def odd_name(rel):
+    """Why the guest's name for a file is not used on the host, or None."""
+    if ODD_CHARS.search(rel):
+        return "a control or text direction character in the name"
+    if any(p.endswith((".", " ")) or re.fullmatch(r"git~\d+", p.lower()) for p in rel.split("/")):
+        return "a name that Windows file systems take for another one (a dot or space at the end, GIT~1)"
+    return None
+
+
 def why_not_written(rel, allow=()):
     """Why bytes from the guest are never written to the host path `rel` (relative to its root), or None."""
     if in_git(rel):
         return "inside a .git directory (hooks and repository state are never written back)"
     why = denied(rel, False, allow)
-    return "withheld by the secrets filter (%s)" % why if why else None
+    return "withheld by the secrets filter (%s)" % why if why else odd_name(rel)
 
 
 def _file_chunks(path):

@@ -40,7 +40,7 @@ Two things, in this order:
 | `coal_download` | Public addresses only. | `COAL_NET=open` removes the limit. |
 | Host directory mounted as context (`coal_context_mount`) | Only directories inside `COAL_CONTEXT_ROOTS`. Read-only on the host. | |
 | Secrets filter | `.env`, keys, `.ssh`, `.netrc`, credential and secret files, `.git/config` and similar are never shared. Matching is case-insensitive and at any depth, and a name on the never-share list stays out even if the caller asks to allow it. | `allow` re-admits ordinary patterns only. |
-| Write-back from the guest (`coal_context_diff`, `coal_context_apply`) | The caller reviews a diff first; `coal_context_apply` writes exactly that diff and nothing else, refuses if the host file changed, keeps a `.coal-orig` backup. **It refuses any path inside `.git`** (hooks and repository state are never written back). Files it adds are mode 0644 unless the caller names a path as executable. Paths the secrets filter withholds are refused. | |
+| Write-back from the guest (`coal_context_diff`, `coal_context_apply`) | The caller reviews a diff first; `coal_context_apply` writes exactly that diff and nothing else, refuses if the host file changed, keeps a `.coal-orig` backup. **It refuses any path inside `.git`** (hooks and repository state are never written back). Files it adds are mode 0644 unless the caller names a path as executable. Paths the secrets filter withholds are refused, and so are names with control or text direction characters and names that alias another one on Windows file systems. | |
 | HTTP endpoint | Loopback, bearer token in a 0600 file. | See [gateway.md](../agent-vm/gateway.md). |
 
 The MCP tool annotations tell a client which tools change state or are destructive (`coal_context_apply` is marked destructive), so that a client can ask its user first. That is a convention between the gateway and a well-behaved client, not an enforcement.
@@ -59,7 +59,7 @@ The reviews were done by reading code, and the first by also running reproducers
 Found by the two reviews and still open, listed in general terms and not fixed on `main` at the time of writing:
 
 - Smaller guest-internal problems: any guest user can open raw ICMP sockets and take the agent's vsock port, and console job control needs no permission. These stay inside the guest.
-- Gateway and host side, lower severity: file names from the guest are not filtered for control characters; a guest can make host loops and disk use unbounded; the HTTP server starts a thread per connection with no limit before authentication. **Treat bundles from others as untrusted code.**
+- Gateway and host side, lower severity: a diff to review does not point out files that something on the host runs by itself (`.vscode/tasks.json`, `.github/workflows`); a guest can make host loops and disk use unbounded; the HTTP server starts a thread per connection with no limit before authentication. **Treat bundles from others as untrusted code.**
 - Network stack: incomplete protection against forged TCP resets and DHCP parsing errors that read one byte past an option.
 - Arithmetic overflow in a few rarely used calls (`timerfd_settime`, `copy_file_range`) and a few suspected races that become real once the big kernel lock is split.
 

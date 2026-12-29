@@ -12,6 +12,7 @@ mounted with.
 Every refusal is a ToolError that names the path and the reason; all selected paths are checked before the first write, so a refusal
 leaves the host tree untouched. Each file is written atomically (temp file in the same directory, fsync, rename). The host side checks:
   - the path stays inside the mount root: no "..", no absolute path, no symlink anywhere on the way (O_NOFOLLOW per component);
+  - the name has no control characters and is no alias of another one on Windows file systems (odd_name);
   - the path is not withheld by the secrets filter or excluded by the mount, new files included (a guest-created .env stays in the guest);
   - modified or deleted: the host file is a regular file whose chunk hashes are still those of the manifest ("changed on host");
   - added: nothing exists at that path on the host.
@@ -24,7 +25,7 @@ import stat
 import time
 import fnmatch
 
-from .context import CHUNK, in_git, sha256_bytes, why_not_written
+from .context import CHUNK, in_git, odd_name, sha256_bytes, why_not_written
 from .errors import ToolError
 from .frames import data_of, read_fields
 
@@ -142,6 +143,9 @@ def diff(mounts, name):
         if in_git(rel):                                        # repository state stays in the guest (see _check_path)
             git_skipped = True
             continue
+        if odd_name(rel):
+            unsupported.append("%r: %s" % (rel, odd_name(rel)))
+            continue
         if t == "dir":
             if b is not None and b["type"] != "dir":
                 unsupported.append("%s: a directory where the mount has a %s" % (rel, b["type"]))
@@ -166,7 +170,7 @@ def diff(mounts, name):
         changes[rel] = {"status": "added" if b is None else "modified", "data": data, "mode": g.get("mode", 0o644) & 0o777,
                         "old": None if b is None else _base_content(m, b)}
     for rel, e in sorted(m.by_path.items()):
-        if e["type"] != "file" or rel in changes or in_git(rel):
+        if e["type"] != "file" or rel in changes or in_git(rel) or odd_name(rel):
             continue
         b = base_entry(m, rel)
         if b is not None and b["type"] == "file" and rel not in guest:
