@@ -30,7 +30,8 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
    frozen layer, its RAM is the parent's RAM file. QEMU 8.2 maps a file-backed RAM block `MAP_SHARED` (and the
    migration code needs it to be shared to skip the RAM stream), which would let children write into each other's
    memory. A small `LD_PRELOAD` shim (compiled once into `~/.cache/coal-gateway`) turns that one mapping into
-   `MAP_PRIVATE`. The host then shares every page copy-on-write: a child pays only for the pages it touches.
+   `MAP_PRIVATE`. Before a child runs, the gateway reads in `/proc/PID/maps` that it did, and refuses the child if not (a shim that the
+   loader could not load is ignored silently). The host then shares every page copy-on-write: a child pays only for the pages it touches.
 3. **Notify.** After a child is running, the gateway writes through agentd (no agentd change): fresh host entropy to
    `/dev/urandom`, and `generation unix_s unix_ns` to `/dev/vmgen`. The guest reseeds the kernel RNG, bumps its
    generation (`/proc/vmgen`: `generation N`, `restores M`), and steps the realtime clock to the host's time.

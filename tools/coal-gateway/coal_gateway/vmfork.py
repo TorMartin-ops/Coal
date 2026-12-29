@@ -32,13 +32,11 @@ SHIM_SOURCE = r"""
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
-#include <limits.h>
 #include <malloc.h>
 #include <pthread.h>
-#include <stdio.h>
 
 /* COAL_PRIVATE_MAP=PATH: mappings of that file become MAP_PRIVATE (copy-on-write) instead of MAP_SHARED.
    A write to a private page that is a hole in the file would first make the page in the file and then copy it, so memory that no
@@ -50,15 +48,9 @@ static char *ram, *ram_end;
 
 static int is_target(int fd) {
     const char *want = getenv("COAL_PRIVATE_MAP");
-    char link[64], path[PATH_MAX];
-    ssize_t n;
+    struct stat a, b;
 
-    if (!want || fd < 0) return 0;
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    n = readlink(link, path, sizeof path - 1);
-    if (n < 0) return 0;
-    path[n] = 0;
-    return strcmp(path, want) == 0;
+    return want && fd >= 0 && stat(want, &a) == 0 && fstat(fd, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
 static int empty_holes(char *at, size_t len, int prot, int fd, off_t off) {
@@ -157,8 +149,8 @@ def fork_root():
 def shim_path():
     """The compiled LD_PRELOAD shim (built once per user, next to the other gateway state)."""
     d = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "coal-gateway")
-    so = os.path.join(d, "qemu_shim_4.so")                       # a new number when SHIM_SOURCE changes
-    src = os.path.join(d, "qemu_shim_4.c")
+    so = os.path.join(d, "qemu_shim_5.so")                       # a new number when SHIM_SOURCE changes
+    src = os.path.join(d, "qemu_shim_5.c")
     if os.path.exists(so):
         return so
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -402,9 +394,32 @@ def child_command(machine, workdir, frozen_disk, ram_file, private):
     return out + ["-S", "-incoming", "defer"]
 
 
+def check_private(pid, ram):
+    """Raises ToolError unless process `pid` maps the file `ram` copy-on-write only. The shim is a request to the loader, which
+    ignores it without an error when it cannot load it; the VM would then write into memory that others read."""
+    want, inode, shared = os.path.realpath(ram), os.stat(ram).st_ino, []
+    try:
+        with open("/proc/%d/maps" % pid) as f:
+            for line in f:
+                w = line.rstrip("\n").split(None, 5)
+                if int(w[4]) == inode or w[5:] == [want]:       # some file systems show another inode here than stat does
+                    shared.append(w[1][3] != "p")
+    except OSError as e:
+        raise ToolError("cannot read how QEMU maps the VM's memory: %s" % e)
+    if not shared or any(shared):
+        raise ToolError("QEMU does not map %s copy-on-write, so this VM would change the memory of others; it was not started. The shim %s "
+                        "did not load: set XDG_CACHE_HOME to a directory on a file system that allows programs, with no space or colon in "
+                        "its path" % (ram, shim_path()))
+
+
 def start_child(machine, frozen, index, kind="fork"):
     """Starts one VM from `frozen` and returns a Child. The caller owns it from here."""
-    return load_child(frozen, spawn_child(machine, frozen, index, kind))
+    child = spawn_child(machine, frozen, index, kind)
+    try:
+        return load_child(frozen, child)
+    except BaseException:
+        _kill(child)
+        raise
 
 
 def spawn_child(machine, frozen, index, kind="fork"):
@@ -453,6 +468,8 @@ def load_child(frozen, child):
         time.sleep(0.005)
     q = Qmp(os.path.join(wd, "qmp.sock"))
     try:
+        if frozen.ram_in_file:
+            check_private(child.proc.pid, frozen.ram)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": frozen.ram_in_file}])
         q.cmd("migrate-incoming", uri="exec:cat %s" % frozen.state)
         _wait_migration_incoming(q)

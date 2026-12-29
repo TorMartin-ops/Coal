@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- A copy or a restored VM runs only when QEMU maps the saved memory copy-on-write, which the gateway now checks. The shim that asks for it did
+  nothing when the path had a symbolic link in it or the loader could not load it, and VMs then wrote into each other's memory and the snapshot.
 - Recorded runs and sessions start from `disk.pristine.img`, which the build now makes. In an ordinary build directory they used `disk.img` and so
   whatever an earlier VM had changed on it. A build directory from before needs one `coal_build`, which leaves `disk.img` alone.
 - `coal_read_file` with `save_to` needs `COAL_HOST_ROOTS`: a directory that may only be mounted (`COAL_CONTEXT_ROOTS`) is no longer writable
