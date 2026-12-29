@@ -8,6 +8,7 @@ Drives the gateway's Machine in-process, so it must run under a host admission s
 tools/testkit/coal_test.sh or take a slot yourself). Output lines "ok <name>" are what the testkit counts.
 """
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -172,6 +173,13 @@ def mib(path):
     return os.stat(path).st_blocks / 2048
 
 
+def content(path):
+    """What a file holds. Not how many blocks it has: in tmpfs a copy that reads a hole makes an empty page there, and the
+    host takes such a page back when it wants memory, so the count falls by itself (a full run failed on that)."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 def private_mib(m):
     with open("/proc/%d/smaps_rollup" % m.proc.pid) as f:
         return sum(int(line.split()[1]) for line in f if line.startswith("Private_")) / 1024
@@ -212,7 +220,7 @@ def free_pages(build):
             m.fork(2, pause_parent=paused)
             shared = m.branch.frozen.ram
             a, b = m.branch.children
-            before = mib(shared)
+            before, held = mib(shared), content(shared)
             check("%s_shares_the_file" % how, (shared == ram) == paused)
             sh(a, "rm /tmp/keep; head -c %d /dev/zero > /tmp/new; rm /tmp/new" % size)
             time.sleep(1)
@@ -221,7 +229,7 @@ def free_pages(build):
             sh(a, "rm /tmp/new")
             left = falls(lambda: private_mib(a), peak - 30, 20)
             check("%s_a_copy_gives_its_own_pages_back" % how, left < peak - 30, "%.0f -> %.0f MiB" % (peak, left))
-            check("%s_the_shared_file_is_untouched" % how, mib(shared) >= before, "%.0f -> %.0f MiB" % (before, mib(shared)))
+            check("%s_the_shared_file_is_untouched" % how, content(shared) == held, "%.0f -> %.0f MiB" % (before, mib(shared)))
             check("%s_the_other_copy_is_whole" % how, sh(b, "sha256sum < /tmp/keep")[1] == keep)
             again = sh(a, FILL % (n, size, "/tmp/again", "/tmp/again"))[1]
             check("%s_new_files_in_the_copy_are_whole" % how, again == keep, again)

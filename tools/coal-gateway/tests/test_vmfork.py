@@ -9,12 +9,13 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from coal_gateway import context, frames, vmfork  # noqa: E402
+from coal_gateway import context, frames, machine, vmfork  # noqa: E402
 
 
 class Sweep(unittest.TestCase):
@@ -96,6 +97,19 @@ class Child(unittest.TestCase):
                 vmfork.start_child(None, None, 0)
         self.assertIsNotNone(proc.returncode, "its QEMU still runs")
         self.assertFalse(os.path.exists(d), "its memory and disk are still there")
+
+
+class End(unittest.TestCase):
+    def test_a_copy_that_ends_leaves_no_open_pipe(self):
+        p = subprocess.Popen(["sh", "-c", "echo last words >&2; exec sleep 300"], stderr=subprocess.PIPE)
+        lines = []
+        reader = threading.Thread(target=machine._drain, args=(p.stderr, lines), daemon=True)
+        reader.start()
+        while not lines:
+            time.sleep(0.01)
+        vmfork._end(types.SimpleNamespace(ctx=None, agent=None, proc=p, workdir=None, stderr_thread=reader))
+        self.assertTrue(p.stderr.closed)
+        self.assertEqual(lines, ["last words"])
 
 
 class Uris(unittest.TestCase):
