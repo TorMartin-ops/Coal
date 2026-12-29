@@ -49,8 +49,8 @@ the merge gate. The Firecracker hooks for fork are written and have not been run
 
 ## Host memory
 
-An idle sandbox takes 63 MiB of host memory, or 37 MiB each when ten run (TCG, without its code buffer); with `COAL_MACHINE=microvm` and
-`COAL_GATEWAY_SHARED=1` ten take 24 MiB each. A container takes far less. Memory that a sandbox has used and freed goes back to
+An idle sandbox takes 47 MiB of host memory, or 28 MiB each when ten run (TCG, without its code buffer); with `COAL_GATEWAY_SHARED=1` ten
+take 24 MiB each. On the `pc` machine, which a screen, a keyboard or a network card needs, it is 63 and 37. A container takes far less. Memory that a sandbox has used and freed goes back to
 the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md)).
 
 ## Record, replay and fork
@@ -74,7 +74,7 @@ Coal has 215 entries in its system call table ([table](../src/CoalOS/docs/syscal
 
 Other gaps:
 
-- Network: one e1000 NIC, IPv4 only. No IPv6, no TLS in the guest, no virtio-net, no firewall.
+- Network: one e1000 NIC, IPv4 only, and only on the `pc` machine: by default a sandbox has no network card ([gateway.md](agent-vm/gateway.md)). No IPv6, no TLS in the guest, no virtio-net, no firewall.
 - File systems: ext2 without a journal (after a power cut the root may need `e2fsck`), FAT16/32, tmpfs, devfs, procfs. File data reaches the disk on `sync`, `fsync`, unmount and by a flush thread every 5 s; a hard reset can lose the last seconds. A file that was being written at that moment can come back shorter, with holes, or after `e2fsck` padded with zeros to the end of its last block; a file replaced by a rename is either the old or the new one. It never shows data that was not written to it (file data goes to the disk before the block pointers and the size, and the power-cut tests check it on a disk whose free blocks carry a mark).
 - Long-tail kernel behaviour differs from Linux in places. The LTP subset is run against a known-failure list: 236 of its 764 test programs are on it ([baseline](../tools/testkit/baselines/ltp_known_failures.txt)), and the list has not been regenerated since the last fixes.
 - At most 16 CPUs (`MAX_CPUS`), and SMP is experimental.

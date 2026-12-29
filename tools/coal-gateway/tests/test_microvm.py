@@ -82,8 +82,16 @@ class Microvm(StubQemu):
         self.assertIn("isa-serial,chardev=com2,index=1", argv)                   # agentd's second way out
         self.assertTrue(m.microvm)
 
-    def test_the_default_stays_pc(self):
-        del os.environ["COAL_MACHINE"]
+    def test_com2_exists_on_every_link(self):
+        """The machine ignores a second -serial without a word: an agentd told to use COM2 would never answer."""
+        for virtio in ("blk", "blk,port", "blk,console"):
+            m, argv = self.started(Machine(virtio=virtio))
+            self.assertTrue(m.microvm)
+            self.assertEqual(argv.count("-serial"), 1, virtio)
+            self.assertIn("isa-serial,chardev=com2,index=1", argv, virtio)
+
+    def test_pc_on_request(self):
+        os.environ["COAL_MACHINE"] = "pc"
         m, argv = self.started()
         self.assertNotIn("microvm,", " ".join(argv))
         self.assertIn("virtio-blk-pci,drive=root,disable-legacy=on", argv)

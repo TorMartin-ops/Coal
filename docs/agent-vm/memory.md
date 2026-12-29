@@ -11,10 +11,22 @@ Measured here under TCG (2 CPUs, QEMU 8.2.2, 512 MiB guest, the distro image), M
 
 | configuration | 1 sandbox | 10 sandboxes, each |
 | --- | ---: | ---: |
-| default (`pc`) | 63.3 | 37.4 |
-| `COAL_MACHINE=microvm` | 46.8 | 27.8 |
-| `COAL_GATEWAY_SHARED=1` | 68.4 | 33.5 |
-| both | 52.2 | 23.8 |
+| `microvm` (the default) | 46.8 | 27.8 |
+| `COAL_MACHINE=pc` | 63.3 | 37.4 |
+| `COAL_MACHINE=pc COAL_GATEWAY_SHARED=1` | 68.4 | 33.5 |
+| `COAL_GATEWAY_SHARED=1` | 52.2 | 23.8 |
+
+Under KVM (29 December 2026, i5-13600KF, nested in WSL2, one run of agentbench on each machine):
+
+| | `microvm` | `pc` |
+| --- | ---: | ---: |
+| start until the first command has answered, median of 10 | 121 ms | 178 ms |
+| ten at once, median of 10 | 140 ms | 263 ms |
+| one idle sandbox | 33 MiB | 61 MiB |
+| 50 idle sandboxes together | 1,192 MiB | 1,769 MiB |
+
+That is why the gateway chooses `microvm` when nothing needs `pc`; [gateway.md](gateway.md) has the rules and what `pc` has that `microvm`
+lacks. No row for files or commands was clearly slower.
 
 On `pc` the screen's memory alone is 4 MiB of huge pages, and the machine loads the libraries of devices it never uses.
 
@@ -39,7 +51,7 @@ Mapped from the file, each page the copy writes there would exist twice, in the 
 host memory, now 97, and all of it is back 5 s after the file is deleted, where half used to take 15 to 40 s.
 
 Copies made with `coal_fork` share the guest RAM they do not write: 0.5 MiB of it is private per copy instead of 3.9, and ten
-copies of a VM cost 18.4 MiB each with both switches (template included) against 23.8 for ten that booted. Starting every sandbox
+copies of a `microvm` cost 18.4 MiB each with `COAL_GATEWAY_SHARED=1` (template included) against 23.8 for ten that booted. Starting every sandbox
 that way is not implemented: the copies would also share the address layout of everything that ran before the copy was made.
 
 Other virtual machine monitors: [other-vmm.md](other-vmm.md) (Coal stays on QEMU for now, and why).

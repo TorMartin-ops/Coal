@@ -34,7 +34,7 @@ Two things, in this order:
 
 | Area | Default | How to change it |
 |---|---|---|
-| Guest network | **Restricted.** QEMU user networking with `restrict=on`: the guest reaches nothing outside QEMU: no host, no LAN, no internet. | `COAL_NET=open` gives NAT to the host's loopback (10.0.2.2), its LAN and the internet. `COAL_NIC` sets the QEMU NIC argument directly. |
+| Guest network | **Restricted.** No network card, or on the `pc` machine QEMU user networking with `restrict=on`: the guest reaches nothing outside QEMU: no host, no LAN, no internet. | `COAL_NET=open` gives NAT to the host's loopback (10.0.2.2), its LAN and the internet. `COAL_NIC` sets the QEMU NIC argument directly. |
 | Recorded sessions | No network and no disk. | Not configurable. |
 | Host file transfer (`coal_read_file` with `save_to`, `coal_write_file` with `host_path`) | **Off** unless `COAL_HOST_ROOTS` is set; without it `host_path` may still read under `COAL_CONTEXT_ROOTS`, which can be mounted anyway. With roots set, only paths inside them, and never a path the secrets filter withholds. `save_to` also refuses `.git`, and an existing file unless the call says `overwrite`. | `COAL_HOST_ROOTS` is a list of directories. |
 | `coal_download` | Public addresses only. | `COAL_NET=open` removes the limit. |

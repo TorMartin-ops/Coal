@@ -49,13 +49,32 @@ every reply): the guest works on one chunk while the host encodes the next. Uplo
 chunk offsets (`fs_write_offset` in `hello`), so a failed chunk fails the whole upload and leaves the old file. Downloads do it
 on a `port`, COM2 or vsock link the gateway set up itself, not on a `console` link or an `--attach`ed one (which may be a
 `virtconsole`): replies that queue up there can be lost.
-`COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
+`COAL_QEMU_ARGS` adds QEMU arguments. `COAL_NET=restricted` (default: no network card, or on the `pc` machine QEMU user networking with `restrict=on`, so the guest reaches neither the host nor its LAN nor the internet) or `COAL_NET=open` (NAT to the host's loopback at 10.0.2.2, its LAN and the internet) picks the network; `COAL_NIC` replaces the network device outright.
 
-`COAL_MACHINE=microvm` (default `pc`) boots the VM on QEMU's `microvm` machine: virtio devices on MMIO, two serial ports, a clock,
-and nothing else. It costs the host less memory and starts faster ([memory.md](memory.md)). There is no VGA screen, no keyboard
-(`coal_screen` and `coal_keys` say so) and no network card, so a VM with `COAL_NET=open`, `COAL_NIC`, vsock, rng or an ATA disk
-still boots on `pc`, and `coal_boot` says why. Under KVM the gateway then runs `qemu-system-x86_64-microvm` when that is
-installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a quarter of the size, without TCG).
+The VM is a QEMU `microvm` unless something needs the `pc` machine: virtio devices on MMIO, two serial ports, a clock, and nothing else.
+It costs the host less memory and starts faster ([memory.md](memory.md)). What decides, in this order:
+
+1. `COAL_MACHINE=pc` or `COAL_MACHINE=microvm`, when set. (With `microvm`, the devices of the next point still get a `pc`, and `screen=true` is refused.)
+2. `pc` when the configuration has something that only `pc` has, see the table.
+3. `pc` when this QEMU cannot make the machine (`qemu -machine microvm,help` is asked at boot, about 10 ms).
+4. `microvm`.
+
+`coal_status` names the machine, and `coal_boot` says why when it is `pc` without `COAL_MACHINE=pc`.
+
+| What needs `pc` | How it is asked for |
+|---|---|
+| screen and keyboard (`coal_screen`, `coal_keys`) | `coal_boot screen=true`; on a VM without them both tools say so |
+| network card (e1000) | `COAL_NET=open` or `COAL_NIC` |
+| ATA disk and CD boot | `--virtio ""`, or no `blk` in `--virtio` |
+| virtio rng and vsock (PCI here) | `rng` or `vsock` in `--virtio` |
+| other QEMU devices | `COAL_QEMU_ARGS` with an option that is not known to mean the same on both (`-device`, `-drive`, `-cdrom`, `-nic` ...) |
+
+GDB works on both (`COAL_QEMU_ARGS="-s"`). Forks, VM snapshots, `COAL_CPUS` and `COAL_FREE_PAGES` work on both. A VM snapshot comes back on the
+machine it was made on, whatever `COAL_MACHINE` says; a disk snapshot has no machine in it. Recorded runs and sessions always use `pc`.
+On a `microvm` the guest has no network card at all, where `pc` has one that reaches nothing (`COAL_NET=restricted`): `ifconfig` fails there, and
+127.0.0.1 works on both. `poweroff` in the guest halts a `microvm` without telling QEMU; on both the process stays until `coal_shutdown`.
+Under KVM a `microvm` runs in `qemu-system-x86_64-microvm` when that is installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a
+quarter of the size, without TCG).
 
 `COAL_CPUS=N` (default 1, at most what the host has) gives the VM N virtual CPUs. It is off by default and new: the kernel does most
 of its work under one lock, so a compile or a test run with N workers gains most of N, a search over cached files less
@@ -72,6 +91,17 @@ descendant of the process the client started, so tools that follow the process t
 moves later) do not find it. The server keeps its socket in `/tmp/coal-gateway-UID` (`COAL_GATEWAY_SHARED_DIR`), serves only
 callers with its own user, namespaces, cgroup, capabilities and limits, and ends after 300 s without a client
 (`COAL_GATEWAY_SHARED_IDLE_S`). With one sandbox it costs memory (the server itself, 5 MiB); it pays from two on.
+
+It stays off by default. It does not depend on the machine: both are chosen in the process of the one sandbox. Before it could be the default:
+
+- **The process tree.** Whoever starts the gateway and ends it by killing its children, process group or cgroup must still reach QEMU, and whoever
+  counts memory that way must still see it. The server would have to start QEMU as a descendant of the client's process, or hand it back.
+- **One sandbox.** It costs 5 MiB more there and stays 300 s after the last client. The server should start with the second client.
+- **The server's life.** It belongs to the first client's cgroup: a service manager that stops that unit stops the server and every sandbox with it.
+- **Separation.** All sandboxes of a user share the address layout of one Python process, so an address learned in one gateway holds in the others.
+- **Reach.** Only `tools/coal-mcp/server.py` uses it, not `gateway.py stdio`.
+- **Measurements.** Under KVM only its memory was measured (50 idle sandboxes, both switches: 19.1 MiB each, against 23.8 with `microvm` alone),
+  not start, stop or many at once. No test starts a VM through it.
 
 ### Streamable HTTP
 
@@ -154,7 +184,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 | `coal_shutdown` | Power off the VM immediately (QEMU quit; unsynced writes may be lost, run `sync` first). | changes state |
 | `coal_reboot` | Hard-reset the running VM (like the reset button: unsynced writes may be lost) and wait for agentd again. | changes state |
 | `coal_reset` | DESTRUCTIVE: throw away the disk image, rebuild the pristine one from the sources and reboot. | destructive |
-| `coal_status` | Report whether the VM is running, the workspace_id, which build directory is used and which link carries the agent protocol (virtio serial port, COM2 or vsock). | read-only |
+| `coal_status` | Report whether the VM is running, the workspace_id, which build directory is used, which QEMU machine it is (pc or microvm) and which link carries the agent protocol (virtio serial port, COM2 or vsock). | read-only |
 | `coal_snapshot` | Save the VM under a name. | changes state |
 | `coal_restore` | DESTRUCTIVE: replace the VM by a snapshot, discarding every change made since. | destructive |
 

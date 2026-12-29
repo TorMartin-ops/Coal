@@ -5,8 +5,8 @@ INSTRUCTIONS = (
     "Drives a Coal OS virtual machine (a small Linux-compatible x86_64 OS) in QEMU. You have full control: "
     "commands run as root inside the VM, which is the sandbox. Call coal_guide once for the system guide "
     "(layout, commands, limits). Start with coal_boot, then use coal_run, coal_read_file, coal_write_file, "
-    "coal_ls, coal_ps, coal_sysinfo; coal_spawn starts a long command as a job you poll with coal_job_status and coal_job_output; coal_kernel_log and coal_screen show what the kernel printed; coal_keys types on the console "
-    "for interactive programs such as /usr/bin/snake. "
+    "coal_ls, coal_ps, coal_sysinfo; coal_spawn starts a long command as a job you poll with coal_job_status and coal_job_output; coal_kernel_log shows what the kernel printed. "
+    "coal_screen and coal_keys show the console and type on it, for interactive programs such as /usr/bin/snake; they need coal_boot screen=true. "
     "Changes persist on the disk image across reboots. Before risky changes run coal_snapshot; "
     "coal_restore or coal_reset undo any mistake. Never overwrite /sbin/init, /sbin/agentd or /bin/sh "
     "without a snapshot: agentd and the shell are how you reach the VM. Call coal_shutdown when finished.")
@@ -14,8 +14,8 @@ INSTRUCTIONS = (
 GUIDE = """Coal OS system guide
 
 WHAT IT IS
-A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), single CPU, an e1000 NIC on
-QEMU user networking (DHCP), no SMP, no users (everything is root). Boot to agentd takes about half a second;
+A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), single CPU, no network card by
+default (see THE MACHINE), no SMP, no users (everything is root). Boot to agentd takes about half a second;
 512 MiB RAM by default, about 1.7 MB in use after boot.
 
 FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
@@ -68,7 +68,11 @@ writes the file into Coal) for HTTPS. By default the network is restricted (QEMU
 restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
 it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
 connects in unless QEMU forwards a port.
-No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
+No IPv6, no fragment reassembly, TCP drops out-of-order segments.
+
+THE MACHINE
+A QEMU microvm: no screen, no keyboard, no network card; 127.0.0.1 works. coal_boot screen=true gives a VM with a screen and a keyboard for
+coal_screen and coal_keys; stop a running one with coal_shutdown first. COAL_NET=open on the gateway gives it a network card.
 
 LIMITS
 ext2 volume (256 MiB sparse image). 32 descriptors per process. coal_run keeps the first 2000 and the last 6000

@@ -4,6 +4,10 @@
 
 December 2026, newest first:
 
+- Gateway: a VM is a QEMU `microvm` unless something it needs is only on `pc` or this QEMU has no `microvm`; before, `pc` was the default. Under KVM a
+  sandbox starts in 121 ms instead of 178 and takes 33 MiB instead of 61. **`coal_screen` and `coal_keys` now need `coal_boot screen=true`**, and
+  without `COAL_NET=open` the guest has no network card. `COAL_MACHINE=pc` gives the old machine. VM snapshots come back on the machine they were
+  made on (`docs/agent-vm/gateway.md`).
 - `tar -xzf` and `tar -tzf` (coalbox) no longer fail at random after unpacking everything: tar stopped reading at the end of the archive and
   killed its own decompressor (SIGPIPE) if the last zeros of the padding were not yet written. It now reads
   them, and reports a child killed by a signal as that, not as "returned status 2".

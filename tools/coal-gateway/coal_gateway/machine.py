@@ -129,12 +129,17 @@ MACHINES = ("pc", "microvm")
 # QEMU's microvm: no PCI, VGA, IDE, floppy, USB or PS/2; virtio devices on MMIO, their interrupts on the 8259 (IRQ 5 to 12,
 # which needs acpi=off: with ACPI they start at 16, and Coal polls such a line once a millisecond instead of sleeping).
 MICROVM = "microvm,acpi=off,pic=on,pit=on,rtc=on"
+SMALL_QEMU = "qemu-system-x86_64-microvm"           # Ubuntu's program with no other machine than microvm, and no TCG
+# QEMU options that mean the same on both machines. $COAL_QEMU_ARGS with any other one was written for a PC (a disk, a card, a drive).
+EITHER_MACHINE = {"-accel", "-cpu", "-D", "-d", "-gdb", "-global", "-icount", "-m", "-monitor", "-msg", "-name", "-no-reboot", "-overcommit",
+                  "-pidfile", "-qmp", "-rtc", "-S", "-s", "-seed", "-smp", "-snapshot", "-trace"}
+PC_GATEWAY = "To get both, start the gateway without COAL_MACHINE, or with COAL_MACHINE=pc, and call coal_boot with screen=true."
 
 
-def machine_kind():
-    """The QEMU machine $COAL_MACHINE asks for: "pc" (the default) or "microvm"."""
-    kind = os.environ.get("COAL_MACHINE", "pc") or "pc"
-    if kind not in MACHINES:
+def machine_asked():
+    """The QEMU machine $COAL_MACHINE names, "pc" or "microvm"; "" when the gateway is to choose."""
+    kind = os.environ.get("COAL_MACHINE", "")
+    if kind and kind not in MACHINES:
         raise ToolError("COAL_MACHINE must be one of %s, got %r" % (", ".join(MACHINES), kind))
     return kind
 
@@ -153,22 +158,40 @@ def free_pages_args(bus, modern):
     return ["-device", "virtio-balloon-%s,free-page-reporting=on%s" % (bus, modern)]
 
 
-def why_not_microvm(virtio):
-    """Why this configuration needs the PC machine although microvm was asked for; "" when it does not."""
+def why_not_microvm(virtio, screen=False):
+    """Why this configuration needs the PC machine; "" when it does not."""
     if "blk" not in virtio:
         return "the disk is not virtio (--virtio blk)"
     if "vsock" in virtio or "rng" in virtio:
         return "vsock and rng are PCI devices here"
     if os.environ.get("COAL_NIC") or (os.environ.get("COAL_NET") or "restricted") != "restricted":
         return "the guest's network card (e1000) is a PCI device"
+    if screen:
+        return "a screen and a keyboard were asked for"
+    if not machine_asked():
+        other = [a for a in os.environ.get("COAL_QEMU_ARGS", "").split() if a.startswith("-") and a not in EITHER_MACHINE]
+        if other:
+            return "COAL_QEMU_ARGS has %s, which may need it" % " ".join(other)
     return ""
 
 
 def qemu_binary(microvm=False, kvm=False):
     """The QEMU program: for a microvm under KVM Ubuntu's small qemu-system-x86_64-microvm when it is installed (the same
     source, a quarter of the size, a dozen libraries instead of fifty; it has no TCG), else qemu-system-x86_64."""
-    names = (["qemu-system-x86_64-microvm"] if microvm and kvm else []) + ["qemu-system-x86_64"]
+    names = ([SMALL_QEMU] if microvm and kvm else []) + ["qemu-system-x86_64"]
     return next((p for p in map(shutil.which, names) if p), None)
+
+
+def has_microvm(qemu):
+    """True when this QEMU program can make the machine MICROVM describes: it came with QEMU 4.2, its acpi switch later, and a
+    distribution may leave it out. Asking takes about 10 ms."""
+    if os.path.basename(qemu) == SMALL_QEMU:
+        return True
+    try:
+        p = subprocess.run([qemu, "-machine", "microvm,help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return all(re.search(r"(^\s*|\.)%s=" % o.split("=")[0], p.stdout, re.M) for o in MICROVM.split(",")[1:])
 
 
 def nic_arg():
@@ -206,6 +229,7 @@ class Machine:
         self.ws_override = None               # a child's workspace id
         self.disk_file = None                 # the disk layer the VM writes to (forkable VMs)
         self.qemu_cmd = []
+        self.with_screen = False              # coal_boot screen=true: a restore or reset boots with one again
         self.ram_private = False
         self.branch = None                    # vmfork.Branch while children exist
         self.children = {}                    # workspace_id -> child Machine of the branch
@@ -219,6 +243,10 @@ class Machine:
     def microvm(self):
         """True when this VM is (or is being started as) a QEMU microvm. It follows qemu_cmd, which forks and restores copy."""
         return MICROVM in " ".join(self.qemu_cmd)
+
+    @property
+    def machine_type(self):
+        return "microvm" if self.microvm else "pc"
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -264,6 +292,11 @@ class Machine:
                             "disk.img) to %s, point --build-dir / COAL_BUILD_DIR at one, or unset COAL_PREBUILT to build."
                             % ("a boot image is" if len(missing) == 1 else "boot images are", ", ".join(missing), self.build_dir))
 
+    def _com2_args(self, path):
+        if self.microvm:                                             # the machine makes COM1 only and ignores a second -serial
+            return ["-chardev", "socket,id=com2,path=%s,server=on,wait=off" % path, "-device", "isa-serial,chardev=com2,index=1"]
+        return ["-serial", "unix:%s,server=on,wait=off" % path]
+
     def _virtio_setup(self, disk, com2, disk_format="raw"):
         """QEMU arguments, kernel command line and agentd link address for the configured virtio devices.
 
@@ -295,13 +328,10 @@ class Machine:
                      "-chardev", "socket,id=hvc0,path=%s,server=on,wait=off" % com2,
                      "-device", "virtconsole,chardev=hvc0"]
         else:
-            args += ["-serial", "unix:%s,server=on,wait=off" % com2]
+            args += self._com2_args(com2)
         if self.link_kind in ("port", "console"):
             serial = os.path.join(os.path.dirname(com2), SERIAL_FILE)
-            if self.microvm:                                         # the machine makes COM1 only
-                args += ["-chardev", "socket,id=com2,path=%s,server=on,wait=off" % serial, "-device", "isa-serial,chardev=com2,index=1"]
-            else:
-                args += ["-serial", "unix:%s,server=on,wait=off" % serial]
+            args += self._com2_args(serial)
             self.fallback_link = "unix:" + serial
         args += free_pages_args(bus, modern)
         if "rng" in v:
@@ -314,22 +344,29 @@ class Machine:
             cmdline.append("agentd.link=" + (VPORT if self.link_kind == "port" else "/dev/hvc0"))
         return args, cmdline, "unix:" + com2
 
-    def boot(self, rebuild=False, memory_mb=None, snapshot=False, timeout=60, forkable=None):
+    def boot(self, rebuild=False, memory_mb=None, snapshot=False, timeout=60, forkable=None, screen=False):
         with self.lock:
             if self.attached:
                 return "attached to an existing Coal instance; nothing to boot"
             if self.running():
+                if screen:
+                    self.need_console()
                 return "already running (pid %d)" % self.proc.pid
             accel = accel_args()
             cpus = cpu_count()
             if cpus > 1 and not self.virtio:
                 raise ToolError("COAL_CPUS=%d needs virtio devices (--virtio blk,port): only then does the kernel get a command line" % cpus)
-            micro = machine_kind() == "microvm"
-            why_pc = why_not_microvm(self.virtio) if micro else ""
-            micro = micro and not why_pc
+            asked = machine_asked()
+            if screen and asked == "microvm":
+                raise ToolError("COAL_MACHINE=microvm: the VMs of this gateway have no screen and no keyboard. " + PC_GATEWAY)
+            why_pc = why_not_microvm(self.virtio, screen) if asked != "pc" else ""
+            micro = asked != "pc" and not why_pc
             qemu = qemu_binary(micro, "kvm" in accel)
+            if micro and not asked and qemu and not has_microvm(qemu):
+                micro, why_pc = False, "%s cannot make one" % qemu
             if qemu is None:
                 raise ToolError("qemu-system-x86_64 is not installed")
+            self.with_screen = bool(screen)
             iso, disk = self.images()
             note = "on the pc machine, not microvm: %s; " % why_pc if why_pc else ""
             if prebuilt():
@@ -537,8 +574,15 @@ class Machine:
         return out.decode("utf-8", "replace").rsplit("(qemu)", 1)[0]
 
     def need_console(self):
-        if self.microvm:
-            raise ToolError("this VM has no screen and no keyboard (COAL_MACHINE=microvm); use coal_kernel_log and coal_run")
+        if not self.microvm:
+            return
+        if os.environ.get("COAL_MACHINE") == "microvm":
+            how = PC_GATEWAY
+        else:
+            how = ("To get both: coal_shutdown, then coal_boot with screen=true. That is a new boot from the disk image: running programs "
+                   "end%s." % (" and, as this VM is forkable, its disk changes are lost" if self.forkable else ", files stay"))
+        raise ToolError("this VM has no screen and no keyboard (it is a QEMU microvm). coal_kernel_log shows what the kernel printed and "
+                        "coal_run runs commands without them. " + how)
 
     def screen(self):
         self.need_console()
@@ -613,7 +657,7 @@ class Machine:
                 raise ToolError("build failed:\n" + summarize_build(text))
         what = "snapshot '%s'" % name if name else "the pristine image"
         if was_running:
-            return "restored %s; %s" % (what, self.boot())
+            return "restored %s; %s" % (what, self.boot(screen=self.with_screen))
         return "restored %s; call coal_boot" % what
 
     # -- whole-VM snapshots and fork (vmfork.py) ----------------------------------------------------------------
@@ -635,7 +679,7 @@ class Machine:
         if os.path.exists(os.path.join(d, "meta.json")):
             with self.lock:
                 secs = vmfork.load(self, d)
-            return "restored VM snapshot '%s' in %.2fs; agentd is ready" % (name, secs)
+            return "restored VM snapshot '%s' in %.2fs on the %s machine it was made on; agentd is ready" % (name, secs, self.machine_type)
         return self.restore(name)
 
     def fork(self, n, pause_parent=False):

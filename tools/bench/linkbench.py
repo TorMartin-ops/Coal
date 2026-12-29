@@ -88,7 +88,8 @@ class Guest:
 
     def __init__(self, build_dir, link, memory_mb):
         self.scratch = tempfile.mkdtemp(prefix="coal-linkbench-")
-        env = {"COAL_PREBUILT": "1", "COAL_HOST_ROOTS": self.scratch}
+        env = {"COAL_PREBUILT": "1", "COAL_HOST_ROOTS": self.scratch,
+               "COAL_MACHINE": os.environ.get("COAL_MACHINE") or "pc"}          # the machine the stored results were measured on
         if LINKS[link] is not None:
             env["COAL_VIRTIO"] = LINKS[link]
         saved = os.environ.pop("COAL_VIRTIO", None) if LINKS[link] is None else None    # "default" means unset
