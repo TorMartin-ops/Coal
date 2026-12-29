@@ -13,6 +13,8 @@ December 2026, newest first:
   signal goes by thread). One thread that lives as long as the gateway now starts every VM.
 - Gateway: a `coal_fork` that fails (no room in `/dev/shm`, a copy that cannot be started) leaves the VM running and removes its files. The VM stayed
   paused for good. `coal_branch_abort` removes the saved device state as well.
+- Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
+  outer branch.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is

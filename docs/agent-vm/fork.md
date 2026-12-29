@@ -16,7 +16,8 @@ the guest side is written for Firecracker as well (same hooks, see "Firecracker 
 | `coal_branch_abort` | All children are discarded (and a paused parent runs again). |
 
 Every tool takes `workspace_id`; naming a child sends the call to that child. The children have their own workspace ids
-(`<parent>-f1`, `<parent>-f2`, ...). `coal_status` shows generation, forkable and the open children.
+(`<parent>-f1`, `<parent>-f2`, ...; a child of the first one is `<parent>-f1-f1`). To keep a grandchild, commit it into its parent
+(`coal_branch_commit child=<parent>-f1-f2 workspace_id=<parent>-f1`), then commit that child. `coal_status` shows generation, forkable and the open children.
 
 ## How it works
 

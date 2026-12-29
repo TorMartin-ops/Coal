@@ -537,7 +537,7 @@ def _watch_idle(machine, branch, limit):
     def run():
         while machine.branch is branch:
             time.sleep(min(5.0, max(0.2, limit / 4)))
-            last = max([machine.last_used] + [c.last_used for c in list(branch.children)])
+            last = max(m.last_used for m in machine.family())      # a call to a copy of a copy is use of this branch too
             if time.monotonic() - last > limit and machine.branch is branch:
                 try:
                     machine.branch_abort()
@@ -649,6 +649,10 @@ def commit(machine, workspace_id):
         raise ToolError("no branch is open")
     keep = machine.children.get(workspace_id)
     if keep is None:
+        owner = next((m for m in machine.family() if workspace_id in m.children), None)
+        if owner is not None:
+            raise ToolError("%s is a child of %s: commit it there first (workspace_id=%s), then commit %s here"
+                            % (workspace_id, owner.workspace_id, owner.workspace_id, owner.workspace_id))
         raise ToolError("unknown workspace_id %r; children: %s" % (workspace_id, ", ".join(machine.children)))
     for c in b.children:
         if c is not keep:

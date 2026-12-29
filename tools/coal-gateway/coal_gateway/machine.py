@@ -646,6 +646,13 @@ class Machine:
             vmfork.abort(self)
         return "branch aborted: the children are gone and the parent runs again"
 
+    def family(self):
+        """This VM and every open copy of it, and their copies."""
+        out = [self]
+        for c in list(self.children.values()):
+            out += c.family()
+        return out
+
     def need_agent(self):
         self.last_used = time.monotonic()
         if self.agent is None or (not self.attached and not self.running()):

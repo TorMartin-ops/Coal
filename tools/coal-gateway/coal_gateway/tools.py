@@ -50,7 +50,7 @@ class Call:
 
 
 COMMON_PROPS = {                 # arguments of every tool, taken out by the dispatcher (mcp.py)
-    "workspace_id": {"type": "string", "description": "Workspace handle from coal_status (optional check)."},
+    "workspace_id": {"type": "string", "description": "The VM to act on: a child from coal_fork, or a child of a child (default: the main VM, named by coal_status)."},
     "run_id": {"type": "string", "description": "Name of the run this call belongs to; every call of a run is logged together (default: this session's run)."}}
 SYNONYMS = {"cwd": ("dir", "directory", "workdir", "working_dir", "working_directory"),      # names that no likeness finds
             "path": ("file", "filename", "file_path"), "command": ("cmd", "script", "shell"),

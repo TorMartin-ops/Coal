@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,6 +134,39 @@ class InProcess(unittest.TestCase):
             self.assertTrue(r["isError"], "%s %s was accepted" % (name, args))
             self.assertIn(want, r["content"][0]["text"])
         self.assertEqual(ran, [])
+
+    def test_a_copy_of_a_copy_is_addressed_by_its_workspace_id(self):
+        from coal_gateway import vmfork
+        from coal_gateway.machine import Machine
+
+        def copies(m, n):
+            for i in range(n):
+                c = Machine(attach=None)
+                c.ws_override = "%s-f%d" % (m.workspace_id, i + 1)
+                m.children[c.workspace_id] = c
+            m.branch = vmfork.Branch(None, list(m.children.values()), {})
+            return m.branch.children
+        top = self.gw.machine
+        ws = top.workspace_id
+        grand = copies(copies(top, 2)[0], 2)[1]
+        for want in (ws, ws + "-f2", ws + "-f1", ws + "-f1-f2"):
+            r = self.call("tools/call", {"name": "coal_status", "arguments": {"workspace_id": want}})["result"]
+            self.assertFalse(r["isError"], r["content"][0]["text"])
+            self.assertEqual(r["structuredContent"]["workspace_id"], want)
+        r = self.call("tools/call", {"name": "coal_status", "arguments": {"workspace_id": ws + "-f2-f1"}})["result"]
+        self.assertIn("serves %s, %s-f1, %s-f1-f1, %s-f1-f2, %s-f2" % ((ws,) * 5), r["content"][0]["text"])
+        r = self.call("tools/call", {"name": "coal_branch_commit", "arguments": {"child": ws + "-f1-f2"}})["result"]
+        self.assertIn("commit it there first (workspace_id=%s-f1)" % ws, r["content"][0]["text"])
+        # a call to the copy of a copy keeps the outer branch: it is not idle
+        aborted = threading.Event()
+        top.branch_abort = lambda: (setattr(top, "branch", None), aborted.set())
+        for m in top.family():
+            m.last_used = time.monotonic() - 100
+        grand.last_used = time.monotonic() + 1000
+        vmfork._watch_idle(top, top.branch, 0.4)
+        self.assertFalse(aborted.wait(1), "the branch was aborted while a copy of a copy was in use")
+        grand.last_used -= 2000
+        self.assertTrue(aborted.wait(10))
 
     def test_structured_diff_holds_the_diff(self):
         d = {"diff_sha256": "ab", "changes": [{"path": "a", "status": "modified"}], "unsupported": [], "diff": "--- a/a\n+++ b/a\n+new\n"}
@@ -303,7 +338,6 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(left, [])
 
     def test_background_job_does_not_hold_the_call(self):
-        import time
         t = time.time()
         err, text = self.c.tool("coal_run", command="sleep 20 & echo started", timeout_ms=10000)
         self.assertLess(time.time() - t, 5)
