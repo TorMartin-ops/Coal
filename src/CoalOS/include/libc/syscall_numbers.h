@@ -225,5 +225,7 @@
 #define SYS_CLOSE_RANGE      436
 #define SYS_FACCESSAT2       439
 #define SYS_FCHMODAT2        452
+#define SYS_RECVMMSG         299
+#define SYS_SENDMMSG         307
 
 #endif /* LIBC_SYSCALL_NUMBERS_H */

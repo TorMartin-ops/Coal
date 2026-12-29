@@ -35,7 +35,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 20 | writev | `sc_writev` |  |
 | 21 | access | `sc_access` |  |
 | 22 | pipe | `sc_pipe` |  |
-| 23 | select | `sc_select` | descriptors below 32 |
+| 23 | select | `sc_select` | descriptors below 1024 |
 | 24 | sched_yield | `sc_sched_yield` |  |
 | 25 | mremap | `sc_mremap` | private anonymous memory; growing may move the pages; `MREMAP_FIXED` is `ENOSYS` |
 | 26 | msync | `sc_msync` | argument checks only; nothing is shared file-backed |
@@ -186,8 +186,10 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 293 | pipe2 | `sc_pipe2` |  |
 | 295 | preadv | `sc_preadv` |  |
 | 296 | pwritev | `sc_pwritev` |  |
+| 299 | recvmmsg | `sc_recvmmsg` | the timeout is looked at after each message, as on Linux |
 | 302 | prlimit64 | `sc_prlimit64` | any process; 64-bit values |
 | 306 | syncfs | `sc_syncfs` |  |
+| 307 | sendmmsg | `sc_sendmmsg` |  |
 | 316 | renameat2 | `sc_renameat2` | RENAME_NOREPLACE and RENAME_EXCHANGE on tmpfs |
 | 318 | getrandom | `sc_getrandom` | RDRAND, else a TSC-seeded generator |
 | 326 | copy_file_range | `sc_copy_file_range` | in-kernel copy, same or different file systems |
@@ -211,12 +213,12 @@ Behaviour worth knowing:
   parent when the process exits, so the parent can read them from the zombie before it reaps it.
 - A process whose parent exits sends it `SIGCHLD` (ignored by default). A parent with a handler
   therefore wakes from `poll` with `EINTR` when a child dies.
-  the item at the next scan. Nesting an epoll in an epoll is `EINVAL`.
+  the item at the next scan. An epoll set in an epoll set works up to four levels deep; deeper, or in a loop, is `ELOOP`.
 - Signals: handlers, `sa_mask`, `SA_RESETHAND`, `SA_NODEFER`, `SA_RESTORER` and
   `SA_RESTART` work; delivery happens on return from system calls and interrupts.
   `SIGSTOP`/`SIGTSTP` have no effect (no job control stop).
 - `SA_RESTART`: `read`, `write`, `readv`, `writev`, `wait4`/`waitpid`, `accept4`, `sendto`,
-  `sendmsg`, `recvfrom` and `recvmsg` interrupted by such a handler are re-executed after
+  `sendmsg`, `sendmmsg`, `recvfrom`, `recvmsg` and `recvmmsg` interrupted by such a handler are re-executed after
   `sigreturn`; `poll`, `select`, `pselect6`, `nanosleep` and `connect` always
   return `EINTR`, as on Linux. Sockets with `SO_RCVTIMEO` restart with the full timeout.
 - The x87 and SSE state is per process (lazy switching); a signal frame carries it in
@@ -233,7 +235,7 @@ Behaviour worth knowing:
   sockets carried by each other is freed when a descriptor closes.
 - `rmdir` and `rename` over an open directory follow Linux: the open descriptor then sees an
   empty directory with `st_nlink` 0.
-- `select` and `pselect6` accept descriptors below 32 (`EBADF` above) and report only read,
+- `select` and `pselect6` accept descriptors below 1024 (`EINVAL` above) and report only read,
   write and error readiness like `poll`.
 - `statfs`/`fstatfs` report cluster counts for FAT, block counts for ext2 and tmpfs and a type for devfs/procfs.
   FAT cannot hold links, symbolic links, owners or arbitrary modes: `link` and `symlink` return `EPERM` there.
@@ -248,8 +250,9 @@ Behaviour worth knowing:
   any descriptor of the file) and open-file-description locks (`F_OFD_*`). Blocking requests detect deadlock
   (`EDEADLK`).
 - Networking: `127.0.0.0/8` and the own address are looped back without a NIC (interface `lo`,
-  16-packet queue, UDP overflow is dropped); a connected UDP socket sees `ECONNREFUSED` once
-  after an ICMP port unreachable.
+  32-packet queue, UDP overflow is dropped); a connected UDP socket sees `ECONNREFUSED` once
+  after an ICMP port unreachable. With `IP_RECVERR` an unconnected one does too, unreachable nets and hosts are errors as well, and
+  `recvmsg(MSG_ERRQUEUE)` gives the datagram, its destination and the ICMP error (`struct sock_extended_err`), at most 16 waiting.
 - `poll` asks each driver (tty, pipe, serial) for readiness and sleeps until an
   event or the timeout. Regular files are always ready.
 - `mmap` maps anonymous memory and regular files (shared and private, through the per-inode page cache described in ARCHITECTURE.md; `MAP_FIXED` included); `brk` grows the heap. `mprotect`

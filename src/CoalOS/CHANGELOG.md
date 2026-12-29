@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Host names work for Ubuntu's programs (glibc): `IP_RECVERR` with its error queue, `sendmmsg` and `recvmmsg` (`distro/dns`). A datagram made of
+  several buffers is sent and received whole; only the first buffer was. A connected UDP socket no longer hears strangers.
 - `sh -c -- COMMAND` works. glibc 2.38 and later run `system()` and `popen()` that way, so in Ubuntu's programs every one of them failed
   (`guest/sh_test`).
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory

@@ -7,6 +7,7 @@ the image key changes), and builds a FAT16 image from the base disk plus that tr
 tools/testkit/guest/distro; the guest runs it with the guest's bash, the test runs it again on the host and the two outputs must be
 identical. Scripts print nothing that varies (no dates, pids or absolute paths of the working directory).
 """
+import difflib
 import fcntl
 import glob
 import hashlib
@@ -38,7 +39,7 @@ PYTHON = ["python3.12"]
 GCC = ["gcc", "make", "size", "as", "ld", "touch"]
 NODE = ["node"]
 RUST_ROOT = os.path.realpath(os.path.expanduser("~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"))
-PROGRAMS = {"pystd": [], "bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"]}
+PROGRAMS = {"pystd": [], "bash": BASH, "coreutils": COREUTILS, "git": GIT, "gcc": GCC, "python": PYTHON, "node": NODE, "rust": ["cc", "ld.bfd"], "dns": ["getent"]}
 EXTRA = {"git": {"/usr/lib/git-core/git": "/usr/bin/git", "/usr/lib/git-core/git-upload-pack": "/usr/bin/git",
                  "/usr/lib/git-core/git-receive-pack": "/usr/bin/git"}}          # guest path -> host path: git runs itself by this name for upload-pack, receive-pack, ...
 
@@ -151,7 +152,9 @@ def _stamp_pycs(root, epoch):
                     f.write(struct.pack("<I", epoch & 0xFFFFFFFF))
 
 
+WANTS = {"dns": ("git", "getent")}
 NODE_GROUPS = ("bash", "coreutils", "node")
+DNS_GROUPS = ("bash", "coreutils", "git", "python", "pystd", "dns")
 RUST_GROUPS = ("bash", "coreutils", "gcc", "rust")
 
 
@@ -216,6 +219,14 @@ def _same_as_host(script):
     return check
 
 
+def _same_as_expected(name):
+    """For a workload the host cannot run as it is (w_dns.sh needs its own resolv.conf and port 53): the output Linux gave, kept beside the script."""
+    def check(text):
+        got, want = _block(text), _block(_script(name).decode())
+        return None if got is not None and got.split("\n") == want.split("\n") else "output differs from %s:\n    %s" % (name, "\n    ".join(l for l in difflib.unified_diff(want.splitlines(), (got or text).splitlines(), "linux", "coal", lineterm="")))
+    return check
+
+
 def tests():
     from .difftest_suites import Files
     out = []
@@ -225,6 +236,12 @@ def tests():
                                                         files=files, image=(lambda base: image(base, NODE_GROUPS, 320)) if name == "node" else (lambda base: image(base, RUST_GROUPS, 1200)) if name == "cargo" else image),
                         deterministic=True, cost_s=cost, tags=("guest", "distro") + (("long",) if name in ("meas", "scale") else ()), needs=("qemu", "e2fsprogs", "strip", "bash"),
                         expect=r"@@END", check=(lambda text: "RESULT " + " | ".join(l for l in text.splitlines() if "MEAS" in l)) if name in ("meas", "scale") else _same_as_host(script), count=re.compile(r"@@END (\d+)")))
+    for name, groups, mb, memory, cost in (("dns", DNS_GROUPS, 160, 256, 60),):
+        files = Files(lambda n=name: {"/d/w_%s.sh" % n: _script("w_%s.sh" % n)})
+        out.append(Test("distro", name, guest=GuestSpec(argv=["/usr/bin/bash", "/d/w_%s.sh" % name, "/tmp/w"], memory_mb=memory, budget_s=600,
+                                                        files=files, image=lambda base, g=groups, m=mb: image(base, g, m)),
+                        deterministic=True, cost_s=cost, tags=("guest", "distro"), needs=("qemu", "e2fsprogs", "strip", "bash") + WANTS.get(name, ()),
+                        expect=r"@@END", check=_same_as_expected("w_%s.expected" % name), count=re.compile(r"@@END (\d+)")))
     out.append(Test("distro", "context", cmd=["{py}", "tools/harness/distro_context_test.py", "--build-dir", "{build}"], cost_s=600,
                     tags=("distro", "host-io"), count=re.compile(r"^(ok) ", re.M), qemu=True, deterministic=True,
                     needs=("qemu", "cmake", "e2fsprogs", "strip", "git", "gcc"), env={}))

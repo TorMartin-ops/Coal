@@ -68,20 +68,42 @@ int sock_wait(struct sock *s, const sock_wait_t *w) {
 
 void sock_wake(struct sock *s) { drv_wake_all(&s->wq); }
 
-/* Port unreachable for a datagram we sent: a connected UDP socket to that peer sees ECONNREFUSED once. */
-void icmp_port_unreachable(const uint8_t *quoted, size_t len) {
+static void free_dgrams(struct dgram *d) {
+    while (d) {
+        struct dgram *next = d->next;
+        kfree(d);
+        d = next;
+    }
+}
+
+/* A destination that cannot be reached, for a datagram we sent. A closed port is an error for a connected UDP socket to that
+ * peer. With IP_RECVERR an unconnected socket sees it too, and an unreachable net or host is an error as well. */
+void icmp_unreachable(uint32_t offender, uint8_t code, const uint8_t *quoted, size_t len) {
+    static const uint8_t errs[] = { ENETUNREACH, EHOSTUNREACH, ENOPROTOOPT, ECONNREFUSED };      /* by ICMP code */
     size_t hl = len ? (quoted[0] & 0xFu) * 4u : 0;
 
-    if (hl < IP_HLEN || len < hl + 4 || quoted[9] != IPPROTO_UDP) return;
+    if (code >= sizeof(errs) || hl < IP_HLEN || len < hl + 8 || quoted[9] != IPPROTO_UDP) return;
     uint32_t peer = (uint32_t)quoted[16] << 24 | quoted[17] << 16 | quoted[18] << 8 | quoted[19];
     uint16_t lport = (uint16_t)(quoted[hl] << 8 | quoted[hl + 1]), rport = (uint16_t)(quoted[hl + 2] << 8 | quoted[hl + 3]);
 
     for (int i = 0; i < NET_MAX_SOCKS; i++) {
         struct sock *s = net_socks[i];
-        if (s && s->type == SOCK_DGRAM && s->connected && s->lport == lport && s->raddr == peer && s->rport == rport) {
-            s->err = ECONNREFUSED;
-            sock_wake(s);
+        if (!s || s->type != SOCK_DGRAM || s->lport != lport) continue;
+        if (s->connected ? s->raddr != peer || s->rport != rport : !s->recverr) continue;
+        if (!s->recverr && errs[code] != ECONNREFUSED) continue;
+        s->err = errs[code];
+        if (s->recverr && s->errq_n < DGRAM_QUEUE_MAX) {
+            size_t n = len - hl - 8;
+            struct dgram *d = kmalloc(sizeof(*d) + n), **tail = &s->errq;
+            if (d) {
+                *d = (struct dgram){ .src = peer, .sport = rport, .len = (uint16_t)n, .ee = { offender, errs[code], 3, code } };
+                memcpy(d->data, quoted + hl + 8, n);
+                while (*tail) tail = &(*tail)->next;
+                *tail = d;
+                s->errq_n++;
+            }
         }
+        sock_wake(s);
     }
 }
 
@@ -141,11 +163,8 @@ struct sock *sock_new(int type, int protocol) {
 void sock_free(struct sock *s) {
     for (int i = 0; i < NET_MAX_SOCKS; i++)
         if (net_socks[i] == s) net_socks[i] = NULL;
-    while (s->rxq) {
-        struct dgram *d = s->rxq;
-        s->rxq = d->next;
-        kfree(d);
-    }
+    free_dgrams(s->rxq);
+    free_dgrams(s->errq);
     kfree(s);
 }
 
@@ -229,7 +248,7 @@ int sock_bind(struct sock *s, uint32_t addr, uint16_t port) {
             struct sock *o = net_socks[i];
             if (o && o != s && o->type == s->type && o->lport == port && !(s->reuse && !o->listening)) rc = -EADDRINUSE;
         }
-        if (!rc) s->lport = port;
+        if (!rc) { s->lport = port; s->port_bound = true; }
     }
     if (!rc) s->laddr = addr;
     local_irq_restore(irq);
@@ -334,6 +353,15 @@ int sock_connect(struct sock *s, uint32_t addr, uint16_t port) {
     return rc;
 }
 
+void sock_disconnect(struct sock *s) {
+    uintptr_t irq = local_irq_save();
+    s->connected = false;
+    s->raddr = 0;
+    s->rport = 0;
+    if (!s->port_bound) s->lport = 0;                   /* the next send picks a port again */
+    local_irq_restore(irq);
+}
+
 static ssize_t send_stream(struct sock *s, const uint8_t *buf, size_t len, int flags) {
     uintptr_t irq = local_irq_save();
     sock_wait_t w;
@@ -428,6 +456,7 @@ ssize_t sock_recv(struct sock *s, void *buf, size_t len, int flags, struct socka
             struct dgram *d = s->rxq;
             rc = d->len < len ? d->len : (ssize_t)len;
             memcpy(buf, d->data, (size_t)rc);
+            if (flags & MSG_TRUNC) rc = d->len;
             fill_from(from, d->src, d->sport);
             if (!(flags & MSG_PEEK)) {
                 s->rxq = d->next;
@@ -437,6 +466,23 @@ ssize_t sock_recv(struct sock *s, void *buf, size_t len, int flags, struct socka
         }
     }
     local_irq_restore(irq);
+    return rc;
+}
+
+ssize_t sock_recv_err(struct sock *s, void *buf, size_t len, struct sockaddr_in *to, struct sock_icmp_err *ee) {
+    uintptr_t irq = local_irq_save();
+    struct dgram *d = s->errq;
+
+    if (!d) { local_irq_restore(irq); return -EAGAIN; }
+    s->errq = d->next;
+    s->errq_n--;
+    s->err = s->errq ? s->errq->ee.err : 0;             /* the pending error follows the queue */
+    local_irq_restore(irq);
+    ssize_t rc = d->len;
+    memcpy(buf, d->data, d->len < len ? d->len : len);
+    fill_from(to, d->src, d->sport);
+    *ee = d->ee;
+    kfree(d);
     return rc;
 }
 
@@ -487,6 +533,14 @@ int sock_setopt(struct sock *s, int level, int name, const void *val, size_t len
         if (s->tcp) tcp_set_nodelay(s->tcp, s->nodelay);
         local_irq_restore(irq);
         return 0;
+    } else if (level == IPPROTO_IP && name == IP_RECVERR && !s->ops) {
+        uintptr_t irq = local_irq_save();
+        struct dgram *old = NULL;
+        s->recverr = len >= sizeof(int32_t) ? v != 0 : len && *(const uint8_t *)val;
+        if (!s->recverr) { old = s->errq; s->errq = NULL; s->errq_n = 0; }
+        local_irq_restore(irq);
+        free_dgrams(old);
+        return 0;
     }
     return -ENOPROTOOPT;
 }
@@ -499,6 +553,12 @@ int sock_getopt(struct sock *s, int level, int name, void *val, size_t *len) {
         if (*len < sizeof(v)) return -EINVAL;
         memcpy(val, &v, sizeof(v));
         *len = sizeof(v);
+        return 0;
+    }
+    if (level == IPPROTO_IP && name == IP_RECVERR && !s->ops) {
+        v = s->recverr;
+        *len = *len >= sizeof(v) ? sizeof(v) : *len ? 1 : 0;       /* a short buffer gets one byte, as on Linux */
+        memcpy(val, &v, *len);
         return 0;
     }
     if (level != SOL_SOCKET) return -ENOPROTOOPT;
@@ -581,7 +641,7 @@ static uint32_t sockfs_poll(vnode_t *v) {
     uint32_t ev = 0;
 
     if (s->type != SOCK_STREAM) {
-        ev = POLLOUT | (s->rxq ? POLLIN : 0) | (s->err ? POLLERR : 0);
+        ev = POLLOUT | (s->rxq ? POLLIN : 0) | (s->err || s->errq ? POLLERR : 0);
     } else if (s->listening) {
         ev = s->acc_n ? POLLIN : 0;
     } else if (!s->tcp) {

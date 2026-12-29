@@ -252,6 +252,8 @@ DECL(sc_sendto(uint32_t, uintptr_t, size_t, uint32_t, uintptr_t, uint32_t))
 DECL(sc_sendmsg(uint32_t, uintptr_t, uint32_t))
 DECL(sc_recvfrom(uint32_t, uintptr_t, size_t, uint32_t, uintptr_t, uintptr_t))
 DECL(sc_recvmsg(uint32_t, uintptr_t, uint32_t))
+DECL(sc_sendmmsg(uint32_t, uintptr_t, uint32_t, uint32_t))
+DECL(sc_recvmmsg(uint32_t, uintptr_t, uint32_t, uint32_t, uintptr_t))
 DECL(sc_shutdown(uint32_t, uint32_t))
 
 

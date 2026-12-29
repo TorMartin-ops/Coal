@@ -1,0 +1,29 @@
+@@BEGIN
+== getent
+127.0.0.1       a.test
+rc 0
+127.0.0.5       DGRAM  
+127.0.0.5       RAW    
+127.0.0.5       STREAM two.test
+127.0.0.6       DGRAM  
+127.0.0.6       RAW    
+127.0.0.6       STREAM 
+rc 0
+127.0.0.1       STREAM a.test
+127.0.0.1       DGRAM  
+127.0.0.1       RAW    
+rc 0
+rc 2
+== python
+inet a.test [('AF_INET', '127.0.0.1')]
+unspec a.test [('AF_INET', '127.0.0.1')]
+unspec two.test [('AF_INET', '127.0.0.5'), ('AF_INET', '127.0.0.6')]
+unspec nx.test gaierror -2
+over tcp 59
+reverse nine.test
+http b'hello a.test:8080'
+== git
+1234567890123456789012345678901234567890	HEAD
+1234567890123456789012345678901234567890	refs/heads/main
+rc 0
+@@END 15

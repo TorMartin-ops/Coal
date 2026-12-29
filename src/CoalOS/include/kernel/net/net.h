@@ -87,8 +87,8 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
 /** Retransmits what is overdue. Returns the milliseconds until it has work again, 0 if no timer is armed. */
 uint32_t tcp_tick(void);
 void icmp_deliver(const uint8_t *ip_packet, size_t len);   /* to raw sockets */
-/** An ICMP port unreachable arrived; quoted is the IP header and first 8 bytes of our datagram. */
-void icmp_port_unreachable(const uint8_t *quoted, size_t len);
+/** An ICMP destination unreachable arrived from offender; quoted is our datagram from its IP header on, at least 8 bytes past it. */
+void icmp_unreachable(uint32_t offender, uint8_t code, const uint8_t *quoted, size_t len);
 
 /* DHCP client (UDP port 68). */
 void dhcp_start(void);

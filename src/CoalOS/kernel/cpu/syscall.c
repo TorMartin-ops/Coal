@@ -71,6 +71,8 @@ static const syscall_fn_t syscall_table[NR_SYSCALLS] = {
     [SYS_RECVFROM]          = SC(sc_recvfrom),
     [SYS_SENDMSG]           = SC(sc_sendmsg),
     [SYS_RECVMSG]           = SC(sc_recvmsg),
+    [SYS_SENDMMSG]          = SC(sc_sendmmsg),
+    [SYS_RECVMMSG]          = SC(sc_recvmmsg),
     [SYS_SHUTDOWN]          = SC(sc_shutdown),
     [SYS_BIND]              = SC(sc_bind),
     [SYS_LISTEN]            = SC(sc_listen),
@@ -255,6 +257,7 @@ static bool restartable(uint32_t nr) {
     switch (nr) {
     case SYS_READ: case SYS_WRITE: case SYS_READV: case SYS_WRITEV: case SYS_WAIT4:
     case SYS_ACCEPT: case SYS_ACCEPT4: case SYS_SENDTO: case SYS_SENDMSG: case SYS_RECVFROM: case SYS_RECVMSG:
+    case SYS_SENDMMSG: case SYS_RECVMMSG:
         return true;
     default:
         return false;
