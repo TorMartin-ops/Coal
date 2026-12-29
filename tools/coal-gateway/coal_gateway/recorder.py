@@ -22,7 +22,7 @@ import tempfile
 import time
 
 from .errors import ToolError
-from .machine import one_cpu_for_recording
+from .machine import one_cpu_for_recording, qemu_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "tools", "testkit"))
@@ -422,7 +422,7 @@ class Session:
         from .transport import make_pipe_link
         pipe_fds = make_pipe_link(os.path.join(self.dir, "link")) if self.mode == "record" else None
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=open(os.path.join(self.dir, "qemu.out"), "w"),
-                                     stderr=subprocess.STDOUT, start_new_session=True)
+                                     stderr=subprocess.STDOUT, start_new_session=True, env=qemu_env())
         sock = os.path.join(self.dir, "link.sock")
         end = time.monotonic() + 30
         while pipe_fds is None and not os.path.exists(sock) and time.monotonic() < end:
@@ -759,7 +759,7 @@ def _replay_once(args, rep, snap):
     REPLAY_STALL_S seconds is killed and tried again."""
     with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                             start_new_session=True, preexec_fn=_on_one_cpu())
+                             start_new_session=True, preexec_fn=_on_one_cpu(), env=qemu_env())
     sock = os.path.join(rep, "qmp.sock")
     try:
         if snap and not _cont(sock, p):

@@ -396,7 +396,8 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
         slot.release()
         return GuestResult("CRASH", "qemu-system-x86_64 is not installed", workdir=workdir)
     prefix = ["setpriv", "--pdeathsig", "KILL"] if shutil.which("setpriv") else []
-    env = dict(os.environ, TMPDIR=workdir)         # the snapshot overlay lives and dies in the run directory
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "QEMU_MODULE_DIR") if k in os.environ}   # not our secrets
+    env["TMPDIR"] = workdir                        # the snapshot overlay lives and dies in the run directory
     serial = os.path.join(workdir, "serial.log")
     open(serial, "w").close()
     t0 = time.monotonic()

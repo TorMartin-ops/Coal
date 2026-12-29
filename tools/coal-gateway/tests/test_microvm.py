@@ -16,8 +16,9 @@ from coal_gateway.errors import ToolError  # noqa: E402
 from coal_gateway.machine import Machine  # noqa: E402
 
 STUB = """#!%s
-import json, os, re, sys
+import json, os, re, resource, sys
 json.dump(sys.argv, open(%r, "w"))
+json.dump([dict(os.environ), resource.getrlimit(resource.RLIMIT_CORE)], open(%r, "w"))
 json.dump([re.findall(r"THP_enabled:\\s*(\\d)", open("/proc/self/status").read()), os.environ.get("LD_PRELOAD"), os.environ.get("COAL_TRIM_MS")], open(%r, "w"))
 sys.exit(3)
 """
@@ -53,7 +54,7 @@ class StubQemu(unittest.TestCase):
     def stub(self, name):
         path = os.path.join(self.dir, name)
         with open(path, "w") as f:
-            f.write(STUB % (sys.executable, self.argv, self.argv + ".state"))
+            f.write(STUB % (sys.executable, self.argv, self.argv + ".env", self.argv + ".state"))
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
     def started(self, m=None, **kw):
@@ -95,6 +96,17 @@ class Microvm(StubQemu):
                 self.assertTrue(machine_mod.why_not_microvm(m.virtio))
                 _, argv = self.started(m)
                 self.assertNotIn("microvm,", " ".join(argv))
+
+    def test_qemu_does_not_get_the_gateways_secrets(self):
+        for name in ("qemu-system-x86_64", "qemu-system-x86_64-microvm"):          # without and with the shim's variables
+            with mock.patch.dict(os.environ, {"CANARY_API_KEY": "1", "TMPDIR": self.dir}), \
+                    mock.patch.object(machine_mod, "qemu_binary", lambda micro, kvm, n=name: os.path.join(self.dir, n)):
+                self.stub(name)
+                self.started()
+            with open(self.argv + ".env") as f:
+                env, core = json.load(f)
+            self.assertNotIn("CANARY_API_KEY", env)
+            self.assertEqual((env["PATH"], env["HOME"], env["TMPDIR"], core), (os.environ["PATH"], self.dir, self.dir, [0, 0]))
 
     def test_the_disk_format_is_never_guessed(self):
         """The guest writes the disk: a header it left there must not turn the raw image into one that names other files."""

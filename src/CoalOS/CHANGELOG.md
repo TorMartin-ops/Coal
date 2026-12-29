@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- QEMU gets a few named variables of the gateway's environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `LD_LIBRARY_PATH`, `QEMU_MODULE_DIR`), not
+  the API keys an MCP client may have there, and leaves no core dump.
 - Without virtio devices the ATA disk is opened as a raw image; QEMU guessed the format from bytes that the guest can write.
 - Gateway: a message from the guest that cannot be handled ends the link with a reason; calls no longer wait for their timeout. The transfer and frame
   sizes agentd announces are kept within bounds.
