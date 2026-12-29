@@ -1,6 +1,6 @@
 # Verdicts that can be computed again
 
-`coal verdict` runs a test command on a source tree in a fresh guest and writes a receipt, a JSON file of 1.2 to 2.1 KB. Somebody else runs
+`coal verdict` runs a test command on a source tree in a fresh guest and writes a receipt, a JSON file of 1.1 to 1.8 KB in our runs (a long command makes it longer). Somebody else runs
 `coal verify` with that file, *their own* copy of the sources and *their own* build of Coal, and gets the same output, exit code and
 instruction count, or the name of the field that differs. `coal why` asks the next question: which change, seed, start time or variable flips the verdict?
 
@@ -14,7 +14,7 @@ cmake -S src/CoalOS -B build && cmake --build build
 sh tools/coal-gateway/examples/verdict_demo.sh
 ```
 
-The demo takes 26 s on a 2-core host with the images in place (the first run also builds an image, and downloads Python once). It makes
+The demo takes 27 s on a 2-core host with the images in place (the first run also builds an image, and downloads Python once). It makes
 a repository with a commit that breaks a test, writes a receipt for both commits, checks it from a clone, edits it and is caught, and finds the one
 changed block of four that broke the test.
 
@@ -104,12 +104,14 @@ exceptions, `not ok`, Go's `--- FAIL`, compiler errors; addresses are removed). 
 
 - messages that change with the seed or with every change: only the names of the failed tests and the kinds of errors are compared;
 - an output without any such line: only the exit status is compared, and the answer begins with `UNCERTAIN`;
+- several tests fail and the runs are used up, or nothing gets smaller: every change that is left is tried alone, and the first one that gives *some* of the failures and no other is the answer. It begins with
+  `UNCERTAIN (gives only some of the failures ...)`. A quarter of the runs (100 by default) is kept for this. To find the other causes, run it again with one failing test;
 - no part of the difference gives this failure: `NOTHING WAS NARROWED DOWN`, and all of it is listed.
 
 Two more questions are asked at the end: does the failing side pass *without* the set, and does the answer hold under three other seeds? If not, or if the runs were used up, the answer begins with
 `UNCERTAIN` and the reason. The last lines of both failures are printed one after the other: **compare them**. The answer is a set of changes that is enough
 for this failure on the passing side, not a proof of what is wrong with the code. A renamed file counts as one deleted and one added file, and the added one as one block, so the answer can be a whole file.
-A file with thousands of changed blocks takes long before the first run (10,000 blocks: 16 s).
+A file with thousands of changed blocks takes long before the first run (10,000 blocks: 27 s).
 
 **One side** (`--fails` alone). One setting at a time is changed: ten seeds, five start times (late evening, month end, year end, leap day) and the variables you name. When the clock matters,
 the start time at which the verdict changes is searched to a minute. The program reads its clock some guest seconds after the start, so the text gives both numbers.
@@ -147,36 +149,36 @@ from PID 1's memory, which Coal's kernel prevents, so on Linux a hostile test ca
 
 ## Measured
 
-29 December 2026, one host (2 cores, shared with other builds), QEMU 8.2.2, Coal and a small Linux 6.8 (`tinyconfig` plus what the programs need, built
-by hand). The project has six pytest tests with sqlite, files, threads and a child process. The Linux rows are from a manual run and are not part of the test kit. All rows but
-that of the receipts are from before `coal why` compared error messages, which adds up to one run per search.
+29 and 30 December 2026, one host (2 cores, shared with other builds), QEMU 8.2.2, Coal and a small Linux 6.8 (`tinyconfig` plus what the programs need, built
+by hand). The project has six pytest tests with sqlite, files, threads and a child process. The Linux column is from a manual run and is not part of the test kit. Seconds do not
+include the wait for other guests.
 
 | | Coal | Linux small |
 |---|---|---|
 | The same case, run again and again: distinct results (output with random numbers, addresses and clocks; exit code; instruction count) | 1 in 20 runs | 1 in 10 runs |
 | The same with two busy loops on the host | 5 of 5 equal to the idle runs | not run |
-| One pytest verdict, image and boot included | 4.2 to 4.3 s | 6.8 to 7.0 s |
-| Its guest instructions (failing side) | 884 M | 908 M |
-| Receipt with one verdict, with two (another small project, in the present format) | 1174, 1753 bytes | not measured |
-| `verify` of a receipt with two verdicts | 8.2 s | 13.9 s |
-| Which of 3 changed files breaks pytest, controls included | 13 runs, 54 s | 13 runs, 97 s |
-| A test that fails after 23:00 (3 seeds, 3 start times, a variable, search to a minute) | 22 runs, 21 s | 22 runs, 61 s |
-| A test that fails for some seeds (12 seeds, 3 start times, a variable) | 15 runs, 11 s | 15 runs, 39 s |
+| One pytest verdict, image and boot included | 3.6 to 3.8 s | 6.5 to 6.8 s |
+| Its guest instructions (failing side) | 885 M | 907 M |
+| Receipt with one verdict, with two | 1168, 1744 bytes | 1108, 1684 bytes |
+| `verify` of a receipt with two verdicts | 7.1 s | 13.5 s |
+| Which of 3 changed files breaks pytest, controls included | 14 runs, 49 s | 14 runs, 93 s |
+| A test that fails after 23:00 (3 seeds, 3 start times, a variable, search to a minute) | 20 runs, 12 s | 20 runs, 44 s |
+| A test that fails for some seeds (12 seeds, 3 start times, a variable) | 16 runs, 9 s | 19 runs, 42 s |
 
 Of a verdict's time, power-on to a finished `true` is 0.25 s; the rest is Python and pytest. A snapshot after boot could save at most that, so there is none.
 All runs were on one host: the same bits on another CPU model are expected (TCG emulates its own) but **have not been tested**, and neither has another QEMU version.
 
-`coal why` on real projects, each with its own test suite: the failing side is the older source with the newer tests, or the newer source with a known bug put back. One host, 29 December 2026.
+`coal why` on real projects, each with its own test suite: the failing side is the older source with the newer tests, or the newer source with a known bug put back. Default limit of 100 runs, one host.
 
 | Project | Answer | Runs |
 |---|---|---|
 | toolz 0.11.2 -> 0.12.1, bug #387 put back, 16 changed files | the block with the bug; no doubt stated | 21 |
 | Markdown 3.5.2 / 3.6, 19 files | the changed blocks of `abbr` and `toc` that give the same four failures; `UNCERTAIN`, because the old `toc` fails in other ways without them | 62 |
-| freezegun 1.4.0 / 1.5.1, 12 files | the two lines that give the same four failures; `UNCERTAIN`, because one of the four tests still fails without them (not looked into) | 21 |
+| freezegun 1.4.0 / 1.5.1, 12 files | the two lines that give the same four failures; `UNCERTAIN`, rightly: a third block is a cause of its own for one of the four tests, which the first block hides | 21 |
 | inflection 0.4.0 -> 0.5.1, a bug put back, 9 files | the right file, all 426 lines of it, because the file was renamed; `UNCERTAIN` | 15 |
-| cachetools 5.0.0 / 5.3.3, 16 files, 18 failing tests | 36 of 38 changed blocks in two files: they give the same failure, but that is **no useful answer**; `UNCERTAIN`, the runs were used up | 120 |
+| cachetools 5.0.0 / 5.3.3, 16 files, 18 failing tests | one block of `__init__.py`, which removes `cache`, `cache_key`, `cache_lock` and `cache_clear` from `cachedmethod`: 4 of the 18 failures and no other; `UNCERTAIN`, the other 14 are not explained | 89 |
 
-So one of five gave a single cause without a doubt. Two versions that differ in many features have many causes, and the answer is then long.
+So one of five gave a single cause without a doubt. Two versions that differ in many features have many causes, and the answer is then long or covers only a part.
 
 Tests: `smoke/verdict_demo`, `replay/verdict` (planted causes: one of 12 files, one of 6 blocks, two blocks and two variables that only flip together, a wrong constant beside a renamed function, a clock, a seed, and a
 variable that must not be blamed; edited receipts), `replay/verdict_elsewhere` (two builds) and `unit/gateway_verdict`.
