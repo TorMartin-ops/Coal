@@ -10,8 +10,10 @@ import contextlib
 import os
 import socket
 import stat
+from types import SimpleNamespace
 
 from .context import denied, why_not_written
+from .context_write import _open_parent
 from .errors import ToolError
 
 
@@ -80,23 +82,29 @@ def host_output(path, overwrite=False):
     if why:
         raise ToolError("%s: %s" % (path, why))
     mode = _existing(path, overwrite)
-    target = os.path.join(root, rel)                                 # what was checked, without the links of `path`
-    tmp = os.path.join(os.path.dirname(target), ".coal-%d-%s.tmp" % (os.getpid(), os.urandom(4).hex()))
+    tmp, dfd = ".coal-%d-%s.tmp" % (os.getpid(), os.urandom(4).hex()), None
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        # the directory that was checked: one swapped for a link since then is refused, and everything below goes through it
+        dfd, name = _open_parent(SimpleNamespace(root=root), rel, rel.split("/"), create=False)
+        if dfd is None:
+            raise ToolError("cannot write host file: the directory of %s does not exist" % path)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
         try:
             with os.fdopen(fd, "wb") as f:
                 if mode is not None:
                     os.fchmod(fd, mode)
                 yield f
             if mode is None:
-                os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))       # fails if anything appeared meanwhile
-            os.replace(tmp, target)
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dfd))       # fails if anything appeared meanwhile
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         finally:
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(tmp)
+                os.unlink(tmp, dir_fd=dfd)
     except OSError as e:
         raise ToolError("cannot write host file: %s" % e)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
 
 
 # ---- downloads --------------------------------------------------------------------------------------------------------

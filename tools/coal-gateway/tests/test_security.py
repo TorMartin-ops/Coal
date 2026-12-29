@@ -168,6 +168,27 @@ class HostFiles(unittest.TestCase):
             self.assertEqual(f.read(), b"mine")
         self.assertEqual(sorted(os.listdir(self.root)), [".ssh", "out.bin"])
 
+    def test_a_directory_swapped_for_a_link_after_the_check(self):
+        """By another program that may write in the root. The bytes stay out of the place the link names."""
+        inside, outside = os.path.join(self.root, "d"), os.path.join(self.t, "outside")
+        os.makedirs(outside)
+
+        def swap(path, overwrite):
+            os.rename(inside, inside + ".old")
+            os.symlink(outside, inside)
+        os.mkdir(inside)
+        with mock.patch.object(hostfiles, "_existing", swap), self.assertRaisesRegex(ToolError, "d is a symlink"):
+            self.save(os.path.join(inside, "x"))
+        os.unlink(inside)
+        os.mkdir(inside)
+        with self.assertRaises(RuntimeError), hostfiles.host_output(os.path.join(inside, "x")):       # during the save
+            os.rmdir(inside + ".old")
+            swap(None, None)
+            raise RuntimeError
+        self.assertEqual((os.listdir(outside), os.listdir(inside + ".old")), ([], []))
+        with self.assertRaisesRegex(ToolError, "does not exist"):
+            self.save(os.path.join(self.root, "none", "x"))
+
     def test_a_save_that_fails_leaves_what_was_there(self):
         class Dies(FakeAgent):
             def request(self, op, timeout=None, **kw):
