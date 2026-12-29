@@ -121,7 +121,7 @@ def causes(build):
         check("%s: %s" % (name, " and ".join(want)), got == want and r["minimal"] and r["undo_passes"] and r["holds"] == r["of_seeds"] and
               [c.get("blocks") for c in r["changes"]] == (blocks or [None] * len(want)) and all(c["of_blocks"] == 6 for c in r["changes"] if blocks), r["changes"])
         check("%s: at most 40 runs" % name, r["runs"] <= 40, r["runs"])
-        print("   %s: %d runs, %.1f s" % (name, r["runs"], r["host_s"]), file=sys.stderr)
+        print("   %s: %d runs" % (name, r["runs"]), flush=True)
         return "".join(c.get("diff", "") for c in r["changes"])
 
     good = dict(TWELVE, **{"check.py": ALL_SUM})
@@ -141,7 +141,7 @@ def causes(build):
 
     def probe(name, text, seeds=(1,), env=None, clocks=()):
         r = cause.probe(guest, tree({"check.py": text}), case, seeds, clocks, env)
-        print("   %s: %d runs, %.1f s" % (name, r["runs"], r["host_s"]), file=sys.stderr)
+        print("   %s: %d runs" % (name, r["runs"]), flush=True)
         return {a["name"]: a for a in r["axes"]}, r
     clocks = ["2026-01-01T%s" % t for t in ("12:00:00", "22:00:00", "23:30:00")]
     a, r = probe("a test that fails after 23:00", CLOCK_TEST, (1, 2, 3), {"LABEL": ["x"]}, clocks)
