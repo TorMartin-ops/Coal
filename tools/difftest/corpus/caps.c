@@ -154,6 +154,16 @@ int main(int argc, char **argv) {
           R("prctl(AMBIENT, bad argument)", K(SYS_prctl, AMBIENT, 4, 1, 0, 0));
           K(SYS_execve, self, av, 0));
 
+    /* no_new_privs: execve gives nothing back that was given up */
+#define NNP() R("prctl(SET_NO_NEW_PRIVS)", K(SYS_prctl, 38, 1, 0, 0, 0))
+    CHILD(set(0, 0, 0); K(SYS_execve, self, av, 0));
+    CHILD(set(0, 0, 0); NNP(); K(SYS_execve, self, av, 0));
+    CHILD(set(full & ~(BIT(CHOWN) | BIT(KILL)), full & ~(BIT(CHOWN) | BIT(KILL)), 0); NNP(); full &= ~(BIT(CHOWN) | BIT(KILL));
+          snprintf(hex, sizeof hex, "%llx", full); K(SYS_execve, self, av, 0));
+    CHILD(set(0, full, 0); NNP(); K(SYS_execve, self, av, 0));
+    CHILD(set(BIT(KILL), BIT(KILL), BIT(KILL)); NNP(); K(SYS_execve, self, av, 0));
+    CHILD(NNP(); K(SYS_execve, self, av, 0));
+
     /* the effective set decides, not the uid */
     scratch("caps");
     K(SYS_close, K(SYS_open, "mine", O_CREAT | O_WRONLY, 0600));

@@ -56,7 +56,9 @@ void cred_exec(pcb_t *p) {
 
     p->uid[2] = p->uid[1];
     p->gid[2] = p->gid[1];
-    c->permitted = (root || p->uid[0] == 0 ? c->bounding | c->inheritable : 0) | c->ambient;
+    uint64_t gain = root || p->uid[0] == 0 ? c->bounding | c->inheritable : 0;
+    if (p->no_new_privs) gain &= c->permitted;                  /* what was given up stays given up */
+    c->permitted = gain | c->ambient;
     c->effective = root ? c->permitted : c->ambient;
     c->keep = false;
 }
