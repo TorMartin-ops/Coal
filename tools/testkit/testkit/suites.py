@@ -257,6 +257,9 @@ def replay_tests():
             # verdicts that repeat bit for bit, receipts checked and forged, planted causes found (no recording: every run is plain icount)
             host("replay", "verdict", ["tools/harness/verdict_test.py", "--build-dir", "{build}"], 200, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu", "e2fsprogs", "strip"), count=re.compile(r"^(ok) ", re.M)),
+            # the same sources built once more in another directory: the same kernel and disk, and a receipt from one build holds in the other
+            host("replay", "verdict_elsewhere", ["tools/harness/verdict_elsewhere_test.py", "--build-dir", "{build}"], 120, tags=("replay",),
+                 qemu=True, deterministic=True, needs=("qemu", "e2fsprogs", "strip", "git"), count=re.compile(r"^(ok) ", re.M)),
             # the same recordings with three busy-loop processes on the host: they must replay all the same
             host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/session_load_test.py",
                                              "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),
@@ -369,7 +372,7 @@ def all_suites():
                 "tools/harness/branch_test.py", "tools/harness/under_load.py", "tools/harness/session_load_test.py", "tools/harness/mcp_fork_test.py",
                 "tools/coal-gateway/coal_gateway/transport.py", "tools/harness/context_test.py", "tools/coal-gateway/coal_gateway/context.py",
                 "tools/coal", "tools/coal-gateway/coal_gateway/verdict.py", "tools/coal-gateway/coal_gateway/cause.py", "tools/coal-gateway/coal_gateway/trees.py",
-                "tools/harness/verdict_test.py", SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
+                "tools/harness/verdict_test.py", "tools/harness/verdict_elsewhere_test.py", SRC + "/kernel/drivers/timer", SRC + "/userspace/agentd"),
                replay_tests()),
          Suite("conformance", "shell-level corpus: every category in a guest, compared with the Linux expectations; network cases host-driven",
                ("conformance",), ("tools/harness", SRC + "/userspace/coalbox", SRC + "/userspace/sh", "tools/testkit/baselines"),

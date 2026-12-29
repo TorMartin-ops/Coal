@@ -32,7 +32,7 @@ WHEELS = {      # pure-python, installed by unpacking: the guest has no pip
     "iniconfig-2.0.0-py3-none-any.whl": "b6a85871a79d2e3b22d2d1b94ac2824226a63c6b741c88f7ae975f18b6778374",
     "packaging-24.2-py3-none-any.whl": "09abb1bccd265c01f4a3aa3f7a7db064b36514d2cba19a2f694fe6150451a759",
 }
-RECIPE = 3      # bump when the trimming or layout below changes
+RECIPE = 4      # bump when the trimming or layout below changes
 DROP = ("test", "tests", "idlelib", "tkinter", "turtledemo", "lib2to3", "ensurepip", "pydoc_data", "site-packages",
         "config-3.12-x86_64-linux-gnu", "__pycache__", "venv", "distutils")
 DROP_FILES = ("turtle.py", "pydoc.py", "this.py", "antigravity.py")
@@ -109,6 +109,9 @@ def _tree():
     subprocess.run([py, "-I", "-m", "compileall", "-q", "-b", "--invalidation-mode", "unchecked-hash", "-j", "0", "-d", "/py/lib/python3.12", lib],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for root, dirs, files in os.walk(lib):                  # sourceless: keep only the .pyc files (and the license)
+        if "__pycache__" in dirs:                           # what compileall itself imported: holds the time of the unpacking, so it
+            shutil.rmtree(os.path.join(root, "__pycache__"))        # differed from one machine to the next
+            dirs.remove("__pycache__")
         for f in files:
             if not f.endswith(".pyc") and f != "LICENSE.txt":
                 os.unlink(os.path.join(root, f))

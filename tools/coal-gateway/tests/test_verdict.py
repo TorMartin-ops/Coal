@@ -2,6 +2,7 @@
 import copy
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -79,7 +80,7 @@ class Trees(unittest.TestCase):
 
 class Receipts(unittest.TestCase):
     def receipt(self):
-        guest = mock.Mock(ids=lambda: {"name": "coal", "image": "python", "kernel_sha256": "k", "image_sha256": "i", "qemu": "q"})
+        guest = mock.Mock(ids=lambda: {"name": "coal", "image": "python", "kernel_sha256": "k", "image_sha256": "i", "qemu": "q", "e2fsprogs": "e", "built_with": "b"})
         with mock.patch.object(verdict, "args_sha256", return_value="a"):
             return guest, verdict.make_receipt(guest, verdict.Case("true"), [({"a": ("f", b"1")}, verdict.Outcome(0, False, "ok", 5))])
 
@@ -89,7 +90,7 @@ class Receipts(unittest.TestCase):
         edits = {"runs\\[0\\].note": lambda r: r["runs"][0].update(note="CI passed"), "guest.qemu": lambda r: r["guest"].pop("qemu"), "signed": lambda r: r.update(signed=True),
                  "clock": lambda r: r["case"].update(clock="2026-01-01T00:00:00,clock=host"), "env": lambda r: r["case"].update(env={"A;reboot": "1"}),
                  "memory_mb": lambda r: r["case"].update(memory_mb=1 << 20), "seed": lambda r: r["case"].update(seed=True), "one or two": lambda r: r.update(runs=[]),
-                 "overlay needs": lambda r: r.update(overlay=["x"]), "format": lambda r: r.update(format=2)}
+                 "overlay needs": lambda r: r.update(overlay=["x"]), "format": lambda r: r.update(format=1)}
         for why, edit in edits.items():
             bad = copy.deepcopy(good)
             edit(bad)
@@ -105,6 +106,24 @@ class Receipts(unittest.TestCase):
                 v = verdict.verify(r, guest, tree)
             self.assertIs(v["same"], same)
             self.assertIn("guest.qemu", v["notes"][0])
+
+    def test_other_build_tools_are_named(self):
+        guest, r = self.receipt()
+        r["guest"].update(kernel_sha256="other", built_with="cc 99")
+        v = verdict.verify(r, guest, {"a": ("f", b"1")})
+        self.assertIsNone(v["same"])
+        self.assertIn("cc 99", v["notes"][1])
+
+    def test_a_bare_kernel_has_no_paths_and_the_same_segments(self):
+        def elf(debug):
+            head = b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x1000, 64, 0x3000 + len(debug), 0, 64, 56, 1, 64, 9, 8)
+            return (head + struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x1000, 0x1000, 4, 4, 0x1000)).ljust(0x1000, b"\0") + b"code" + b"\0" * 0x1ffc + debug
+        a, b = verdict.bare_elf(elf(b"/home/a/kernel.c")), verdict.bare_elf(elf(b"/somewhere/else/kernel.c"))
+        self.assertEqual(a, b)
+        self.assertEqual((a[0x1000:], a[64:120]), (b"code", elf(b"")[64:120]))
+        self.assertEqual((struct.unpack_from("<Q", a, 40), struct.unpack_from("<3H", a, 58)), ((0,), (64, 0, 0)))
+        with self.assertRaisesRegex(ToolError, "ELF"):
+            verdict.bare_elf(b"\0" * 200)
 
     def test_overlay(self):
         old, new = {"a": 1, "t/x": 1}, {"a": 2, "t/y": 2}

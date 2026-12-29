@@ -35,8 +35,12 @@ else()
 endif()
 option(COAL_DEBUG_KERNEL "Build the kernel with sanitizers and debug checks" ${COAL_DEBUG_DEFAULT})
 
+# __FILE__ is a path in the source tree, not on this machine: the same sources give the same kernel text and the same disk in any
+# directory (replay/verdict_elsewhere builds in two). Debug information keeps the real paths; the verdict tools leave it out.
+set(REPRODUCIBLE_FLAGS -fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=)
+
 set(FREESTANDING_FLAGS
-    -m64 -mcmodel=kernel -ffreestanding -nostdinc -fno-builtin
+    ${REPRODUCIBLE_FLAGS} -m64 -mcmodel=kernel -ffreestanding -nostdinc -fno-builtin
     -fno-stack-protector -fno-pie -fno-pic
     -mgeneral-regs-only -mno-red-zone
     -O2 -g -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter -Werror)
@@ -156,6 +160,11 @@ if(COAL_RACECHECK)
         COMMENT "Checking that the race checker calls no checked function" VERBATIM)
 endif()
 target_link_options(kernel PRIVATE ${KERNEL_LINK_OPTIONS})
+# Which tools made the kernel and the disk: a verdict's receipt names them, because other versions may give other bytes.
+set(BUILT_WITH ${CMAKE_BINARY_DIR}/built-with.txt)
+add_custom_command(TARGET kernel POST_BUILD
+    COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/built_with.sh ${CMAKE_C_COMPILER} ${CMAKE_ASM_NASM_COMPILER} ${CMAKE_LINKER} ${BUILT_WITH}
+    COMMENT "Noting the versions of the build tools" VERBATIM)
 
 # --- User programs ------------------------------------------------------------
 file(GLOB USER_LIBC_SOURCES CONFIGURE_DEPENDS userspace/libc/*.c)
@@ -163,7 +172,7 @@ file(GLOB USER_LIBC_SOURCES CONFIGURE_DEPENDS userspace/libc/*.c)
 # User programs are small: -Os, warnings are errors, no libgcc (the libc avoids
 # the helpers it would provide), unused sections are dropped and the result is stripped.
 set(USER_FLAGS
-    -m64 -ffreestanding -nostdinc
+    ${REPRODUCIBLE_FLAGS} -m64 -ffreestanding -nostdinc
     -fno-stack-protector -fno-pie -fno-pic
     -Os -Wall -Wextra -Werror -Wno-unused-parameter
     -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns
@@ -217,7 +226,7 @@ endif()
 add_executable(abi_test userspace/tests/abi_test.c)
 set_target_properties(abi_test PROPERTIES OUTPUT_NAME abi_test.elf)
 target_include_directories(abi_test PRIVATE include)
-target_compile_options(abi_test PRIVATE -m64 -ffreestanding -nostdlib -fno-pie -fno-pic
+target_compile_options(abi_test PRIVATE ${REPRODUCIBLE_FLAGS} -m64 -ffreestanding -nostdlib -fno-pie -fno-pic
     -fno-stack-protector -O1 -Wall -Wextra -Werror)
 target_link_options(abi_test PRIVATE -m64 -nostdlib -static -no-pie -s -Wl,--build-id=none
     -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -T${ARCH_DIR}/user.ld)

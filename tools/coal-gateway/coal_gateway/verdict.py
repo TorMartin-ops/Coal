@@ -14,6 +14,8 @@ import os
 import re
 import shlex
 import shutil
+import struct
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -21,7 +23,7 @@ from dataclasses import dataclass, field
 from . import recorder, trees
 from .errors import ToolError
 
-FORMAT = 1
+FORMAT = 2
 KIND = "coal-verdict"
 WORK = "/tree"                          # where the tree lies in the guest
 SCRIPT = "/coal-verdict.sh"
@@ -33,7 +35,7 @@ DUMP = re.compile(r"\n?\[ *\d+\.\d+\] \[WARN \] stall: STALL DUMP .*", re.S)    
 TAIL = 240                              # characters of output in a receipt
 IMAGES = ("python", "base")
 IMAGE_MB = {"python": 96, "base": 64}
-RECIPE = 1                              # bump when the images below change
+RECIPE = 2                              # bump when the images below change
 PRELUDE = "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp LC_ALL=C.UTF-8 TZ=UTC TERM=dumb\n"
 
 
@@ -49,6 +51,7 @@ class Guest:
     format: str = "ext2"                # how the tree gets into the image: ext2 (Coal's RAM root) or cpio (an initramfs, for Linux)
     append: str = ""                    # the kernel command line of a kernel that is not Coal's
     init: str = ""                      # cpio: a script that becomes /coal-init
+    built_with: str = ""                # versions of the tools that made the kernel and the image, for the reader of a receipt
     _ids: dict = field(default_factory=dict)
 
     def ids(self):
@@ -56,7 +59,8 @@ class Guest:
         if not self._ids:
             qemu = recorder._qemu()
             self._ids = {"name": self.name, "image": self.image_name, "kernel_sha256": recorder.sha256_file(self.kernel),
-                         "image_sha256": recorder.sha256_file(self.image), "qemu": qemu.qemu_version()}
+                         "image_sha256": recorder.sha256_file(self.image), "qemu": qemu.qemu_version(),
+                         "e2fsprogs": _e2fsprogs() if self.format == "ext2" else "", "built_with": self.built_with}
             if self.init:
                 with open(self.init, "rb") as f:
                     self._ids["image_sha256"] = _sha(self._ids["image_sha256"].encode() + f.read())
@@ -65,6 +69,52 @@ class Guest:
 
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _version(*command):
+    """The first version number that a tool prints, or "?"."""
+    try:
+        r = subprocess.run(command, capture_output=True, text=True)
+    except OSError:
+        return "?"
+    m = re.search(r"\d+\.[\d.]*\d", r.stdout + r.stderr)
+    return m.group() if m else "?"
+
+
+def _e2fsprogs():
+    from testkit import ext2img
+    return _version(ext2img.mkext2().tool("debugfs"), "-V")
+
+
+def bare_elf(data):
+    """An ELF program with only what is loaded: header, program headers and segments. Symbols and debug information, which hold the paths
+    of the build directory, are gone. No tool does this, so no tool's version changes the bytes."""
+    if data[:6] != b"\x7fELF\x02\x01":
+        raise ToolError("the kernel is not a 64-bit ELF file")
+    table, n = struct.unpack_from("<Q", data, 32)[0], struct.unpack_from("<H", data, 56)[0]
+    parts = [(0, 64), (table, 56 * n)]
+    for i in range(n):
+        offset, _, _, size = struct.unpack_from("<4Q", data, table + 56 * i + 8)
+        parts.append((offset, size))
+    out = bytearray(max(at + size for at, size in parts))
+    for at, size in parts:
+        out[at:at + size] = data[at:at + size]
+    struct.pack_into("<Q", out, 40, 0)                      # no section table
+    struct.pack_into("<3H", out, 58, 64, 0, 0)
+    return bytes(out)
+
+
+def _bare_kernel(kernel):
+    """The bare form of a kernel, kept with the images."""
+    path = os.path.join(_cache(), "kernel-%s.elf" % recorder.sha256_file(kernel)[:16])
+    if not os.path.exists(path):
+        with open(kernel, "rb") as f:
+            data = bare_elf(f.read())
+        part = "%s.%d" % (path, os.getpid())
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    return path
 
 
 def _cache():
@@ -86,15 +136,16 @@ def _build_image(disk, name, out):
 
 
 def coal_guest(build_dir, image="python"):
-    """Coal's kernel with a prepared base image: the build's pristine disk, made smaller, plus Python 3.12 and pytest ("python"). The
-    image is kept in ~/.cache/coal-verdict under the hash of what it is made from."""
+    """Coal's kernel (bare_elf) with a prepared base image: the build's pristine disk, made smaller, plus Python 3.12 and pytest
+    ("python"). Both are kept in ~/.cache/coal-verdict under the hash of what they are made from."""
     recorder._qemu()
     if image not in IMAGES:
         raise ToolError("unknown image %r (known: %s; for another one describe a guest in a file)" % (image, ", ".join(IMAGES)))
     from testkit import python_suite
     kernel, disk = recorder._images(build_dir)
+    made_by = "mke2fs %s, strip %s" % (_e2fsprogs(), _version("strip", "--version"))
     key = _sha(json.dumps([RECIPE, image, IMAGE_MB[image], recorder.sha256_file(disk), python_suite.RECIPE, python_suite.PBS_SHA256,
-                           python_suite.WHEELS]).encode())[:16]
+                           python_suite.WHEELS, made_by]).encode())[:16]
     path = os.path.join(_cache(), "%s-%s.img" % (image, key))
     os.makedirs(_cache(), exist_ok=True)
     with open(os.path.join(_cache(), image + ".lock"), "w") as lock:
@@ -102,7 +153,12 @@ def coal_guest(build_dir, image="python"):
         if not os.path.exists(path):
             _build_image(disk, image, path + ".part")
             os.replace(path + ".part", path)
-    return Guest("coal", image, kernel, path)
+    try:
+        with open(os.path.join(build_dir, "built-with.txt")) as f:
+            built = f.read(200).strip()
+    except OSError:                                         # a build from before this file was written
+        built = "?"
+    return Guest("coal", image, _bare_kernel(kernel), path, built_with="%s; image: %s" % (built, made_by))
 
 
 def guest_from_file(path):
@@ -130,7 +186,6 @@ def guest_from_file(path):
 
 def _into_ext2(image, files, out):
     """A copy of the image with `files` (guest path -> (kind, bytes)) added by one debugfs run; every time stamp is the build epoch."""
-    import subprocess
     from testkit import ext2img
     m = ext2img.mkext2()
     subprocess.run(["cp", "--sparse=always", image, out], check=True)
@@ -281,7 +336,7 @@ def run(guest, tree, case):
 
 # --- receipts -------------------------------------------------------------------------------------------------------------
 
-GUEST_FIELDS = ("name", "image", "kernel_sha256", "image_sha256", "qemu", "args_sha256")
+GUEST_FIELDS = ("name", "image", "kernel_sha256", "image_sha256", "qemu", "e2fsprogs", "built_with", "args_sha256")
 CASE_FIELDS = ("command", "seed", "clock", "env", "memory_mb", "timeout_s")
 RUN_FIELDS = ("tree_sha256", "files", "exit_code", "timeout", "output_sha256", "output_tail", "guest_insn")
 
@@ -374,6 +429,8 @@ def verify(r, guest, tree, base=None):
     out["differences"] = [differs("guest." + k, r["guest"][k], ids[k]) for k in ("name", "image", "kernel_sha256", "image_sha256") if r["guest"][k] != ids[k]]
     if out["differences"]:
         out["notes"].append("this machine starts another guest than the receipt names, so nothing was run")
+        if r["guest"]["built_with"] != ids["built_with"]:
+            out["notes"].append("other build tools may be the reason: " + differs("guest.built_with", r["guest"]["built_with"], ids["built_with"]))
         return out
     if len(r["runs"]) == 2 and base is None:
         raise ToolError("this receipt compares two trees: give the older one with --base DIR (or DIR@REV)")
@@ -395,10 +452,10 @@ def verify(r, guest, tree, base=None):
         out["runs"].append(o)
         seen = o.claims()
         out["differences"] += [differs("runs[%d].%s" % (i, k), claim[k], seen[k]) for k in seen if claim[k] != seen[k] or type(claim[k]) is not type(seen[k])]
-    if r["guest"]["qemu"] != ids["qemu"]:
-        out["notes"].append(differs("guest.qemu", r["guest"]["qemu"], ids["qemu"]))
-        if out["differences"]:
-            out["notes"].append("another QEMU may count differently, so this does not show that the receipt is wrong")
-            return out
+    other = [k for k in ("qemu", "e2fsprogs") if r["guest"][k] != ids[k]]
+    out["notes"] += [differs("guest." + k, r["guest"][k], ids[k]) for k in other]
+    if other and out["differences"]:
+        out["notes"].append("another QEMU may count differently, and another e2fsprogs may lay out the files differently, so this does not show that the receipt is wrong")
+        return out
     out["same"] = not out["differences"]
     return out
