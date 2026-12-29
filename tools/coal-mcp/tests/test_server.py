@@ -113,6 +113,30 @@ class InProcess(unittest.TestCase):
                          [(1, "coal_ps", True), (2, "coal_status", False)])
         self.assertEqual(rows[0]["workspace_id"], self.gw.machine.workspace_id)
 
+    def test_an_unknown_argument_is_refused_with_the_closest_name(self):
+        ran = []
+        for name, args, want in (("coal_run", {"command": "x", "timeout": 5}, 'unknown argument "timeout"; did you mean timeout_ms?'),
+                                 ("coal_run", {"command": "x", "timeout_s": 5}, "did you mean timeout_ms?"),
+                                 ("coal_boot", {"timeout": 5}, "did you mean timeout_s?"),
+                                 ("coal_boot", {"timeout_ms": 5}, "did you mean timeout_s?"),
+                                 ("coal_run", {"command": "x", "working_dir": "/src"}, "did you mean cwd?"),
+                                 ("coal_run", {"cmd": "x"}, "did you mean command?"),
+                                 ("coal_ls", {"workspace": "x"}, "did you mean workspace_id?"),
+                                 ("coal_ps", {"zzz": 1}, 'unknown argument "zzz". Nothing was done. Accepted: workspace_id, run_id')):
+            t, old = self.tools.BY_NAME[name], self.tools.BY_NAME[name].fn
+            t.fn = lambda call, a: ran.append(a) or "ran"
+            try:
+                r = self.call("tools/call", {"name": name, "arguments": args})["result"]
+            finally:
+                t.fn = old
+            self.assertTrue(r["isError"], "%s %s was accepted" % (name, args))
+            self.assertIn(want, r["content"][0]["text"])
+        self.assertEqual(ran, [])
+
+    def test_every_listed_argument_is_accepted(self):
+        for t in self.tools.TOOLS:
+            t.check_names(dict.fromkeys(t.listing()["inputSchema"]["properties"]))
+
     def test_bad_run_id_and_workspace_id(self):
         self.assertEqual(self.call("tools/call", {"name": "coal_status", "arguments": {"run_id": "../x"}})["error"]["code"], -32602)
         r = self.call("tools/call", {"name": "coal_status", "arguments": {"workspace_id": "ws-nope"}})["result"]

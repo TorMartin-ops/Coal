@@ -162,6 +162,7 @@ class Gateway:
     def run_tool(self, t, args, run_id, workspace_id, started, cancel, task_id, who=None):
         """Runs one tool call to a result dict and appends it to the run log. Never raises ToolError."""
         try:
+            t.check_names(args)
             machine = self.machine
             if workspace_id is not None and workspace_id != machine.workspace_id:
                 machine = machine.children.get(workspace_id)            # a child of an open branch

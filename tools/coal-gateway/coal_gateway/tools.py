@@ -6,6 +6,7 @@ also has structured content. Failures are ToolError. Nothing here knows about JS
 import base64
 import binascii
 import collections
+import difflib
 import json
 import os
 import re
@@ -48,6 +49,26 @@ class Call:
         return self.machine.need_agent()
 
 
+COMMON_PROPS = {                 # arguments of every tool, taken out by the dispatcher (mcp.py)
+    "workspace_id": {"type": "string", "description": "Workspace handle from coal_status (optional check)."},
+    "run_id": {"type": "string", "description": "Name of the run this call belongs to; every call of a run is logged together (default: this session's run)."}}
+SYNONYMS = {"cwd": ("dir", "directory", "workdir", "working_dir", "working_directory"),      # names that no likeness finds
+            "path": ("file", "filename", "file_path"), "command": ("cmd", "script", "shell"),
+            "content": ("text", "data", "contents"), "url": ("uri", "link")}
+
+
+def closest_name(name, known):
+    """The accepted argument that `name` most likely stands for, or None: the same with or without a unit (timeout, timeout_ms),
+    a usual other name, or the most alike."""
+    low = name.lower().replace("-", "_")
+    for k in known:
+        if low == k or low in SYNONYMS.get(k, ()) or k.startswith(low + "_") or low.startswith(k + "_"):
+            return k
+    stem = low.rsplit("_", 1)[0] + "_"
+    near = [k for k in known if k.startswith(stem)] or difflib.get_close_matches(low, known, 1, 0.6)
+    return near[0] if near else None
+
+
 class Tool:
     def __init__(self, name, description, props, required, annotations, fn, task=None):
         self.name = name
@@ -61,10 +82,23 @@ class Tool:
     def runs_as_task(self, args):
         return self.task == "always" or (callable(self.task) and self.task(args))
 
+    def check_names(self, args):
+        """Refuses an argument the tool does not have: ignored, `timeout` or `working_dir` would run the command with the default
+        and report success."""
+        known = list(self.props) + [k for k in COMMON_PROPS if k not in self.props]
+        unknown = [k for k in args if k not in known]
+        if not unknown:
+            return
+        hints = []
+        for k in unknown:
+            near = closest_name(k, known)
+            hints.append("unknown argument %s%s" % (json.dumps(k), "; did you mean %s?" % near if near else "."))
+        raise ToolError("%s: %s Nothing was done. Accepted: %s" % (self.name, " ".join(hints), ", ".join(known)))
+
     def listing(self):
         props = dict(self.props)
-        props.setdefault("workspace_id", {"type": "string", "description": "Workspace handle from coal_status (optional check)."})
-        props.setdefault("run_id", {"type": "string", "description": "Name of the run this call belongs to; every call of a run is logged together (default: this session's run)."})
+        for k, v in COMMON_PROPS.items():
+            props.setdefault(k, dict(v))
         schema = {"type": "object", "properties": props, "required": list(self.required),
                   "additionalProperties": False}
         return {"name": self.name, "title": self.annotations["title"], "description": self.description,
