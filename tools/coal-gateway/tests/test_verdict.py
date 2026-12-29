@@ -195,6 +195,15 @@ class Causes(unittest.TestCase):
         self.assertLess(len(r["changes"]), 32)
         self.assertIn("f09", [c["name"] for c in r["changes"]])
 
+    def test_the_tools_read_their_variables(self):
+        case = tools._case({"command": "true", "env": {"A": "1"}, "seed": 2})
+        self.assertEqual((case.env, case.seed), ({"A": "1"}, 2))
+        self.assertEqual(tools._changed(case, {"fails_with": {"env": {"B": "2"}, "seed": 3}}, "fails_with").env, {"A": "1", "B": "2"})
+        self.assertEqual(tools._case({"command": "true"}).env, {})
+        for env in (["A"], {"A": 1}, {"A B": "1"}):
+            with self.assertRaisesRegex(ToolError, "env"):
+                tools._case({"command": "true", "env": env})
+
     def test_tools_are_listed(self):
         for name in ("coal_verdict", "coal_verify", "coal_why_flipped"):
             self.assertEqual(tools.BY_NAME[name].task, "always")

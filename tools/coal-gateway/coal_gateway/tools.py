@@ -547,9 +547,17 @@ _CASE = {"command": {"type": "string", "description": "Shell text, run in the ro
          "timeout_s": {"type": "integer", "description": "Guest seconds, of 15.6 million instructions each (default 600)."}}
 
 
+def _variables(a):
+    """The environment of a verdict: not for agentd, so its limits do not count. Case.check() looks at the names and values."""
+    env = a.get("env") or {}
+    if not isinstance(env, dict):
+        raise ToolError("env must be an object of string values")
+    return env
+
+
 def _case(a):
     from . import verdict                               # imported when called: an ordinary VM session does without it
-    return verdict.Case(_str(a, "command"), a.get("seed", 1), a.get("clock") or verdict.CLOCK, _env(a) or {}, a.get("memory_mb", 256),
+    return verdict.Case(_str(a, "command"), a.get("seed", 1), a.get("clock") or verdict.CLOCK, _variables(a), a.get("memory_mb", 256),
                         a.get("timeout_s", 600)).check()
 
 
@@ -645,7 +653,7 @@ def _changed(case, a, key):
     d = a.get(key) or {}
     if not isinstance(d, dict) or set(d) - {"seed", "clock", "env"}:
         raise ToolError("%s takes seed, clock and env" % key)
-    return replace(case, **dict({k: d[k] for k in ("seed", "clock") if k in d}, env=dict(case.env, **(_env(d) or {})))).check()
+    return replace(case, **dict({k: d[k] for k in ("seed", "clock") if k in d}, env=dict(case.env, **_variables(d)))).check()
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "
