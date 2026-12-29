@@ -14,23 +14,23 @@ INSTRUCTIONS = (
 GUIDE = """Coal OS system guide
 
 WHAT IT IS
-A small Linux-ABI-compatible x86_64 kernel (static ELF64 Linux binaries run), single CPU, an e1000 NIC on
-QEMU user networking (DHCP), no SMP, no users (everything is root). Boot to agentd takes about half a second;
-512 MiB RAM by default, about 1.7 MB in use after boot.
+A small x86_64 kernel with the Linux ABI: Linux ELF64 programs run, static or dynamic (bring the loader and libraries along).
+One CPU (more with COAL_CPUS on the gateway), an e1000 NIC on QEMU user networking (DHCP), 512 MiB RAM by default.
+Users, groups and permissions work as on Linux; the tools run everything as root.
 
 FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and symbolic links, no journal)
   /bin/coalbox   one multi-call binary; applets: [ basename cat chmod clear cmp cp cut date dd df diff dirname
                  dmesg du echo edit env expr false find fold free grep gunzip gzip halt head hexdump ifconfig kill ln
-                 ls md5sum mkdir mount mv nc nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir sed seq
+                 ls md5sum mkdir mkfifo mount mv nc nice nl nslookup ping poweroff printf ps pwd rev reboot rm rmdir sed seq
                  sha256sum sleep sort stat sync tac tail tar tee test top touch tr true umount uname uniq uptime wc
                  wget which xargs xxd yes zcat
                  grep sed find xargs ls sort uniq wc tar diff sha256sum cat head take GNU's options and print GNU's
                  output (grep -rn --include, -E/-F, -w -o -A/-B/-C; sed -n/-i/-E with s///g, addresses and the
                  usual commands; find -o -not -path -prune -exec ... {} ; and +, -print0; xargs -0 -n -I;
-                 tar -czf/-xzf; diff -u); grep -P, sed's e command, tar -j/-J and git/python are not there.
+                 tar -czf/-xzf; diff -u); grep -P, sed's e command and tar -j/-J are not there.
                  edit FILE is a full-screen editor (arrows, ^S save, ^Q quit, ^F find) you can drive with coal_keys;
-                 top refreshes ps every second (q quits); nc -w SECS gives up when idle; chmod and ln -s report
-                 when the file system cannot do them; df needs statfs or /proc/mounts
+                 top refreshes ps every second (q quits); nc -w SECS gives up when idle.
+                 The default image has no git, python, gcc or bash. The kernel runs them: on an image that has them, or copied in
   /bin/sh        a POSIX-style shell: if/elif/else, while/until, for, case, functions, $(...) and backticks, ( )
                  subshells, { }, pipes, redirections (including 2>&1 and here-documents), && || ; &, $! $? $# $@ $1..$9,
                  ${var:-x} ${#v} ${v%x} ${v#x}, $((...)), shift, set -e/-x, trap, read, ., test/[, local, command [-v]; scripts starting
@@ -39,8 +39,9 @@ FILE SYSTEM (ext2 disk image on virtio-blk, persistent; owners, modes, hard and 
   /sbin/agentd     the agent that serves this MCP server (virtio serial port; COM2 without one)
   /usr/bin       test programs: hello, libc_test, syscall_test, abi_test, and the self-checking scripts
                  sh_test.sh and applet_test.sh (run with /bin/sh /usr/bin/sh_test.sh)
-  /etc /home /root /tmp /var   ordinary directories;   /dev  console, null, zero (devfs)
-  /proc          meminfo, uptime, version, <pid>/status, self (procfs, read-only)
+  /etc /home /root /var   ordinary directories on the disk
+  /tmp /run /dev/shm      tmpfs: in memory (at most half of it), empty after a reboot
+  /dev           null, zero, random, urandom, tty and more;   /proc  meminfo, uptime, mounts, cpuinfo, <pid>/status, self and more
 
 COMPILING C FOR COAL
 Coal has no compiler; build on the host with tools/coal-cc and copy the result in:
@@ -54,11 +55,13 @@ It needs a 64-bit gcc and nasm. The exact command it runs (SRC = src/CoalOS in t
 Include Coal's headers as <libc/stdio.h>, <libc/stdlib.h>, <libc/unistd.h> ... (there is no glibc; printf %f is done in integers). main(argc, argv) is the entry point.
 
 SYSTEM CALLS
-The Linux x86_64 ABI (SYSCALL, Linux numbers and struct layouts): files, directories, pipes, dup, fork/execve
-(copy-on-write), wait4, signals with handlers (rt_sigaction, rt_sigreturn), poll, brk/mmap/munmap/mprotect (anonymous),
-clock_gettime, nanosleep, uname, syslog, reboot, AF_INET sockets (the direct socket calls:
-TCP streams, UDP, raw ICMP). No threads/clone, ptrace, symlinks, chmod/chown.
-Unimplemented calls return -ENOSYS.
+The Linux x86_64 ABI (Linux numbers and struct layouts), over 200 calls. Threads, signals, Unix and loopback sockets, symbolic and hard
+links, ownership and mapped files work: a local server with a client, or a test suite with threads, can run in the VM.
+Among them: clone clone3 futex fork vfork execve wait4 rt_sigaction pipe2 poll ppoll epoll_wait eventfd2 timerfd_settime signalfd4
+mmap mprotect brk openat symlink readlink link rename chmod chown flock fcntl statx getdents64 sendfile socket bind listen accept4
+connect socketpair sendmsg recvmsg setuid prlimit64 getrandom clock_gettime.
+Not there: ptrace io_uring_setup inotify_init1 memfd_create rseq pidfd_open waitid seccomp unshare setns bpf userfaultfd.
+A call that is not there returns -ENOSYS.
 
 NETWORK
 TCP, UDP, ICMP over IPv4; DHCP at boot (falls back to 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
@@ -67,11 +70,10 @@ Coal speaks plain HTTP only: wget refuses https://. Use coal_download (the host 
 writes the file into Coal) for HTTPS. By default the network is restricted (QEMU user networking with
 restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
 it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
-connects in unless QEMU forwards a port.
-No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
+connects in unless QEMU forwards a port. Loopback (127.0.0.1) always works. No IPv6, no reassembly of IP fragments.
 
 LIMITS
-ext2 volume (256 MiB sparse image). 32 descriptors per process. coal_run keeps the first 2000 and the last 6000
+ext2 volume (256 MiB sparse image). 1024 descriptors per process (hard limit 4096). coal_run keeps the first 2000 and the last 6000
 bytes of each output stream (head_bytes / tail_bytes change that); the full output, up to 4 MiB, is
 written to a file in the VM whose path is returned, so read the middle with coal_read_file offset/max_bytes.
 Every command runs non-interactively: stdin is /dev/null, there is no terminal, PAGER=cat EDITOR=true
@@ -86,7 +88,8 @@ SAFE: ls cat ps free uptime uname dmesg, writing under /tmp /home /root, coal_ke
 DESTRUCTIVE: rm/mv/cp over existing files, coal_write_file over any existing file, writing /sbin/init,
 /sbin/agentd, /bin/sh or /bin/coalbox (breaks boot or the link to the VM), mount/umount, writing /dev/*.
 poweroff, halt and reboot inside Coal end or restart the session (use coal_reboot / coal_shutdown instead).
-Everything done to the disk persists in the image until coal_restore / coal_reset.
+Everything done to the disk persists in the image until coal_restore / coal_reset, except on a VM booted with forkable=true
+or snapshot=true: its disk changes end with it.
 
 RECOVERY
 coal_snapshot NAME  saves the disk (runs sync first); on a VM booted with forkable=true it saves the whole VM, and coal_restore

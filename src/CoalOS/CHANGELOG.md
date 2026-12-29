@@ -19,6 +19,8 @@ December 2026, newest first:
   snapshot; it was refused as one "of an earlier boot" although the job ran on.
 - Context mounts follow `coal_fork` and `coal_branch_commit`: mount, fork, edit in a copy, diff and apply works (`docs/agent-vm/context.md`). Before, nobody
   answered when a copy opened a file that had not been fetched. agentd has a new request, `ctx.resend`.
+- `coal_guide` describes the kernel as it is: it denied threads, links, `chown`, loopback, git and python and gave 32 descriptors per process. A
+  unit test compares its system calls, applets, devices and limits with the sources.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
