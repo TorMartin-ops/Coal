@@ -21,7 +21,8 @@ import sys
 import tempfile
 import time
 
-from .errors import ToolError
+from . import claims
+from .errors import AgentError, ToolError
 from .machine import one_cpu_for_recording, qemu_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -67,15 +68,39 @@ def _images(build_dir):
     return kernel, disk
 
 
+def _check_paths(paths):
+    """Guest paths come from an agent or from somebody else's bundle, and end up in a script for debugfs, which can write host files."""
+    from testkit import ext2img
+    for p in paths:
+        try:
+            ext2img.mkext2().check_guest_path(p)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ToolError("refused guest path: %s" % e)
+
+
+def _read_inputs(m, d):
+    """The files a bundle puts into the root image: guest path -> bytes. They come from the bundle's own inputs directory only."""
+    files = {}
+    _check_paths(i["path"] for i in m["inputs"])
+    for i in m["inputs"]:
+        f = os.path.join(d, "inputs", os.path.basename(i["file"]))
+        if i["file"] != "inputs/" + os.path.basename(f) or os.path.islink(f) or os.path.islink(os.path.dirname(f)) or not os.path.isfile(f):
+            raise ToolError("cannot replay: the input %r is not a file in the bundle's inputs directory" % i["file"])
+        with open(f, "rb") as fh:
+            files[i["path"]] = fh.read()
+    return files
+
+
 def _spec(qemu, manifest, files):
-    return qemu.GuestSpec(argv=["/bin/sh", SCRIPT], memory_mb=manifest["memory_mb"], budget_s=manifest["budget_s"], files=files)
+    return qemu.GuestSpec(argv=["/bin/sh", SCRIPT], memory_mb=manifest["memory_mb"], budget_s=manifest["budget_s"], files=files,
+                          key=manifest["key"])
 
 
-def _output(serial):
+def _output(serial, result):
     """What the command printed: the serial text between init's start and the result line."""
     start = serial.rfind("boot: starting /sbin/init")
     text = serial[serial.find("\n", start) + 1:] if start >= 0 else serial
-    end = text.find("@@COALTEST")
+    end = text.find(result.group(0)) if result else -1
     text = text[:end] if end >= 0 else text
     return text.replace("\r\n", "\n").strip("\n")
 
@@ -131,6 +156,9 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     `files`: guest path -> bytes, put into the root image before the guest boots."""
     one_cpu_for_recording()
     qemu = _qemu()
+    _check_paths(files or {})
+    if SCRIPT in (files or {}):
+        raise ToolError("refused guest path: %s is the command itself" % SCRIPT)
     kernel, disk = _images(build_dir)
     root = dest or bundle_root()
     os.makedirs(root, mode=0o700, exist_ok=True)
@@ -140,7 +168,7 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     os.mkdir(os.path.join(d, "inputs"))
     manifest = {"format": FORMAT, "kind": "run", "command": command, "seed": seed, "memory_mb": memory_mb, "budget_s": budget_s,
                 "kernel_sha256": sha256_file(kernel), "disk_sha256": sha256_file(disk), "shift": qemu.DEFAULT_SHIFT,
-                "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                "key": qemu.new_key(), "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     allfiles = {SCRIPT: command.encode(), **{p: bytes(b) for p, b in (files or {}).items()}}
     for i, (p, b) in enumerate(sorted(allfiles.items())):
         with open(os.path.join(d, "inputs", "%02d.bin" % i), "wb") as f:
@@ -179,7 +207,7 @@ def _finish(manifest, d, work, r, qemu, what):
         raise ToolError("the %s run did not finish (%s %s); bundle kept in %s" % (what, r.verdict, r.detail, d))
     manifest["result"] = {"exit_code": r.exit_code, "guest_ns": r.guest_ns, "guest_insn": r.guest_insn,
                           "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest(),
-                          "output": _output(r.serial)}
+                          "output": _output(r.serial, qemu.find_result(r.serial, manifest["key"]))}
     _write(d, manifest)
     manifest["dir"] = d
     return manifest
@@ -199,22 +227,28 @@ def load(d):
         raise ToolError("not a replay bundle: %s (%s)" % (d, e))
     if m.get("format") != FORMAT:
         raise ToolError("bundle format %r is not supported (this gateway reads %d)" % (m.get("format"), FORMAT))
+    missing = claims.missing_fields(m)
+    if missing:
+        raise ToolError("not a complete replay bundle: %s has no %s" % (d, ", ".join(missing)))
     m["dir"] = d
     return m
 
 
-def _input(d, entry):
-    """The bytes of one entry of a manifest's input list. The bundle may be somebody else's: only its own files, as they were recorded."""
-    if not re.fullmatch(r"inputs/\d+\.bin", entry["file"]):
-        raise ToolError("the bundle names an input outside itself: %r" % entry["file"])
+NOT_RUN = "(the manifest contradicts its own bundle, so nothing was replayed)"
+
+
+def _check_recorded(m, d, log, digest):
+    """The bundle's own copy of the console: it must be the one the manifest names, and it shows the options the guest was started
+    with. Replaying with other options than the recording's can hang QEMU, so this comes first. A bundle without the copy goes on:
+    the replayed console is compared in any case."""
     try:
-        with open(os.path.join(d, entry["file"]), "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
+        with open(os.path.join(d, log), "rb") as f:
             data = f.read()
-    except OSError as e:
-        raise ToolError("cannot read an input of the bundle: %s" % e)
-    if _sha(data) != entry["sha256"]:
-        raise ToolError("%s is not what the bundle was recorded with" % entry["file"])
-    return data
+    except OSError:
+        return []
+    text = data.decode("utf-8", "replace")
+    out = [] if digest in (_sha(data), _sha(text.encode("utf-8", "replace"))) else ["%s: not the console whose hash the manifest gives" % log]
+    return out + claims.check_boot(m, text, m.get("session_args", ""))
 
 
 def replay(build_dir, d):
@@ -229,6 +263,8 @@ def replay(build_dir, d):
     m = load(d)
     if m.get("kind") == "session":
         return replay_session(build_dir, d)
+    if not re.fullmatch(r"[0-9a-f]{32}", str(m.get("key"))):
+        raise ToolError("cannot replay: the bundle has no key for its result line (made before December 2026): record the command again")
     if "result" not in m:
         raise ToolError("the bundle has no recorded result (%s)" % m.get("error", "the recording did not finish"))
     kernel, disk = _images(build_dir)
@@ -237,11 +273,16 @@ def replay(build_dir, d):
         problems.append("the kernel is not the one the bundle was recorded with")
     if sha256_file(disk) != m["disk_sha256"]:
         problems.append("the disk image is not the one the bundle was recorded with")
+    if m.get("shift") != qemu.DEFAULT_SHIFT:
+        problems.append("the bundle was recorded with a clock shift of %r, this gateway replays %d" % (m.get("shift"), qemu.DEFAULT_SHIFT))
     if problems:
         raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
-    files = {}
-    for i in m["inputs"]:
-        files[i["path"]] = _input(d, i)
+    files = _read_inputs(m, d)
+    wrong = claims.check_run_inputs(m, files, SCRIPT) + _check_recorded(
+        m, d, os.path.join("record", "serial.log"), m["result"]["serial_sha256"])
+    if wrong:
+        return {"identical": False, "differences": wrong + [NOT_RUN], "output": "", "guest_ns": 0, "guest_insn": 0, "icount": None,
+                "not_checked": claims.not_checked(m), "dir": d}
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),
@@ -249,12 +290,16 @@ def replay(build_dir, d):
         got = {"exit_code": r.exit_code, "guest_ns": r.guest_ns,
                "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest()}
         got["guest_insn"] = r.guest_insn
+        got["output"] = _output(r.serial, qemu.find_result(r.serial, m["key"]))
         want = m["result"]
-        diffs = ["%s: recorded %r, replayed %r" % (k, want[k], got[k]) for k in got if want.get(k) != got[k]]
+        diffs = [claims.differs(k, want.get(k), got[k]) for k in got if want.get(k) != got[k]]
+        root_img = os.path.join(work, "root.img")
+        if "root_sha256" in m and os.path.exists(root_img) and sha256_file(root_img) != m["root_sha256"]:
+            diffs.append("root_sha256: the root image made from the disk and the inputs is another one")
         if r.verdict not in ("PASS", "FAIL"):
             diffs.insert(0, "the replay did not finish: %s %s" % (r.verdict, r.detail))
-        return {"identical": not diffs, "differences": diffs, "output": _output(r.serial), "guest_ns": r.guest_ns,
-                "guest_insn": r.guest_insn, "icount": r.icount, "dir": d}
+        return {"identical": not diffs, "differences": diffs, "output": got["output"], "guest_ns": r.guest_ns,
+                "guest_insn": r.guest_insn, "icount": r.icount, "not_checked": claims.not_checked(m), "dir": d}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -274,7 +319,8 @@ def _session_qemu_args(qemu, d, mode, kernel, disk, memory_mb, seed, shift, args
     return [qemu.qemu_binary(), "-display", "none", "-m", str(mem), "-smp", "1", "-no-reboot", "-machine", "pc",
             "-kernel", kernel, "-append", "%s coal.seed=%d" % (args, seed), "-initrd", disk, "-rtc", qemu.RTC,
             "-serial", "file:" + os.path.join(d, "console.log"), "-serial", ("pipe:" + os.path.join(d, "link")) if mode == "record" else
-            "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if mode == "base" and link_wait else "off"),
+            ("file:" + os.path.join(d, "link.out")) if mode == "replay" else        # what the guest sent is written again: see claims.py
+            "unix:%s,server=on,wait=%s" % (os.path.join(d, "link.sock"), "on" if link_wait else "off"),
             "-nic", "none", "-accel", "tcg,thread=single",
             "-icount", ("shift=%d,sleep=on" % shift) if mode == "base" else "shift=%d,rr=%s,rrfile=%s" % (shift, mode, os.path.join(d, "rr.bin")),
             "-qmp", "unix:%s,server=on,wait=off" % os.path.join(d, "qmp.sock"), "-pidfile", os.path.join(d, "qemu.pid")] + (
@@ -353,6 +399,8 @@ def _check_build(m, kernel, disk):
         problems.append("the kernel is not the one the bundle was recorded with")
     if sha256_file(disk) != m["disk_sha256"]:
         problems.append("the disk image is not the one the bundle was recorded with")
+    if m.get("shift") != _qemu().DEFAULT_SHIFT:
+        problems.append("the bundle was recorded with a clock shift of %r, this gateway replays %d" % (m.get("shift"), _qemu().DEFAULT_SHIFT))
     if m.get("session_args") != SESSION_ARGS:
         problems.append("the bundle was recorded with guest options %r, this gateway replays %r (rr tick %s ms)"
                         % (m.get("session_args"), SESSION_ARGS, m.get("rr_tick_ms")))
@@ -577,11 +625,12 @@ class Session:
         """One exec step. Returns the agent's answer (exit_code, stdout, stderr)."""
         if self.client is None:
             raise ToolError("the session is not started")
-        r = self.client.request("exec", timeout=timeout_s + 30, cmd=command, timeout_ms=timeout_s * 1000)
+        r = self._request("exec", {"op": "exec", "command": command, "cmd_sha256": _sha(command.encode())},
+                          [{"kind": "exec", "cmd": _sha(command.encode())}], timeout=timeout_s + 30, cmd=command, timeout_ms=timeout_s * 1000)
         out, err = r["stdout"]["text"], r["stderr"]["text"]
         ob, eb = out.encode(), err.encode()
         step = {"i": len(self.manifest["steps"]) + 1, "op": "exec", "command": command, "cmd_sha256": _sha(command.encode()),
-                "exit_code": r["exit_code"], "stdout": out, "stderr": err,
+                "exit_code": r["exit_code"], "cwd": r.get("cwd"), "stdout": out, "stderr": err,
                 "out_bytes": r["stdout"].get("bytes_total", len(ob)), "err_bytes": r["stderr"].get("bytes_total", len(eb))}
         if step["out_bytes"] == len(ob):                       # not cut short: the hash can be checked
             step["stdout_sha256"] = _sha(ob)
@@ -597,8 +646,22 @@ class Session:
         self.manifest["steps"].append(step)
         return {"step": step["i"], "exit_code": r["exit_code"], "stdout": out, "stderr": err}
 
+    def _request(self, op, step, expect, timeout=15.0, **fields):
+        """One request of a step. When it fails, the step is kept with its error: the guest did receive the request, and a replay
+        compares every request with the steps."""
+        try:
+            return self.client.request(op, timeout=timeout, **fields)
+        except ToolError as e:
+            step = dict(step, error=str(e))
+            if not isinstance(e, AgentError):                    # the guest's answer, if one came later, was not waited for
+                step["no_answer"] = True
+            self._step(step.pop("op"), step.pop("what", None), expect, **step)
+            raise
+
     def _step(self, op, what, expect, **extra):
-        step = {"i": len(self.manifest["steps"]) + 1, "op": op, "what": what, "expect": expect}
+        step = {"i": len(self.manifest["steps"]) + 1, "op": op, "expect": expect}
+        if what is not None:
+            step["what"] = what
         step.update(extra)
         for e in expect:
             e["what"] = "step %d" % step["i"]
@@ -613,6 +676,8 @@ class Session:
             raise ToolError("the session is not started")
         chunk = self.client.hello.get("fs_chunk", 4096) if hasattr(self.client, "hello") else 4096
         expect = []
+        step = {"what": "write %s (%d bytes)" % (path, len(data)), "path": path, "bytes": len(data), "content_sha256": _sha(data), "mode": mode,
+                "append": append, "content_b64": base64.b64encode(data).decode()}
         for i in range(0, max(len(data), 1), chunk):
             piece = data[i:i + chunk]
             b64 = base64.b64encode(piece).decode()
@@ -622,25 +687,26 @@ class Session:
                 req["append"] = "1"
             if more:
                 req["more"] = "1"
-            r = self.client.request("fs.write", timeout=60, path=path, mode=mode, append=append, more=more, data=b64)
+            r = self._request("fs.write", dict(step, op="fs.write"), expect + [req], timeout=60, path=path, mode=mode, append=append, more=more, data=b64)
             if r.get("written") != len(piece):
                 raise ToolError("fs.write stored %s of %d bytes" % (r.get("written"), len(piece)))
             expect += [req, {"kind": "fs.write.done", "ok": "1"}]
-        self._step("fs.write", "write %s (%d bytes)" % (path, len(data)), expect, path=path, bytes=len(data),
-                   content_sha256=_sha(data), mode=mode, append=append, content_b64=base64.b64encode(data).decode())
+        self._step("fs.write", step.pop("what"), expect, **step)
         return {"step": len(self.manifest["steps"]), "bytes": len(data)}
 
     def spawn(self, command):
         """Starts a background job. Its exit shows up as a job.exit audit line (exit code)."""
-        r = self.client.request("spawn", cmd=command)
-        n = self._step("spawn", "spawn %s" % command, [{"kind": "spawn", "cmd": _sha(command.encode())}, {"kind": "spawn.done", "ok": "1"}],
+        sent = {"kind": "spawn", "cmd": _sha(command.encode())}
+        r = self._request("spawn", {"op": "spawn", "what": "spawn %s" % command, "command": command}, [dict(sent)], cmd=command)
+        n = self._step("spawn", "spawn %s" % command, [sent, {"kind": "spawn.done", "ok": "1"}],
                        command=command, job_id=r["job_id"])
         return {"step": n["i"], "job_id": r["job_id"]}
 
     def signal(self, job_id, sig=15):
-        self.client.request("job.signal", job_id=job_id, sig=sig)
-        n = self._step("job.signal", "signal %d to job %d" % (sig, job_id),
-                       [{"kind": "job.signal", "job": str(job_id), "sig": str(sig)}, {"kind": "job.signal.done", "ok": "1"}],
+        what, sent = "signal %d to job %d" % (sig, job_id), {"kind": "job.signal", "job": str(job_id), "sig": str(sig)}
+        self._request("job.signal", {"op": "job.signal", "what": what, "job_id": job_id, "sig": sig}, [dict(sent)], job_id=job_id, sig=sig)
+        n = self._step("job.signal", what,
+                       [sent, {"kind": "job.signal.done", "ok": "1"}],
                        job_id=job_id, sig=sig)
         return {"step": n["i"]}
 
@@ -809,6 +875,9 @@ def replay_session(build_dir, d):
         raise ToolError("the bundle has no recorded result (%s)" % m.get("error", "the recording did not finish"))
     kernel, disk = _images(build_dir)
     _check_build(m, kernel, disk)
+    wrong = claims.check_session_inputs(m, d) + _check_recorded(m, d, "console.log", m["console_sha256"])
+    if wrong:
+        return {"identical": False, "differences": wrong + [NOT_RUN], "steps": [], "not_checked": claims.not_checked(m), "dir": d}
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         rep = os.path.join(work, "r")
@@ -833,7 +902,7 @@ def replay_session(build_dir, d):
         try:
             stalls = 0
             for attempt in range(REPLAY_ATTEMPTS):
-                for n in ("console.log", "qemu.out"):               # a retry starts from the same files as the first try
+                for n in ("console.log", "qemu.out", "link.out"):               # a retry starts from the same files as the first try
                     try:
                         os.unlink(os.path.join(rep, n))
                     except OSError:
@@ -856,11 +925,17 @@ def replay_session(build_dir, d):
             sha = _sha(f.read())
         diffs = []
         if sha != m["console_sha256"]:
-            diffs.append("console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
-        sd, ends = _compare_steps(m["steps"], audit_lines(con), m["shift"], m.get("audit"))
+            diffs.append("console_sha256: console output differs (recorded %s, replayed %s)" % (m["console_sha256"][:12], sha[:12]))
+        audit = audit_lines(con)
+        sd, ends = _compare_steps(m["steps"], audit, m["shift"], m.get("audit"))
         diffs += sd
+        if m.get("audit_lines", len(audit)) != len(audit):
+            diffs.append("audit_lines: the manifest says %s, the replay left %d" % (m["audit_lines"], len(audit)))
+        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"]) or \
+            ["expect: " + x for x in _compare_steps(m["steps"], audit, m["shift"])[0]]
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0, "stalls": stalls,
-                "steps": [{"i": st["i"], "op": st["op"], "command": st.get("command", st.get("what", "")),
+                "not_checked": claims.not_checked(m),
+                "steps": [{"i": st["i"], "op": st["op"], "command": claims.describe(st), "error": st.get("error"),
                            "exit_code": st.get("exit_code"), "stdout": st.get("stdout", ""), "stderr": st.get("stderr", ""),
                            "end_insn": st.get("end_insn")} for st in m["steps"]]}
     finally:
@@ -904,16 +979,22 @@ def fork_session(build_dir, parent_dir, after_step=None, timeout=600):
         base = Session(build_dir, dest=work, mode="base", memory_mb=m["memory_mb"], seed=m["seed"])
         base.start()
         for st in steps:
-            if st["op"] == "exec":
-                base.run(st["command"])
-            elif st["op"] == "fs.write":
-                if "content_b64" not in st:
-                    raise ToolError("step %d wrote a file but the bundle did not keep its content: cannot fork this bundle" % st["i"])
-                base.write_file(st["path"], base64.b64decode(st["content_b64"]), mode=st.get("mode", 0o644), append=st.get("append", False))
-            elif st["op"] == "spawn":
-                base.spawn(st["command"])
-            elif st["op"] == "job.signal":
-                base.signal(st["job_id"], st["sig"])
+            if st.get("no_answer"):
+                raise ToolError("the host stopped waiting for step %d (%s): cannot fork after it" % (st["i"], st["error"]))
+            try:
+                if st["op"] == "exec":
+                    base.run(st["command"])
+                elif st["op"] == "fs.write":
+                    if "content_b64" not in st:
+                        raise ToolError("step %d wrote a file but the bundle did not keep its content: cannot fork this bundle" % st["i"])
+                    base.write_file(st["path"], base64.b64decode(st["content_b64"]), mode=st.get("mode", 0o644), append=st.get("append", False))
+                elif st["op"] == "spawn":
+                    base.spawn(st["command"])
+                elif st["op"] == "job.signal":
+                    base.signal(st["job_id"], st["sig"])
+            except AgentError:
+                if "error" not in st:                          # the audit lines below tell whether it failed the same way
+                    raise
         time.sleep(0.5)
         got = _plain(audit_lines(os.path.join(base.dir, "console.log")))
         want = _plain(audit_lines_of(m))[:len(got)]

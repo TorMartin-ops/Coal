@@ -1,5 +1,4 @@
 """Recorder, the parts that need no QEMU: which disk a fresh guest starts from, and who can read what it writes."""
-import hashlib
 import os
 import shutil
 import sys
@@ -27,28 +26,6 @@ class Images(unittest.TestCase):
         pristine = os.path.join(self.dir, "disk.pristine.img")
         open(pristine, "w").close()
         self.assertEqual(recorder._images(self.dir), (os.path.join(self.dir, "kernel.bin"), pristine))
-
-
-class Inputs(unittest.TestCase):
-    def test_a_bundle_names_only_its_own_files_as_recorded(self):
-        d = tempfile.mkdtemp(prefix="coal-recorder-")
-        self.addCleanup(shutil.rmtree, d, True)
-        os.mkdir(os.path.join(d, "inputs"))
-        with open(os.path.join(d, "inputs", "00.bin"), "wb") as f:
-            f.write(b"echo hi")
-        os.symlink("00.bin", os.path.join(d, "inputs", "01.bin"))
-        for n in ("kernel.bin", "disk.pristine.img"):
-            open(os.path.join(d, n), "w").close()
-        empty, sha = hashlib.sha256(b"").hexdigest(), hashlib.sha256(b"echo hi").hexdigest()
-        ran = mock.Mock(side_effect=KeyError("replayed"))
-        for name, digest, error, why in (("inputs/00.bin", sha, KeyError, "replayed"), ("inputs/00.bin", empty, ToolError, "recorded with"),
-                                         ("/etc/hostname", sha, ToolError, "outside itself"), ("inputs/../../x", sha, ToolError, "outside itself"),
-                                         ("inputs/01.bin", sha, ToolError, "cannot read")):
-            recorder._write(d, {"format": 1, "kind": "run", "seed": 1, "memory_mb": 1, "budget_s": 1, "result": {}, "kernel_sha256": empty,
-                                "disk_sha256": empty, "inputs": [{"path": "/cmd.sh", "file": name, "sha256": digest}]})
-            with self.subTest(name=name), mock.patch.object(recorder, "_qemu", lambda: mock.Mock(run_guest=ran)), \
-                    self.assertRaisesRegex(error, why):
-                recorder.replay(d, d)
 
 
 class Private(unittest.TestCase):

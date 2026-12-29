@@ -4,6 +4,12 @@
 
 December 2026, newest first:
 
+- Test runs: a program that printed `@@COALTEST exit=0` itself was taken to have passed, in the test kit and in `coal_record_run`. The result line now
+  carries a random key per run that only init gets. Bundles of single commands without a key are refused: record them again.
+- A replay reports an edited manifest and names the field: commands, order, exit codes, output and guest options are compared with the replayed
+  guest. Before, a changed `command` was printed as part of an "identical" replay. Failed requests are kept as steps.
+- Security: a newline in a guest path of `coal_record_run` or of a replay bundle ran commands of `debugfs` on the host, which can write host
+  files. Such paths are refused, and a bundle's inputs are read only from its own directory.
 - The secrets filter also withholds `.envrc`, the configuration of git submodules and worktrees, the credential files of `gh` and under `.claude`, `.m2/settings.xml`,
   `local.settings.json` and shell histories.
 - Write-back leaves files in the guest whose names have control or text direction characters (they could forge lines of the diff) or that Windows

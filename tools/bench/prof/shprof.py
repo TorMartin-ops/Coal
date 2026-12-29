@@ -58,7 +58,7 @@ def run(build, out, name):
         subprocess.run(["timeout", "1500", "qemu-system-x86_64"] + args, stdin=subprocess.DEVNULL)
     serial = open(os.path.join(d, "serial.log"), errors="replace").read()
     subprocess.run(["rm", "-rf", d])
-    ok = "@@COALTEST exit=0 signal=0 timeout=0" in serial
+    ok = "@@COALTEST exit=0 signal=0 timeout=0" in serial          # no key: this runs our own benchmark
     print("%-24s %s" % (name, "ok" if ok else "FAILED\n" + serial[-1500:]))
     return ok
 

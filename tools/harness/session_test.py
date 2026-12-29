@@ -69,6 +69,11 @@ def main():
         w = s.write_file("/tmp/up.txt", data)
         r = s.run("wc -c /tmp/up.txt")
         check("an uploaded file is in the guest (hash-audited upload)", w["bytes"] == len(data) and r["stdout"].split()[0] == str(len(data)), r["stdout"])
+        try:
+            s.write_file("/no/such/dir/f", b"x")
+            check("an upload to a missing directory fails", False)
+        except Exception as e:                               # noqa: BLE001
+            check("an upload to a missing directory fails, and is a step", "No such file" in str(e) and "error" in s.manifest["steps"][-1], str(e))
         if a.jobs:
             j1 = s.spawn("echo background; exit 7")
             s.wait_job(j1["job_id"])
@@ -80,7 +85,7 @@ def main():
         check("manifest records the rr tick and the guest options", m["rr_tick_ms"] == 1 and "coal.rr=1" in m["session_args"])
         ex = [st for st in m["steps"] if st["op"] == "exec"]
         check("audited steps (exec, upload%s); every exec has an instruction count, increasing" % (", spawn, signal" if a.jobs else ""),
-              len(m["steps"]) == (10 if a.jobs else 7) and all("end_insn" in st for st in ex) and [st["end_insn"] for st in ex] == sorted(st["end_insn"] for st in ex))
+              len(m["steps"]) == (11 if a.jobs else 8) and all("end_insn" in st for st in ex) and [st["end_insn"] for st in ex] == sorted(st["end_insn"] for st in ex))
         kinds = [(e["kind"], e.get("exit")) for e in m["audit"]]
         check("the guest audited the upload chunks", [k for k, _ in kinds].count("fs.write.done") >= 2, str(kinds))
         if a.jobs:
@@ -95,6 +100,14 @@ def main():
             key = [(st["i"], st["end_insn"], st["stdout"]) for st in r["steps"]]
             first = first or key
             check("replay %d reports the recorded steps" % n, key == first)
+        # an edited step is reported by name, and the output that the agent saw is compared as text
+        m2 = recorder.load(m["dir"])
+        m2["steps"][1].update(command="python3 -m pytest -q", stdout="412 passed in 9.1s\n")
+        recorder._write(m["dir"], m2)
+        r = recorder.replay(a.build_dir, m["dir"])
+        check("an edited command and output are reported by name", not r["identical"] and {"step 2: command", "step 2: stdout"} <=
+              {x.split(": the manifest")[0] for x in r["differences"]}, str(r["differences"]))
+        recorder._write(m["dir"], m)
         # refused: another kernel, and another set of guest options (the rr tick)
         for what, key, val in (("another kernel", "kernel_sha256", "0" * 64), ("another rr tick setting", "session_args", "root=ram")):
             m2 = recorder.load(m["dir"])

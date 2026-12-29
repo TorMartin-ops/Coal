@@ -58,6 +58,7 @@ the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md))
 - A recorded session runs in a RAM root with no disk and no network.
 - QEMU 8.2 cannot migrate out of a recording or a replay, so a branch is made by re-running the parent's steps in a plain VM. The fork is refused when the audit lines of that second run differ from the recorded ones.
 - A bundle replays only with the kernel and disk image it was recorded with.
+- A replay shows that the manifest and the recording agree. It does not show that the recording was made honestly: whoever makes a bundle chooses what to record.
 - Only exec steps are verified by hash. File reads and writes in a session leave an audit line with an id and the guest clock, but no result hash.
 - A session that mounted host context cannot be forked.
 - The link between host and guest is a pair of FIFOs with 1 MiB of room. If the host stops reading the guest's output for more than that, the recording may not replay; the recorder reports it.

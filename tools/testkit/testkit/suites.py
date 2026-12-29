@@ -132,6 +132,7 @@ def unit_tests():
         host("unit", "gateway_replay_stall", [gw + "test_replay_stall.py"], 15, deterministic=True),
         host("unit", "gateway_restore_command", [gw + "test_restore_command.py", "RestoreCommand"], 7, deterministic=True),
         host("unit", "gateway_recorder", [gw + "test_recorder.py"], 1, deterministic=True),
+        host("unit", "gateway_bundle", [gw + "test_bundle.py"], 1, deterministic=True),
         host("unit", "docs_check", ["tools/harness/docs_check.py"], 5, deterministic=True),
         host("unit", "gateway_session_quit", [gw + "test_session_quit.py"], 5, deterministic=True),
         host("unit", "gateway_context", [gw + "test_context.py"], 5, deterministic=True),
@@ -145,6 +146,8 @@ def unit_tests():
         host("unit", "conformance_corpus", ["tools/harness/conformance/run.py", "--target", "host"], 5,
              count=re.compile(r"^total\s+(\d+)", re.M)),
         host("unit", "syscall_numbers", ["{sh}", SRC + "/scripts/check_syscall_numbers.sh"], 1, count=None),
+        host("unit", "guest_result_line", ["tools/harness/result_line_test.py", "--build-dir", "{build}"], 10, qemu=True, deterministic=True,
+             needs=("qemu", "e2fsprogs", "musl-gcc"), count=re.compile(r"^(ok) ", re.M)),
         host("unit", "guest_host_timeout", ["tools/sanitizers/test_guest_timeout.py"], 30, tags=("host-io",), qemu=True),
     ]
     for path in sorted(glob.glob(os.path.join(REPO, "tools/*/tests/test_*.py"))):

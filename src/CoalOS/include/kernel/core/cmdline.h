@@ -13,7 +13,14 @@
 /** Copies the command line (NULL for none) out of the loader's information, cut to 255 bytes. Call once, early. */
 void cmdline_init(const char *line);
 
-/** The whole line (empty when the loader gave none). */
+/**
+ * The value of a first word "coal.key=..." ("" for none, at most CMDLINE_KEY_MAX - 1 bytes). It shows that a result line comes
+ * from init and not from the program under test, so it is taken out of the line: /proc/cmdline and the log do not have it.
+ */
+#define CMDLINE_KEY_MAX 33
+const char *cmdline_key(void);
+
+/** The whole line (empty when the loader gave none), without the key. */
 const char *cmdline_raw(void);
 
 /**

@@ -255,7 +255,7 @@ def coal_record_run(call, a):
 
 
 @tool("coal_replay", "Replay a bundle made by coal_record_run (QEMU replays the recording; nothing is run for real) and "
-      "compare: serial output byte for byte, exit code and guest time. Needs the same kernel and disk image as the "
+      "compare: serial output byte for byte, exit code, guest time and what the manifest says. Needs the same kernel and disk image as the "
       "recording.",
       {"bundle": {"type": "string", "description": "Bundle directory returned by coal_record_run."}}, ["bundle"],
       title="Replay a bundle", read_only=True, task="always")
@@ -264,10 +264,15 @@ def coal_replay(call, a):
     if "output" not in r:                              # a session bundle
         return _session_replay_text(r)
     if r["identical"]:
-        text = "replay identical: %d instructions, output %d bytes\n--- output ---\n%s" % (r["guest_insn"], len(r["output"]), r["output"])
+        text = "replay identical: %d instructions, output %d bytes\n%s--- output ---\n%s" % (r["guest_insn"], len(r["output"]), _not_checked(r), r["output"])
     else:
         text = "REPLAY DIFFERS\n" + "\n".join(r["differences"]) + "\n--- replayed output ---\n" + r["output"]
-    return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"], "guest_insn": r["guest_insn"]}
+    return text, {"identical": r["identical"], "differences": r["differences"], "guest_ns": r["guest_ns"], "guest_insn": r["guest_insn"],
+                  "not_checked": r["not_checked"]}
+
+
+def _not_checked(r):
+    return "(fields of the manifest that a replay cannot check: %s)\n" % ", ".join(r["not_checked"]) if r.get("not_checked") else ""
 
 
 def _session_replay_text(r):
@@ -276,10 +281,12 @@ def _session_replay_text(r):
     lines += r["differences"]
     if r.get("stalls"):
         lines.append("(the replay stalled and was restarted %d time(s): a QEMU 8.2 idle-replay stall, see replay.md)" % r["stalls"])
+    if r.get("not_checked"):
+        lines.append(_not_checked(r).rstrip("\n"))
     for st in r["steps"]:
-        lines.append("step %d (%s, exit %s): %s" % (st["i"], st.get("op"), st["exit_code"], st["command"]))
+        lines.append("step %s (%s, exit %s): %s" % (st["i"], st.get("op"), st["exit_code"], st["command"]) + (" [failed: %s]" % st["error"] if st.get("error") else ""))
     return "\n".join(lines), {"identical": r["identical"], "differences": r["differences"], "guest_insn": r.get("guest_insn"),
-                              "steps": r["steps"], "stalls": r.get("stalls", 0)}
+                              "steps": r["steps"], "stalls": r.get("stalls", 0), "not_checked": r.get("not_checked", [])}
 
 
 def _session(call):
@@ -475,8 +482,8 @@ def coal_session_end(call, a):
 
 
 @tool("coal_session_replay", "Replay a session bundle with no host (QEMU replays the recording; nothing is run for real) and "
-      "compare the console byte for byte and every step's command hash, exit code, output hashes and guest instruction "
-      "count with the bundle. Needs the same kernel and disk image, and the same guest options (rr tick) as the recording.",
+      "compare the console byte for byte and every step of the manifest (command, order, exit code, output, guest instruction "
+      "count) with it; an edited manifest differs, and the field is named. Needs the same kernel and disk image, and the same guest options (rr tick) as the recording.",
       {"bundle": {"type": "string", "description": "Bundle directory returned by coal_session_end."}}, ["bundle"],
       title="Replay a session bundle", read_only=True, task="always")
 def coal_session_replay(call, a):

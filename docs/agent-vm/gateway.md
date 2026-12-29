@@ -204,7 +204,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 | Tool | What it does | Mode |
 |---|---|---|
 | `coal_record_run` | Run a shell command in a FRESH Coal OS guest under record/replay and keep a replay bundle: the command, its inputs, the recording and the result. | changes state |
-| `coal_replay` | Replay a bundle made by coal_record_run (QEMU replays the recording; nothing is run for real) and compare: serial output byte for byte, exit code and guest time. | read-only |
+| `coal_replay` | Replay a bundle made by coal_record_run (QEMU replays the recording; nothing is run for real) and compare: serial output byte for byte, exit code, guest time and what the manifest says. | read-only |
 | `coal_session_start` | Start a FRESH Coal OS guest under record/replay and keep it open for several steps (coal_session_run), ending in a replayable bundle (coal_session_end). | changes state |
 | `coal_session_run` | Run one shell command as the next step of the open recorded session. | changes state |
 | `coal_session_write` | Write a file (text) in the open recorded session's guest. | changes state |
@@ -212,7 +212,7 @@ Every tool also accepts `workspace_id` and `run_id` (see Handles).
 | `coal_session_signal` | Send a signal (default 15) to a background job of the open recorded session. | changes state |
 | `coal_session_wait` | Wait for a background job of the open recorded session to end and return its state. | changes state |
 | `coal_session_end` | Close the recorded session and keep the bundle. | changes state |
-| `coal_session_replay` | Replay a session bundle with no host (QEMU replays the recording; nothing is run for real) and compare the console byte for byte and every step's command hash, exit code, output hashes and guest instruction count with the bundle. | read-only |
+| `coal_session_replay` | Replay a session bundle with no host (QEMU replays the recording; nothing is run for real) and compare the console byte for byte and every step of the manifest (command, order, exit code, output, guest instruction count) with it; an edited manifest differs, and the field is named. | read-only |
 | `coal_session_fork` | Fork a finished recorded session: make a snapshot of its guest as it was after a given step, to start child sessions from (coal_session_start with the returned snapshot). | changes state |
 
 **Context from the host ([context.md](context.md))**
