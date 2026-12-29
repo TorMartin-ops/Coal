@@ -3,9 +3,13 @@
  * @brief Page cache of regular files (see mapcache.h).
  *
  * Locking: pc->lock (irq-safe spinlock) guards the page tree and the dirty counts; it is never held across file I/O.
- * pc->klock (sleeping) guards opening and closing the files the cache reads and writes with. g_pc_lock guards the list
+ * pc->klock (sleeping) lets one task at a time open the files the cache reads and writes with. g_pc_lock guards the list
  * of all caches; its order is g_pc_lock, then pc->lock. Nothing here takes an address-space lock, and the address-space
  * code only calls the non-sleeping entry points (mc_map_get, mc_map_put, mc_mark_dirty) under its own lock.
+ *
+ * Life of a cache: it goes with its inode, and its open files hold the inode. They are taken out of an idle cache (nmaps 0)
+ * under g_pc_lock and pc->lock, in the same section that finds it idle. So a cache that is counted in nmaps stays, and whoever
+ * gives up the count or takes the files does not look at it again after g_pc_lock.
  */
 #define LOG_MODULE "mapcache"
 
@@ -37,7 +41,7 @@ struct pcache {
     uint32_t nmaps;                     /* VMAs (and fills in progress) that use the cache; atomic */
     uint32_t ndirty;                    /* pages with `dirty` set; written under lock, read without */
     size_t npages;
-    mutex_t klock;                      /* opens and closes rf and wf */
+    mutex_t klock;                      /* held while rf and wf are opened */
     mutex_t flush_lock;                 /* one flush at a time */
     file_t *rf, *wf;
     struct vma_struct *vmas;            /* every VMA mapping the file, linked through rm_next */
@@ -140,83 +144,119 @@ static uint64_t file_size(file_t *f) {
 
 /* ---- opening ------------------------------------------------------------------------------------------------------ */
 
-int mc_attach(struct inode *ino, const struct path *path, bool writable) {
-    struct pcache *pc = pc_of(ino, true);
-    int rc = 0;
-
-    if (!pc) return -ENOMEM;
-    mutex_lock(&pc->klock);
-    if (!pc->rf) rc = vfs_open_path(path, O_RDONLY, &pc->rf);
-    if (rc == 0 && writable && !pc->wf) rc = vfs_open_path(path, O_RDWR, &pc->wf);
-    if (rc == 0) __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
-    mutex_unlock(&pc->klock);
-    return rc;
-}
-
 /* Set when the last user of the cache of an unlinked file went: mc_close_unlinked() closes such caches at the next point
  * that may sleep, so that the file's space is free when munmap, exit or execve returns instead of at the flusher's tick. */
 static uint32_t g_unlinked_idle;
 
 static void flush_pc(struct pcache *pc);
 
-/* Drops one use of the cache (a VMA, or a pin by a fill or a flush); never sleeps. */
+/* Drops one use of the cache (a VMA, or a pin by a fill or a flush); never sleeps. The cache may be gone afterwards. */
 static void maps_put(struct pcache *pc) {
+    uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
+
     if (__atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL) == 0 && pc->ino->nlink == 0)
         __atomic_store_n(&g_unlinked_idle, 1, __ATOMIC_RELEASE);
+    spinlock_release_irqrestore(&g_pc_lock, fl);
+}
+
+/* Opens a file for the cache. pc->klock is held and the cache counted; those that look for idle caches see the file whole or not at all. */
+static int open_file(struct pcache *pc, const struct path *path, int flags, file_t **slot) {
+    file_t *f;
+    int rc = vfs_open_path(path, flags, &f);
+
+    if (rc) return rc;
+    uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
+    spinlock_acquire(&pc->lock);
+    *slot = f;
+    spinlock_release(&pc->lock);
+    spinlock_release_irqrestore(&g_pc_lock, fl);
+    return 0;
+}
+
+int mc_attach(struct inode *ino, const struct path *path, bool writable) {
+    struct pcache *pc = pc_of(ino, true);
+    int rc = 0;
+
+    if (!pc) return -ENOMEM;
+    uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);        /* counted first: from here on nobody closes the files */
+    __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+    spinlock_release_irqrestore(&g_pc_lock, fl);
+    mutex_lock(&pc->klock);
+    if (!pc->rf) rc = open_file(pc, path, O_RDONLY, &pc->rf);
+    if (rc == 0 && writable && !pc->wf) rc = open_file(pc, path, O_RDWR, &pc->wf);
+    mutex_unlock(&pc->klock);
+    if (rc) maps_put(pc);
+    return rc;
 }
 
 void mc_map_get(struct inode *ino) { __atomic_add_fetch(&ino->pc->nmaps, 1, __ATOMIC_ACQ_REL); }
 void mc_map_put(struct inode *ino) { maps_put(ino->pc); }
 
-/* Closes the files of an idle cache (nothing maps it, nothing is dirty). */
-static bool close_files(struct pcache *pc) {
-    file_t *rf = NULL, *wf = NULL;
+/* Takes the files out of an idle cache (nothing maps it, nothing is dirty); g_pc_lock is held. The caller closes them without
+ * looking at the cache again: the last reference of the inode may be theirs, and another task may have freed it meanwhile. */
+static bool take_files(struct pcache *pc, file_t *f[2]) {
+    bool idle;
 
-    mutex_lock(&pc->klock);                     /* a cache with open files cannot be freed: the files hold the inode */
-    if (!__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty) {
-        rf = pc->rf;
-        wf = pc->wf;
+    if (!pc->rf && !pc->wf) return false;
+    spinlock_acquire(&pc->lock);
+    idle = !__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty;
+    if (idle) {
+        f[0] = pc->rf;
+        f[1] = pc->wf;
         pc->rf = pc->wf = NULL;
     }
-    mutex_unlock(&pc->klock);
-    if (!rf && !wf) return false;               /* someone mapped it again meanwhile: try next time */
-    if (rf) vfs_close(rf);                      /* the last reference of the inode may go here, and with it `pc` */
-    if (wf) vfs_close(wf);
-    return true;
+    spinlock_release(&pc->lock);
+    return idle;
+}
+
+static void close_files(file_t *f[2]) {
+    for (int i = 0; i < 2; i++) if (f[i]) vfs_close(f[i]);
 }
 
 void mc_close_idle(void) {
     for (;;) {
+        file_t *f[2];
         struct pcache *pc;
 
         uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
-        for (pc = g_pcs; pc; pc = pc->next)
-            if ((pc->rf || pc->wf) && !__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE) && !pc->ndirty) break;
+        for (pc = g_pcs; pc && !take_files(pc, f); pc = pc->next) { }
         spinlock_release_irqrestore(&g_pc_lock, fl);
-        if (!pc || !close_files(pc)) return;
+        if (!pc) return;
+        close_files(f);
     }
 }
 
 void mc_close_inode(struct inode *ino) {
     struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
+    file_t *f[2];
 
-    if (pc && (pc->rf || pc->wf)) (void)close_files(pc);
+    if (!pc) return;
+    uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
+    bool idle = take_files(pc, f);
+    spinlock_release_irqrestore(&g_pc_lock, fl);
+    if (idle) close_files(f);
 }
 
 void mc_close_unlinked(void) {
     if (!__atomic_exchange_n(&g_unlinked_idle, 0, __ATOMIC_ACQ_REL)) return;
     for (;;) {
+        file_t *f[2];
         struct pcache *pc;
 
         uintptr_t fl = spinlock_acquire_irqsave(&g_pc_lock);
         for (pc = g_pcs; pc; pc = pc->next)
             if ((pc->rf || pc->wf) && pc->ino->nlink == 0 && !__atomic_load_n(&pc->nmaps, __ATOMIC_ACQUIRE)) break;
-        if (pc) __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);    /* pinned: its files stay open while it is flushed */
+        if (pc && pc->ndirty) {                     /* pages written through a shared mapping: pinned while they are flushed */
+            __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+            spinlock_release_irqrestore(&g_pc_lock, fl);
+            flush_pc(pc);
+            fl = spinlock_acquire_irqsave(&g_pc_lock);
+            __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
+        }
+        bool idle = pc && take_files(pc, f);
         spinlock_release_irqrestore(&g_pc_lock, fl);
-        if (!pc) return;
-        if (__atomic_load_n(&pc->ndirty, __ATOMIC_ACQUIRE)) flush_pc(pc);  /* pages written through a shared mapping */
-        __atomic_sub_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
-        if (!close_files(pc)) return;               /* mapped again, or a page could not be written: the flusher retries */
+        if (!idle) return;                          /* none, mapped again, or a page could not be written: the flusher retries */
+        close_files(f);
     }
 }
 
@@ -405,7 +445,7 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n) {
     struct inode *ino = f->vnode->inode;
     struct pcache *pc = ino ? __atomic_load_n(&ino->pc, __ATOMIC_ACQUIRE) : NULL;
 
-    if (!pc || n <= 0 || !pc->npages) return;
+    if (!pc || n <= 0 || !__atomic_load_n(&pc->npages, __ATOMIC_RELAXED)) return;      /* a hint: looked at without the lock */
     for (uint64_t idx = pos >> 12; idx <= (pos + (uint64_t)n - 1) >> 12; idx++) {
         struct cpage *cp;
         uintptr_t phys = 0;
@@ -416,6 +456,7 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n) {
         if (cp) {
             rf = pc->rf;
             if (rf) {
+                __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);     /* rf stays open while the page is read again */
                 get_frame(cp->phys);
                 phys = cp->phys;
             } else {                                            /* nothing maps it: forget the page, it is read again later */
@@ -430,7 +471,6 @@ void mc_after_write(struct file *f, uint64_t pos, int64_t n) {
         }
         spinlock_release_irqrestore(&pc->lock, fl);
         if (!phys) continue;
-        __atomic_add_fetch(&pc->nmaps, 1, __ATOMIC_ACQ_REL);
         uint64_t size = file_size(rf);
         uint8_t *v = phys_to_virt(phys);
         size_t len = (idx << 12) >= size ? 0 : (size - (idx << 12) < PAGE_SIZE ? (size_t)(size - (idx << 12)) : PAGE_SIZE);

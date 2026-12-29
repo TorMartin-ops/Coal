@@ -50,7 +50,9 @@ About 32,000 lines of kernel C (40,000 with headers and assembly), including an 
   makes the PTE writable and marks the page dirty. `MAP_PRIVATE` maps the frame read-only with `PAGE_COW` and copies on the
   first write. Dirty pages go back through a write-only open of the file on `msync`/`munmap`, `sync`, unmount, the flusher,
   and before any `read`/`pread`/`ftruncate` of the file; a page is marked clean only when no page table maps it any more
-  (frame count 1). `read`/`write` and `ftruncate` keep the cache coherent (`mc_before_io`, `mc_after_write`,
+  (frame count 1). The cache's open files hold the inode, and with it the cache; they are closed by whoever takes them out
+  under `g_pc_lock` while nothing uses the cache (`nmaps`), so that nobody finds a cache that another task is freeing.
+  `read`/`write` and `ftruncate` keep the cache coherent (`mc_before_io`, `mc_after_write`,
   `mc_truncate`). A page wholly past the end of the file is `SIGBUS` on a fault. Known limit: truncating a file does not
   yet remove pages that are already mapped beyond the new end (they stay readable until unmapped; new faults get
   `SIGBUS`). `exec` maps `PT_LOAD` segments of the program and its interpreter from the cache (private, only the first 8 KiB
