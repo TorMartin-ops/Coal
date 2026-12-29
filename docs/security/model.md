@@ -28,7 +28,12 @@ Two things, in this order:
 - The kernel is one address space with one big lock around almost all of it, written in C, about 37,700 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
 - Side channels, resource exhaustion by the guest (a guest can use all the CPU and memory it was given), and denial of service against the gateway by a hostile guest are not defended against beyond a few caps. A hostile guest can make recordings fail to replay.
 - The network stack has no firewall and has not been fuzzed or reviewed in depth against hostile peers.
-- Replay bundles are not signed. A replay reports a manifest that was edited, not a recording that was made up. A bundle is trusted input: do not replay bundles from people you do not trust (see the open items below).
+- Replay bundles are not signed. A replay reports a manifest that was edited, not a recording that was made up. For a single command the exit status is what
+  the guest's init reported in your own replay, by a way that the command does not have; for a session the results rest on `agentd`, which a command in the
+  session can replace. What "identical" means for a bundle from somebody else: [replay.md](../agent-vm/replay.md). QEMU parses its recording, so a bundle is trusted input:
+  do not replay bundles from people you do not trust (see the open items below).
+- VM snapshots are trusted input too. `coal_restore` takes the program, the paths and the network from the gateway, and refuses a snapshot without exactly one
+  network argument, with a vsock device that the gateway does not give, or with a disk image that names another host file. The saved device state itself is parsed by QEMU.
 
 ## Defaults
 
@@ -40,7 +45,7 @@ Two things, in this order:
 | `coal_download` | Public addresses only. | `COAL_NET=open` removes the limit. |
 | Host directory mounted as context (`coal_context_mount`) | Only directories inside `COAL_CONTEXT_ROOTS`. Read-only on the host. | |
 | Secrets filter | `.env`, keys, `.ssh`, `.netrc`, credential and secret files, `.git/config` and similar are withheld. It goes by known names, not by content. Matching is case-insensitive and at any depth, and a name on the never-share list stays out even if the caller asks to allow it. | `allow` re-admits ordinary patterns only. The caller of the tool chooses it, so `allow=["*"]` shares `.env` and `.git/config`. |
-| Write-back from the guest (`coal_context_diff`, `coal_context_apply`) | The caller reviews a diff first; `coal_context_apply` writes exactly that diff and nothing else, refuses if the host file changed, keeps a `.coal-orig` backup. **It refuses any path inside `.git`** (hooks and repository state are never written back). Files it adds are mode 0644 unless the caller names a path as executable. Paths the secrets filter withholds are refused, and so are names with control or text direction characters and names that alias another one on Windows file systems. | |
+| Write-back from the guest (`coal_context_diff`, `coal_context_apply`) | The caller reviews a diff first; `coal_context_apply` writes exactly that diff and nothing else, refuses if the host file changed, keeps a `.coal-orig` backup. **It refuses any path inside `.git`** (hooks and repository state are never written back). Files it adds are mode 0644 unless the caller names a path as executable. Paths the secrets filter withholds are refused, and so are names with control or text direction characters and names that alias another one on Windows file systems, or `.git` or a withheld name on macOS ones. | |
 | HTTP endpoint | Loopback, bearer token in a 0600 file. | See [gateway.md](../agent-vm/gateway.md). |
 
 The MCP tool annotations tell a client which tools change state or are destructive (`coal_context_apply` is marked destructive), so that a client can ask its user first. That is a convention between the gateway and a well-behaved client, not an enforcement.

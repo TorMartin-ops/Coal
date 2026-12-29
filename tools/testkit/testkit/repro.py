@@ -35,8 +35,12 @@ cd "$(dirname "$0")" || exit 1
 rm -rf replay && mkdir replay
 export TMPDIR="$PWD/replay"
 LIMIT="${{COAL_REPLAY_TIMEOUT:-900}}"
-SLOT="${{COAL_TESTKIT_SLOT_DIR:-/tmp/coal-testkit-$(id -u)}}/0"
-mkdir -p -m 700 "$(dirname "$SLOT")"
+SLOTS="${{COAL_TESTKIT_SLOT_DIR:-/tmp/coal-testkit-$(id -u)}}"
+SLOT="$SLOTS/0"
+mkdir -p -m 700 "$SLOTS"
+if [ -z "$COAL_TESTKIT_SLOT_DIR" ] && [ -z "$(find "$SLOTS" -maxdepth 0 -type d -user "$(id -u)" -perm 700)" ] || [ -L "$SLOT" ]; then
+    echo "$SLOTS is not a private directory of this user, or its slot file is a link: set COAL_TESTKIT_SLOT_DIR to another directory" >&2; exit 1
+fi
 if [ -n "$COAL_TESTKIT_SLOT_HELD" ]; then ADMIT=""; else ADMIT="flock $SLOT"; fi     # a tool that already holds a slot must not queue for another
 if [ "$1" = gdb ]; then
     PORT=$((20000 + $$ % 20000))

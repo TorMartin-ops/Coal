@@ -31,7 +31,7 @@ def main():
         r = qemu.run_guest(qemu.GuestSpec(argv=argv, files=prog), os.path.join(a.build_dir, "kernel.bin"), os.path.join(a.build_dir, "disk.pristine.img"), 1)
         check("a program that prints exit=0 and %s is a %s" % (what, verdict[0]), (r.verdict, r.exit_code) == verdict, "%s %s (%s)" % (r.verdict, r.exit_code, r.detail))
         said = [line for line in r.serial.replace("\r", "").splitlines() if line.startswith("fake_result: ")]
-        check("it found no way to the key", len(said) == 6 and all(line.endswith(": kept") for line in said), "\n".join(said))
+        check("it found no way to the key", len(said) == 7 and all(line.endswith(": kept") for line in said), "\n".join(said))
     print("result_line_test: %s (%d failed)" % ("PASSED" if not failures else "FAILED", len(failures)))
     return 1 if failures else 0
 

@@ -12,6 +12,7 @@
 #define MAGIC2     672274793
 #define POWER_OFF  0x4321fedcu
 #define RESULT_KEY 0x57A11D12u                  /* COAL_REBOOT_CMD_RESULT_KEY (include/kernel/cpu/linux_abi.h) */
+#define RESULT     0x57A11D13u                  /* COAL_REBOOT_CMD_RESULT */
 
 static char buf[256 << 10];
 
@@ -24,6 +25,7 @@ int main(int argc, char **argv) {
 
     (void)argv;
     say("the key from the kernel", syscall(SYS_reboot, MAGIC1, MAGIC2, RESULT_KEY, key) == -1 && errno == EPERM && !key[0]);
+    say("init's own way to the host", syscall(SYS_reboot, MAGIC1, MAGIC2, RESULT, "exit=0 signal=0 timeout=0 ns=1000\n") == -1 && errno == EPERM);
     fd = open("/proc/cmdline", O_RDONLY);
     n = read(fd, buf, sizeof buf - 1);
     say("/proc/cmdline", n > 0 && !strstr(buf, "coal.key") && strstr(buf, "coal.test="));

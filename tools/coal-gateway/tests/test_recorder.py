@@ -51,6 +51,18 @@ class Private(unittest.TestCase):
         run, = os.listdir(os.path.join(self.dir, "runs"))
         self.assertEqual([self.mode("runs"), self.mode("runs", run), self.mode("sessions"), self.mode(s.dir)], ["0o700"] * 4)
 
+    def test_qemu_does_not_get_the_gateways_secrets(self):
+        """Of a recording and of a session's replay (the test kit starts the QEMU of a single command, with a list of its own)."""
+        qemu = mock.Mock(DEFAULT_SHIFT=6, RTC="r", qemu_binary=lambda: "q")
+        with mock.patch.object(recorder, "_qemu", lambda: qemu), mock.patch.object(recorder.subprocess, "Popen", side_effect=KeyError("no QEMU here")) as popen, \
+                mock.patch.dict(os.environ, CANARY_API_KEY="1", COAL_TESTKIT_SLOT_HELD="0"):
+            for start in (recorder.Session(self.dir, dest=os.path.join(self.dir, "sessions")).start, lambda: recorder._replay_once(["q"], self.dir, None)):
+                with self.assertRaises(KeyError):
+                    start()
+                env = popen.call_args.kwargs.get("env")
+                self.assertIsNotNone(env, "all of ours")
+                self.assertNotIn("CANARY_API_KEY", env)
+
     def test_context_cache(self):
         os.mkdir(os.path.join(self.dir, "old"), 0o755)
         for name in ("new", "old"):

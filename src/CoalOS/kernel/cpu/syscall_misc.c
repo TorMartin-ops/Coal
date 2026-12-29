@@ -337,6 +337,8 @@ long sc_root_only(void) {
     return cred_is_root(get_current_process()) ? -ENOSYS : -EPERM;
 }
 
+enum { DEBUG_CONSOLE_PORT = 0xE9, RESULT_LINE_MAX = 97 };
+
 long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd, uintptr_t arg) {
     (void)magic2;
     if (!cred_is_root(get_current_process())) return -EPERM;       /* CAP_SYS_BOOT is checked before the arguments */
@@ -363,6 +365,13 @@ long sc_reboot(uint32_t magic1, uint32_t magic2, uint32_t cmd, uintptr_t arg) {
     case COAL_REBOOT_CMD_RESULT_KEY:            /* being root is not enough: a test is root too */
         if (get_current_process()->tg->tgid != 1) return -EPERM;
         return copy_to_user((void *)arg, cmdline_key(), CMDLINE_KEY_MAX) ? -EFAULT : 0;
+    case COAL_REBOOT_CMD_RESULT: {              /* QEMU's debug console: no program has a way to it, as every one has to the serial ports */
+        char line[RESULT_LINE_MAX] = "";
+        if (get_current_process()->tg->tgid != 1) return -EPERM;
+        if (copy_from_user(line, (const void *)arg, sizeof(line) - 1)) return -EFAULT;
+        for (const char *p = line; *p; p++) outb(DEBUG_CONSOLE_PORT, (uint8_t)*p);
+        return 0;
+    }
     case COAL_REBOOT_CMD_SERIAL_HOLD:
         serial_hold_irqs(magic2 != 0);
         return 0;

@@ -81,6 +81,21 @@ class Sweep(unittest.TestCase):
         p.wait()
 
 
+class Child(unittest.TestCase):
+    def test_a_child_that_does_not_load_is_ended(self):
+        d = tempfile.mkdtemp(prefix="coal-child-")
+        self.addCleanup(shutil.rmtree, d, True)
+        proc = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        child = mock.Mock(proc=proc, workdir=d, children={}, keep_dirs=[])
+        with mock.patch.multiple(vmfork, spawn_child=lambda *a: child, load_child=mock.Mock(side_effect=vmfork.ToolError("no state"))):
+            with self.assertRaisesRegex(vmfork.ToolError, "no state"):
+                vmfork.start_child(None, None, 0)
+        self.assertIsNotNone(proc.returncode, "its QEMU still runs")
+        self.assertFalse(os.path.exists(d), "its memory and disk are still there")
+
+
 class Uris(unittest.TestCase):
     def test_paths_in_a_migration_uri_are_quoted(self):
         """QEMU gives them to a shell, and the build directory is part of them."""
@@ -426,6 +441,22 @@ for name in ("fallocate64", "fallocate"):
             vmfork.check_private(pid, ram)
         with self.assertRaisesRegex(vmfork.ToolError, "does not map"):              # one that does not map it at all
             vmfork.check_private(os.getpid(), ram)
+
+    def test_a_file_of_another_device_with_the_same_number_is_not_the_memory(self):
+        vmfork.shim_path()                                       # built before open() is replaced: the message names it
+        ram = self.ram_behind_a_link()
+        st = os.stat(ram)
+        dev, other = "%02x:%02x" % (os.major(st.st_dev), os.minor(st.st_dev)), "00:0f"
+        line = "7f00-7f01 rw-%s 00000000 %s %d %s\n"
+        good = line % ("p", dev, st.st_ino, "/x") + line % ("s", other, st.st_ino, "anon_inode:kvm-vcpu:0")
+        for maps, fine in ((good, True), (good + line % ("s", dev, st.st_ino, "/x"), False), (line % ("s", other, 1, os.path.realpath(ram)), False),
+                           (line % ("p", other, 1, os.path.realpath(ram)), True)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=maps)), self.subTest(maps=maps):
+                if fine:
+                    vmfork.check_private(1, ram)
+                else:
+                    with self.assertRaisesRegex(vmfork.ToolError, "does not map"):
+                        vmfork.check_private(1, ram)
 
     def test_a_child_is_checked_before_it_gets_its_state(self):
         ram, said = self.ram_behind_a_link(), []

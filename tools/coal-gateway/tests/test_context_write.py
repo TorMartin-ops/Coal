@@ -267,12 +267,14 @@ class WriteBack(unittest.TestCase):
 
     def test_names_that_forge_the_diff_or_alias_git_are_left_in_the_guest(self):
         from coal_gateway import context_write
-        bad = ("a\n+++ b\\main.c", "esc\x1b[2K", "rtl\u202egnp.exe", "GIT~1/x", ".git./hooks/x", ".git /x", "main.c.")
+        bad = ("a\n+++ b\\main.c", "esc\x1b[2K", "rtl\u202egnp.exe", "GIT~1/x", ".git./hooks/x", ".git /x", "main.c.", ".g\u200cit/config", "\ufeff.git/x", ".en\u200dv")
         for rel in bad:
             self.edit(rel, b"x\n")
         self.edit("caf\u00e9 \u65e5\u672c.txt", b"fine\n")
+        persian = "\u0645\u06cc\u200c\u0631\u0648\u062f.txt"                                   # a word that is spelled with U+200C
+        self.edit(persian, b"fine\n")
         d, sha = self.reviewed()
-        self.assertEqual([c["path"] for c in d["changes"]], ["caf\u00e9 \u65e5\u672c.txt"])
+        self.assertEqual([c["path"] for c in d["changes"]], ["caf\u00e9 \u65e5\u672c.txt", persian])
         for rel in bad:
             self.assertTrue(any(repr(rel) in u for u in d["unsupported"]), rel)
             with self.assertRaises(ToolError, msg=rel):

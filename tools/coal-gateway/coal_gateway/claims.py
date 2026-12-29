@@ -12,6 +12,7 @@ import json
 import os
 import re
 
+from . import context
 from .errors import AgentError
 from .frames import Decoder, FrameError
 
@@ -22,6 +23,9 @@ TOP = {"run": COMMON | {"command", "budget_s", "files", "inputs", "root_sha256",
        "session": COMMON | {"session_args", "rr_tick_ms", "link", "steps", "snapshot_sha256", "start", "context", "console_sha256",
                             "audit_lines", "audit"} | set(INFORMATIONAL)}
 RESULT = {"exit_code", "guest_ns", "guest_insn", "serial_sha256", "output", "qemu_icount_at_poweroff"}
+# Of one mount: what follows from the stored manifest of the directory, and what only the recorder knew.
+CONTEXT = {"name", "root_id", "entries", "files", "bytes"}
+CONTEXT_NOTES = ("denied", "skipped", "fetched", "fetched_bytes", "fetched_error")
 STEP = {"exec": {"command", "cmd_sha256", "exit_code", "stdout", "stderr", "out_bytes", "err_bytes", "stdout_sha256", "stderr_sha256",
                  "cwd", "end_ns", "end_insn"},
         "fs.write": {"what", "path", "bytes", "content_sha256", "mode", "append", "content_b64"},
@@ -30,7 +34,6 @@ STEP = {"exec": {"command", "cmd_sha256", "exit_code", "stdout", "stderr", "out_
         "ctx.mount": {"what", "name", "root_id"}}
 # Requests that change the guest: each belongs to a step (ctx.mounted stands for the requests of one mount).
 REQUESTS = {"exec", "spawn", "cancel", "job.signal", "job.release", "fs.write", "fs.mkdir", "fs.remove", "ctx.mounted"}
-GITCONFIG = "/etc/gitconfig"                        # written by the gateway itself after mounting a git repository
 OPTIONS = re.compile(r"\] boot: options: (.*)")
 MEMORY = re.compile(r"\] mem: .*")
 
@@ -60,7 +63,12 @@ def not_checked(m):
     out = [k for k in INFORMATIONAL if k in m]
     if m.get("snapshot_sha256"):
         out.append("seed")                          # used when the parent booted, not when the snapshot was loaded
+    if "qemu_icount_at_poweroff" in m.get("result", {}):
+        out.append("result.qemu_icount_at_poweroff")          # differs by a translation block from one replay to the next
+    for c in m.get("context", []):
+        out += ["context %s: %s" % (c.get("name"), k) for k in CONTEXT_NOTES if k in c]
     if m.get("kind") == "session":
+        out += ["step %d: the mounted directory's name on the host" % st["i"] for st in m["steps"] if st.get("op") == "ctx.mount"]
         out += ["step %d: the host stopped waiting, its error is not the guest's" % st["i"] for st in m["steps"] if st.get("no_answer")]
     return out
 
@@ -117,19 +125,37 @@ def check_session_inputs(m, d):
     claimed = [(c.get("name"), c.get("root_id")) for c in m.get("context", [])]
     if claimed != mounts:
         out.append(differs("context", claimed, mounts))
-    for name, root in mounts:
-        from . import context
+    for c in m.get("context", []):
+        out += unknown_fields(c, CONTEXT | set(CONTEXT_NOTES), "context %s: " % c.get("name"))
+    for n, (name, root) in enumerate(mounts):
         try:
-            with open(os.path.join(d, "context-%s.json" % os.path.basename(str(name)))) as f:
-                seen = context.root_id(json.load(f)["entries"])
+            entries = mounted_tree(d, name)
+            seen = context.root_id(entries)
+            files = [e["size"] for e in entries if e["type"] == "file"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             seen = "nothing readable (%s)" % e
         if seen != root:
             out.append(differs("context-%s.json" % name, root, seen))
+        elif claimed == mounts:
+            c = m["context"][n]
+            out += [differs("context %s: %s" % (name, k), c[k], v) for k, v in (("entries", len(entries)), ("files", len(files)), ("bytes", sum(files)))
+                    if k in c and c[k] != v]
     return out
 
 
+def mounted_tree(d, name):
+    """The entries of a mounted directory as the bundle in `d` keeps them."""
+    with open(os.path.join(d, "context-%s.json" % os.path.basename(str(name)))) as f:
+        return json.load(f)["entries"]
+
+
 # --- after the replay ----------------------------------------------------------------------------------------------------
+
+
+def check_result_lines(serial, key):
+    """Init prints the only line with the key of the run. A second one was printed by a command whose author knew the key."""
+    n = len(re.findall(r"@@COALTEST [^\r\n]* key=%s\b" % re.escape(key), serial))
+    return [] if n == 1 else ["result: the replay has %d lines with the key of the run, not one: the command prints result lines of its own" % n]
 
 
 def replies(path):
@@ -164,8 +190,9 @@ def describe(st):
 class _Steps:
     """Walks the steps of a manifest along the requests that the replayed guest received."""
 
-    def __init__(self, steps, audit, answers, shift):
-        self.steps, self.audit, self.answers, self.shift = steps, audit, answers, shift
+    def __init__(self, steps, audit, answers, shift, git, notes):
+        self.notes = notes
+        self.steps, self.audit, self.answers, self.shift, self.git = steps, audit, answers, shift, git
         self.requests = [e for e in audit if e["kind"] in REQUESTS]
         self.pos, self.out, self.at = 0, [], ""
 
@@ -190,6 +217,9 @@ class _Steps:
     def answer(self, st, rid):
         """The guest's answer to a request when it succeeded, as the step also claims; else None, and the errors are compared."""
         if st.get("no_answer"):
+            for r in self.answers.get(rid, []):                 # the host may say so of a command that failed: name what the guest said
+                said = ("exit code %s" % r.get("exit_code") if "exit_code" in r else "ok") if r.get("ok") else str(AgentError(r.get("error")))
+                self.notes.append("%sthe guest did answer: %s" % (self.at, said))
             return None
         r = self.one(self.answers.get(rid, []), "answers to it")
         if r is None:
@@ -262,9 +292,12 @@ class _Steps:
         tail = " as /ctx/%s (root %s)" % (st.get("name"), str(st.get("root_id"))[:12])
         if not str(st.get("what")).endswith(tail):              # what stands before it is the directory's name on the host
             self.differs("what", st.get("what"), "mount ..." + tail)
-        after = self.requests[self.pos] if self.pos < len(self.requests) else {}
-        if after.get("kind") == "fs.write" and after.get("path") == sha(GITCONFIG):
-            self.pos += 1
+        if st.get("name") in self.git:                          # the gateway's own write, which is no step
+            after = self.requests[self.pos] if self.pos < len(self.requests) else {}
+            if (after.get("kind"), after.get("path"), after.get("data")) == ("fs.write", sha(context.GITCONFIG), sha(context.GITCONFIG_B64)):
+                self.pos += 1
+            else:
+                self.out.append("%sthe directory is a git repository, and the gateway's own %s is not what followed" % (self.at, context.GITCONFIG))
 
     def step_fs_write(self, st, e):
         """An upload is one or more requests, each with the hash of its piece in base64."""
@@ -304,7 +337,13 @@ class _Steps:
         return [max(n - k, 0) for k in range(3)]
 
 
-def check_steps(steps, audit, answers, shift):
+def git_mounts(m, d):
+    """The names of the mounts of a session whose directory is a git repository, by the manifests in the bundle `d`."""
+    return {c["name"] for c in m.get("context", []) if context.is_git(mounted_tree(d, c["name"]))}
+
+
+def check_steps(steps, audit, answers, shift, git=(), notes=None):
     """The steps of a session against the replayed guest: which requests it received, in which order, and what it answered.
-    `audit`: its @@AGENTD lines with their ids; `answers`: see replies()."""
-    return _Steps(steps, audit, answers, shift).run()
+    `audit`: its @@AGENTD lines with their ids; `answers`: see replies(); `git`: see git_mounts().
+    `notes`: a list that gets what a reader should know and is no difference."""
+    return _Steps(steps, audit, answers, shift, git, [] if notes is None else notes).run()

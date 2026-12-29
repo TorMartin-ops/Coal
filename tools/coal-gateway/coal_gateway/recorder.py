@@ -76,6 +76,8 @@ def _check_paths(paths):
             ext2img.mkext2().check_guest_path(p)
         except (ValueError, TypeError, AttributeError) as e:
             raise ToolError("refused guest path: %s" % e)
+        if p == "/sbin/init":
+            raise ToolError("refused guest path: /sbin/init reports the exit status of the command, so it is always the disk image's own")
 
 
 def _read_inputs(m, d):
@@ -86,8 +88,11 @@ def _read_inputs(m, d):
         f = os.path.join(d, "inputs", os.path.basename(i["file"]))
         if i["file"] != "inputs/" + os.path.basename(f) or os.path.islink(f) or os.path.islink(os.path.dirname(f)) or not os.path.isfile(f):
             raise ToolError("cannot replay: the input %r is not a file in the bundle's inputs directory" % i["file"])
-        with open(f, "rb") as fh:
-            files[i["path"]] = fh.read()
+        try:
+            with os.fdopen(os.open(f, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:         # a link put there since the check is not followed
+                files[i["path"]] = fh.read()
+        except OSError as e:
+            raise ToolError("cannot replay: the input %r of the bundle: %s" % (i["file"], e.strerror))
     return files
 
 
@@ -201,6 +206,8 @@ def _finish(manifest, d, work, r, qemu, what):
             os.unlink(os.path.join(work, junk))
         except OSError:
             pass
+    if r.verdict in ("PASS", "FAIL") and not r.from_init:
+        r.verdict, r.detail = "CRASH", "init reported no result: the command ended the machine itself, or the kernel is from before December 2026 (call coal_build)"
     if r.verdict not in ("PASS", "FAIL") or r.exit_code is None:
         manifest["error"] = "%s: %s" % (r.verdict, r.detail)
         _write(d, manifest)
@@ -287,12 +294,15 @@ def replay(build_dir, d):
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),
                            workdir=work, final_icount=True)
-        got = {"exit_code": r.exit_code, "guest_ns": r.guest_ns,
+        got = {"exit_code": r.exit_code if r.from_init else None, "guest_ns": r.guest_ns,        # only init can say it, not the bundle's author
                "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest()}
         got["guest_insn"] = r.guest_insn
         got["output"] = _output(r.serial, qemu.find_result(r.serial, m["key"]))
         want = m["result"]
         diffs = [claims.differs(k, want.get(k), got[k]) for k in got if want.get(k) != got[k]]
+        diffs += claims.check_result_lines(r.serial, m["key"])
+        if not r.from_init:
+            diffs.append("exit_code: init reported none in the replay (the command ended the machine itself, or the kernel is from before December 2026)")
         root_img = os.path.join(work, "root.img")
         if "root_sha256" in m and os.path.exists(root_img) and sha256_file(root_img) != m["root_sha256"]:
             diffs.append("root_sha256: the root image made from the disk and the inputs is another one")
@@ -573,8 +583,11 @@ class Session:
         mt = self.ctx.mounts[name]
         with open(os.path.join(self.dir, "context-%s.json" % name), "w") as f:
             json.dump({"name": name, "root_id": info["root_id"], "entries": mt.manifest["entries"]}, f, separators=(",", ":"))
+        expect = [{"kind": "ctx.mounted", "root": info["root_id"]}]
+        if context.is_git(mt.manifest["entries"]):                        # the mount's own write, before any of the agent's
+            expect.append({"kind": "fs.write", "path": _sha(context.GITCONFIG.encode()), "data": _sha(context.GITCONFIG_B64.encode())})
         self._step("ctx.mount", "mount %s as /ctx/%s (root %s)" % (os.path.basename(path.rstrip("/")), name, info["root_id"][:12]),
-                   [{"kind": "ctx.mounted", "root": info["root_id"]}], name=name, root_id=info["root_id"])
+                   expect, name=name, root_id=info["root_id"])
         self.manifest.setdefault("context", []).append({k: info[k] for k in ("name", "root_id", "entries", "files", "bytes", "denied", "skipped")})
         return info
 
@@ -931,10 +944,11 @@ def replay_session(build_dir, d):
         diffs += sd
         if m.get("audit_lines", len(audit)) != len(audit):
             diffs.append("audit_lines: the manifest says %s, the replay left %d" % (m["audit_lines"], len(audit)))
-        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"]) or \
+        notes = claims.not_checked(m)
+        diffs += claims.check_steps(m["steps"], audit, claims.replies(os.path.join(rep, "link.out")), m["shift"], claims.git_mounts(m, d), notes) or \
             ["expect: " + x for x in _compare_steps(m["steps"], audit, m["shift"])[0]]
         return {"identical": not diffs, "differences": diffs, "dir": d, "guest_insn": ends[-1] if ends else 0, "stalls": stalls,
-                "not_checked": claims.not_checked(m),
+                "not_checked": notes,
                 "steps": [{"i": st["i"], "op": st["op"], "command": claims.describe(st), "error": st.get("error"),
                            "exit_code": st.get("exit_code"), "stdout": st.get("stdout", ""), "stderr": st.get("stderr", ""),
                            "end_insn": st.get("end_insn")} for st in m["steps"]]}

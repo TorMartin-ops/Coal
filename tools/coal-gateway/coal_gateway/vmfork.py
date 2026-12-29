@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -411,12 +412,13 @@ def child_command(machine, workdir, frozen_disk, ram_file, private):
 def check_private(pid, ram):
     """Raises ToolError unless process `pid` maps the file `ram` copy-on-write only. The shim is a request to the loader, which
     ignores it without an error when it cannot load it; the VM would then write into memory that others read."""
-    want, inode, shared = os.path.realpath(ram), os.stat(ram).st_ino, []
+    want, st, shared = os.path.realpath(ram), os.stat(ram), []
+    file_id = "%02x:%02x" % (os.major(st.st_dev), os.minor(st.st_dev)), str(st.st_ino)
     try:
         with open("/proc/%d/maps" % pid) as f:
             for line in f:
                 w = line.rstrip("\n").split(None, 5)
-                if int(w[4]) == inode or w[5:] == [want]:       # some file systems show another inode here than stat does
+                if (w[3], w[4]) == file_id or w[5:] == [want]:   # some file systems show another device or inode here than stat does
                     shared.append(w[1][3] != "p")
     except OSError as e:
         raise ToolError("cannot read how QEMU maps the VM's memory: %s" % e)
@@ -736,7 +738,7 @@ def save(machine, name, dest):
     return time.monotonic() - t0
 
 
-WD = "/coal-snapshot"                             # stands for the work directory in a command line taken from a snapshot
+WD = "@COAL_WORKDIR@"                             # stands for the work directory in a command line taken from a snapshot; part of no path
 _SOCK = r"%s/(com2|ttyS1)\.sock,server=on,wait=off" % WD
 _MODERN = r"(,disable-legacy=on)?"
 # What a forkable VM's command line consists of (Machine.boot): option -> its values, as a pattern. None takes no value.
@@ -750,7 +752,7 @@ _KNOWN = {
     "-device": "|".join((r"virtio-blk-(pci|device),drive=root" + _MODERN, r"virtio-serial-(pci|device)(,max_ports=2)?" + _MODERN,
                          r"virtserialport,chardev=\w+,nr=1,name=coal\.agent", r"virtconsole,chardev=\w+(,nr=0)?",
                          r"isa-serial,chardev=com2,index=1", r"virtio-balloon-(pci|device),free-page-reporting=on" + _MODERN,
-                         r"virtio-rng-pci" + _MODERN, r"vhost-vsock-pci,guest-cid=\d+" + _MODERN)),
+                         r"virtio-rng-pci" + _MODERN)),
 }
 
 
@@ -759,28 +761,35 @@ def _card(nic):
     return "none" if nic == "none" else m.group(1) if m else "e1000"
 
 
-def stored_command(meta, build_dir):
+def stored_command(meta, build_dir, virtio=()):
     """The QEMU command line for a snapshot. The stored one says which devices the saved state belongs to and nothing more: the program,
     the paths, the network and COAL_QEMU_ARGS are this gateway's own, and an argument no VM of ours has is refused. The
-    snapshot may be from a gateway with another policy, or from somebody else."""
+    snapshot may be from a gateway with another policy, or from somebody else. `virtio`: the devices this gateway gives its VMs."""
     from .machine import MICROVM, accel_args, nic_arg
     extra = os.environ.get("COAL_QEMU_ARGS", "").split()
     old = [str(a).replace(meta["workdir"], WD) for a in meta["cmd"]]
-    if extra and old[-len(extra):] == extra:
-        old = old[:-len(extra)]
+    if extra and old[-len(extra):] != extra:
+        raise ToolError("COAL_QEMU_ARGS is %r now, and the snapshot was taken without it: a device in it would not fit the saved state. Set it to "
+                        "what it was then, or take the snapshot again" % " ".join(extra))
+    old = old[:len(old) - len(extra)]
     name = "qemu-system-x86_64" + ("-microvm" if os.path.basename(old[0]) == "qemu-system-x86_64-microvm" else "")
     qemu = shutil.which(name)
     if qemu is None:
         raise ToolError("%s is not installed; this snapshot needs it" % name)
-    out, args = [qemu], iter(old[1:])
+    out, args, cards = [qemu], iter(old[1:]), 0
     for opt in args:
         val = None if opt in _KNOWN and _KNOWN[opt] is None else next(args, "")
         if opt == "-nic":
+            cards += 1
             if val != "none":                                 # none is less than any policy gives
                 if _card(nic_arg()) != _card(val):
                     raise ToolError("the snapshot has a network card (%s) and this gateway gives its VMs %s: restore it with the COAL_NIC it "
                                     "was taken with, or take it again" % (_card(val), _card(nic_arg())))
                 val = nic_arg()
+        elif opt == "-device" and val.startswith("vhost-vsock-pci,"):        # a way to the host's vsock listeners, past the network policy
+            if "vsock" not in virtio or val != "vhost-vsock-pci,guest-cid=%d,disable-legacy=on" % virtio["vsock"]:
+                raise ToolError("the snapshot has a vsock device (%s) and this gateway does not give its VMs that one: restore it with the "
+                                "--virtio it was taken with, or take it again" % val)
         elif opt == "-kernel":
             val = os.path.join(build_dir, "kernel.bin")
         elif opt == "-object" and re.fullmatch(r"memory-backend-file,id=ram0,size=\d+M,mem-path=.+,share=on", val):
@@ -795,7 +804,25 @@ def stored_command(meta, build_dir):
         if opt == "-accel" and val == "kvm" and "kvm" not in accel_args():
             raise ToolError("the snapshot was taken under KVM, which this gateway does not use now (COAL_ACCEL, /dev/kvm)")
         out += [opt] if val is None else [opt, val]
+    if cards != 1:                                            # without one QEMU adds a card of its own, on an open network
+        raise ToolError("the snapshot's QEMU command line has %d -nic arguments and every VM of ours has one: take the snapshot again" % cards)
     return out + extra
+
+
+def check_files(src, ram):
+    """The files of a snapshot stand alone, as save() writes them. A link, or a disk image that names a backing file or an external
+    data file, would show the guest another file of this host."""
+    for name in ("state", "disk.qcow2") + (("ram",) if ram else ()):
+        path = os.path.join(src, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ToolError("cannot restore: %s of the snapshot is not a regular file" % name)
+    with open(os.path.join(src, "disk.qcow2"), "rb") as f:
+        head = f.read(80).ljust(80, b"\0")
+    magic, version, backing = struct.unpack(">4sIQ", head[:16])
+    features = struct.unpack(">Q", head[72:80])[0] if version > 2 else 0
+    if magic != b"QFI\xfb" or backing or features & 4:                          # 4: external data file
+        raise ToolError("cannot restore: disk.qcow2 of the snapshot is not a qcow2 image that stands alone (it names another file, or "
+                        "is something else)")
 
 
 def load(machine, src):
@@ -806,10 +833,11 @@ def load(machine, src):
     k = os.path.join(machine.build_dir, "kernel.bin")
     if os.path.exists(k) and os.path.getsize(k) != meta["kernel_bytes"]:
         raise ToolError("the kernel changed since this snapshot was taken; it cannot be restored")
+    check_files(src, meta["ram_in_file"])
     t0 = time.monotonic()
     shell = Machine(attach=None, virtio="")
     shell.virtio, shell.workdir, shell.memory_mb = machine.virtio, WD, meta["memory_mb"]
-    shell.qemu_cmd = stored_command(meta, machine.build_dir)
+    shell.qemu_cmd = stored_command(meta, machine.build_dir, machine.virtio)
     shell.build_dir = machine.build_dir
     shell.link_file = meta.get("link_file", shell.link_file)        # absent in snapshots from before the fallback link
     if shell.link_file not in (LINK_FILE, SERIAL_FILE):

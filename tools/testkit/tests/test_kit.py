@@ -1,5 +1,6 @@
 """Tests of the test kit itself: admission, QEMU arguments, determinism rules, no retries, reports. No QEMU needed."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from testkit import cli, qemu, report, runner, slots, suites  # noqa: E402
+from testkit import cli, qemu, report, repro, runner, slots, suites  # noqa: E402
 from testkit.model import FAIL, NONDET, PASS, Test  # noqa: E402
 
 FAKE_BUILD = types.SimpleNamespace(dir="/tmp", reset_disk=lambda: None)
@@ -138,6 +139,30 @@ class Slots(SlotDir):
             with self.assertRaisesRegex(OSError, "not a private directory"):
                 slots.acquire()
 
+    def test_the_replay_script_checks_the_directory_too(self):
+        """replay.sh of a failure bundle waits for a slot with flock, which would follow a link and make a file behind it."""
+        d, bins, victim = (os.path.join(self.tmp, n) for n in ("mine", "bin", "victim"))
+        os.mkdir(bins)
+        for name in ("flock", "qemu-system-x86_64"):
+            with open(os.path.join(bins, name), "w") as f:
+                f.write("#!/bin/sh\necho %s\n" % name)
+            os.chmod(os.path.join(bins, name), 0o755)
+        sh = os.path.join(self.tmp, "replay.sh")
+        with open(sh, "w") as f:
+            f.write(repro.replay_script([], 6).replace("/tmp/coal-testkit-$(id -u)", d))
+        env = {k: v for k, v in os.environ.items() if k != "COAL_TESTKIT_SLOT_DIR"}
+
+        def run(**more):
+            return subprocess.run(["sh", sh], capture_output=True, text=True, env=dict(env, PATH=bins + ":" + os.environ["PATH"], **more))
+        self.assertIn("flock", run().stdout)
+        os.symlink(victim, os.path.join(d, "0"))
+        self.assertIn("COAL_TESTKIT_SLOT_DIR", run().stderr)
+        os.unlink(os.path.join(d, "0"))
+        os.chmod(d, 0o777)
+        r = run()
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("flock", run(COAL_TESTKIT_SLOT_DIR=d).stdout, "a directory the operator named is his choice")
+
     def test_children_inherit(self):
         s = slots.acquire()
         os.environ.update(slots.held_env(s))
@@ -195,6 +220,20 @@ class QemuArgs(unittest.TestCase):
             self.assertIsNone(qemu.find_result(forged, ""))
         self.assertNotEqual(key, qemu.new_key())
         self.assertTrue(qemu.kernel_cmdline(qemu.GuestSpec(argv=["/x"], key=key), 1)[0] == "coal.key=" + key)
+
+    def test_what_init_reported_comes_first(self):
+        """A program that was told the key can print the line; it has no way to the debug console, where init's own report arrives."""
+        d = tempfile.mkdtemp(prefix="kit-result-")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIsNone(qemu.init_result(d))
+        for said, want in (("exit=4 signal=0 timeout=0 ns=5\n", "4"), ("", None), ("exit=4 signal=0", None), ("exit=0 signal=0 timeout=0 ns=5\n" * 2, None)):
+            with open(os.path.join(d, "result.log"), "w") as f:
+                f.write(said)
+            m = qemu.init_result(d)
+            self.assertEqual(m and m.group(1), want, said)
+        line = "@@COALTEST exit=%d signal=0 timeout=0 ns=5 key=" + "0" * 32
+        self.assertEqual(qemu.find_result("%s\n%s\n" % (line % 0, line % 4), "0" * 32).group(1), "4", "init speaks last")
+        self.assertIn("file:", self.args()[self.args().index("-debugcon") + 1])
 
     def test_normalize_drops_only_timestamps(self):
         a = "[    0.006] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=123 key=0123456789abcdef"
@@ -360,7 +399,8 @@ class RecordRunCannotWedgeTheSlot(unittest.TestCase):
 
     def test_record_and_replay(self):
         qemu.STALL_S = 60.0
-        spec = qemu.GuestSpec(argv=os.environ.get("COAL_RR_ARGV", "/usr/bin/hello").split(), budget_s=600)
+        spec = qemu.GuestSpec(argv=os.environ.get("COAL_RR_ARGV", "/usr/bin/hello").split(), budget_s=600,
+                              key=qemu.new_key())          # the same in both, as a bundle keeps it
         work = tempfile.mkdtemp()
         rec = qemu.run_guest(spec, "build/testkit/kernel.bin", "build/testkit/disk.img", 1, mode="record",
                              rrfile=os.path.join(work, "rr.bin"), workdir=work, keep=True, wall_s=1500)
