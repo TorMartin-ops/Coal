@@ -334,6 +334,7 @@ class Frozen:
     def __init__(self, state, ram, disk, ram_in_file, mem_mb, workdir):
         self.state, self.ram, self.disk, self.ram_in_file = state, ram, disk, ram_in_file
         self.mem_mb, self.workdir = mem_mb, workdir
+        self.boot_seq = 0                         # AgentClient.boot_seq of the VM: its job handles hold in the copies as well
         self.ram_copy = False                     # the RAM file is a copy made for the children (the parent runs on)
 
 
@@ -378,6 +379,7 @@ def freeze(machine, tag, keep_running=False):
         q.close()
     f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
     f.ram_copy = bool(keep_running and in_file)
+    f.boot_seq = machine.agent.boot_seq
     return f
 
 
@@ -479,6 +481,7 @@ def load_child(frozen, child):
     finally:
         q.close()
     child.agent = AgentClient(parse_address("unix:" + com2))
+    child.agent.boot_seq = frozen.boot_seq                       # the guest goes on where it was: no new hello, the same jobs
     from .machine import holds_back
     child.agent.read_ahead = holds_back(child.qemu_cmd, child.link_file)
     child.agent.explain = child.qemu_fate
@@ -696,7 +699,7 @@ def save(machine, name, dest):
         _img(["convert", "-q", "-O", "qcow2", frozen.disk, os.path.join(dest, "disk.qcow2")])
         meta = {"name": name, "memory_mb": machine.memory_mb, "ram_in_file": bool(frozen.ram), "cmd": machine.qemu_cmd,
                 "link_file": machine.link_file, "link_name": machine.link_name,
-                "workdir": machine.workdir, "generation": machine.generation, "created": time.time(),
+                "workdir": machine.workdir, "generation": machine.generation, "boot_seq": frozen.boot_seq, "created": time.time(),
                 "kernel_bytes": os.path.getsize(os.path.join(machine.build_dir, "kernel.bin"))}
         with open(os.path.join(dest, "meta.json"), "w") as f:
             json.dump(meta, f)
@@ -725,6 +728,7 @@ def load(machine, src):
     shell.link_name = meta.get("link_name", machine.link_name)
     frozen = Frozen(os.path.join(src, "state"), os.path.join(src, "ram") if meta["ram_in_file"] else None,
                     os.path.join(src, "disk.qcow2"), meta["ram_in_file"], meta["memory_mb"], src)
+    frozen.boot_seq = meta.get("boot_seq", 0)                       # absent in older snapshots
     c = start_child(shell, frozen, 0, kind="restore")
     if not c.agent.wait_ready(60, c.running):
         _kill(c)

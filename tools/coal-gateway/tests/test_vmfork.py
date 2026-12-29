@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -116,7 +117,9 @@ class StartProcess(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             machine.start_process(["/no/such/program"])
         r, w = os.pipe()
-        child = os.fork()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # "multi-threaded": that is the case under test
+            child = os.fork()
         if child == 0:                                           # as shared.py does; the starter's thread is not in the copy
             p = machine.start_process(["true"])
             os.write(w, b"ok" if p.wait() == 0 else b"no")
@@ -146,8 +149,8 @@ class FakeQmp:
         pass
 
 
-class FailedFork(unittest.TestCase):
-    """A fork that fails must leave the VM running, with no branch and nothing left in /dev/shm."""
+class FakeForks(unittest.TestCase):
+    """A machine whose QEMU is played by FakeQmp."""
 
     def setUp(self):
         from coal_gateway.machine import Machine
@@ -167,10 +170,37 @@ class FailedFork(unittest.TestCase):
             p = mock.patch.object(vmfork, name, value)
             p.start()
             self.addCleanup(p.stop)
-        self.before = self.files()
+    def answering(self):
+        """Children that start (a process that sleeps, with the sockets of a QEMU) and whose agentd answers."""
+        def overlay(base, top, base_format="raw"):
+            for name in ("qmp.sock", self.m.link_file):
+                open(os.path.join(os.path.dirname(top), name), "w").close()
+
+        class Client(vmfork.AgentClient):
+            def wait_ready(self, timeout, alive=None):
+                return True
+
+            def request(self, op, timeout=15.0, cancel=None, **fields):
+                self.sent = getattr(self, "sent", []) + [(op, fields)]
+                return {"job_id": 7}
+        self.m.agent = Client(None)
+        self.m.qemu_cmd = [sys.executable, "-c", "import time; time.sleep(300)"]
+        for name, value in (("make_overlay", overlay), ("AgentClient", Client)):
+            p = mock.patch.object(vmfork, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(lambda: [vmfork._kill(c) for c in self.m.children.values()])
+
+
+class FailedFork(FakeForks):
+    """A fork that fails must leave the VM running, with no branch and nothing left in /dev/shm."""
 
     def files(self):
         return sorted(os.path.join(d, f) for d, dirs, names in os.walk(self.root) for f in dirs + names if f != "workspace_id")
+
+    def setUp(self):
+        super().setUp()
+        self.before = self.files()
 
     def runs(self):
         return FakeQmp.ran.count("cont") >= FakeQmp.ran.count("stop") and FakeQmp.ran[-1] == "cont"
@@ -208,6 +238,30 @@ class FailedFork(unittest.TestCase):
             with self.subTest(pause_parent=paused), self.assertRaises(vmfork.ToolError):
                 vmfork.fork(self.m, 2, pause_parent=paused)
             self.check_whole()
+
+
+class Fork(FakeForks):
+    def test_job_handles_hold_in_the_copies_and_after_a_commit(self):
+        from coal_gateway import tools
+        self.answering()
+        self.m.agent.boot_seq = 3                                # the VM was rebooted twice
+        job = tools.job_handle(tools.Call(self.m, "r"), 7)
+        vmfork.fork(self.m, 1)
+        child = list(self.m.children.values())[0]
+        vmfork.fork(child, 1)
+        for m in (child, list(child.children.values())[0]):
+            self.assertEqual(tools.job_number(tools.Call(m, "r"), job), 7)
+        self.m.proc = None
+        vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(tools.job_number(tools.Call(self.m, "r"), job), 7)
+        self.m.agent._dispatch({"event": "hello"})               # the VM starts again: the job is gone
+        with self.assertRaisesRegex(vmfork.ToolError, "earlier boot"):
+            tools.job_number(tools.Call(self.m, "r"), job)
+        proc = self.m.proc
+        self.m.agent.close()
+        proc.kill()
+        proc.wait()
+        proc.stderr.close()
 
 
 HOLES = """

@@ -15,6 +15,8 @@ December 2026, newest first:
   paused for good. `coal_branch_abort` removes the saved device state as well.
 - Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
   outer branch.
+- Gateway: the handle of a background job (`j1-3`) holds in the copies of a VM, after `coal_branch_commit` and after `coal_restore` of a whole-VM
+  snapshot; it was refused as one "of an earlier boot" although the job ran on.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
