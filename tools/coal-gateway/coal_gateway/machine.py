@@ -223,6 +223,7 @@ class Machine:
             self.agent = AgentClient(parse_address(attach))
         self.build_dir = os.environ.get("COAL_BUILD_DIR", os.path.join(ROOT, "build", "coal-mcp"))
         self.lock = threading.Lock()
+        self.ended = False                    # a copy that a commit or an abort has ended: nothing starts in it again
         self.forkable = False
         self.memory_mb = default_memory_mb()
         self.keep_dirs = []                   # work directories of VMs that a running one still reads from
@@ -346,8 +347,13 @@ class Machine:
             cmdline.append("agentd.link=" + (VPORT if self.link_kind == "port" else "/dev/hvc0"))
         return args, cmdline, "unix:" + com2
 
+    def check_ended(self):
+        if self.ended:
+            raise ToolError("%s has ended: its branch was committed or aborted" % self.ws_override)
+
     def boot(self, rebuild=False, memory_mb=None, snapshot=False, timeout=60, forkable=None, screen=False):
         with self.lock:
+            self.check_ended()
             if self.attached:
                 return "attached to an existing Coal instance; nothing to boot"
             if self.running():
@@ -680,12 +686,14 @@ class Machine:
         d = self.vm_snap_dir(name)
         if os.path.exists(os.path.join(d, "meta.json")):
             with self.lock:
+                self.check_ended()
                 secs = vmfork.load(self, d)
             return "restored VM snapshot '%s' in %.2fs on the %s machine it was made on; agentd is ready" % (name, secs, self.machine_type)
         return self.restore(name)
 
     def fork(self, n, pause_parent=False):
         with self.lock:
+            self.check_ended()
             return vmfork.fork(self, n, pause_parent)
 
     def branch_commit(self, workspace_id):
@@ -707,6 +715,7 @@ class Machine:
 
     def need_agent(self):
         self.last_used = time.monotonic()
+        self.check_ended()
         if self.agent is None or (not self.attached and not self.running()):
             raise ToolError("Coal is not running; call coal_boot first")
         return self.agent

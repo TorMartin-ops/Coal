@@ -263,7 +263,10 @@ Arguments: `command`, `cwd`, `env`, `timeout_ms` (default 120000), `head_bytes` 
 (6000), `mem_mb`, `nproc`, `cpu_s`. Long output is cut to head and tail and the whole stream stays in a
 file in the VM; the note names it, and `coal_read_file` with `offset`/`max_bytes` reads any part of it.
 Commands are non-interactive (stdin `/dev/null`, no terminal, `PAGER=cat EDITOR=true CI=1 TERM=dumb
-GIT_TERMINAL_PROMPT=0`).
+GIT_TERMINAL_PROMPT=0`). `env` takes 512 entries; more is an error and nothing runs.
+
+`coal_write_file` and `coal_download` without `mode` give a file the permissions of the one it replaces, without setuid, setgid and sticky
+bits. A symbolic link at the path is replaced by a file with mode 0644 and its target stays as it is. The result says when either happened.
 
 ## Handles
 
@@ -273,7 +276,7 @@ The server keeps no session; state lives behind explicit handles passed as ordin
 |---|---|---|
 | `workspace_id` | `ws-1a2b3c4d` | The VM image plus its build directory. Minted on first use, stored in `<build-dir>/workspace_id`, shown by `coal_status`. Optional on every call; a wrong value is an error, so a client talking to the wrong gateway finds out |
 | `run_id` | `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` | Names a sequence of calls. The client picks it; calls without one belong to this process's default run. Every call of a run is logged to the same file |
-| `job_id` | `j<boot>-<n>` | A background job from `coal_spawn`. `<boot>` counts VM boots, so a handle from before a reboot is rejected instead of naming a different job |
+| `job_id` | `j<life>-<n>` | A background job from `coal_spawn`. `<life>` is random: a new one with every boot, copy (`coal_fork`) and restore. A copy or a restored VM also takes the handles of the jobs that it was copied with. Any other handle is refused instead of naming a different job |
 | `taskId` | opaque | A task (below) |
 
 ## Long calls: the tasks extension

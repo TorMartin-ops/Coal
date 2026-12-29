@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
+  not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
   buffers with its first data and gives them back in `TIME_WAIT`, segments find their connection by hash, and `listen` takes a backlog of up to
   4096 (`difftest/corpus`, program `manysock`).
@@ -21,14 +23,30 @@ December 2026, newest first:
   `timeout` or `working_dir` ran with the defaults and reported success. A client that sends stray arguments must drop them.
 - Gateway: the structured result of `coal_job_output` has the output (`text`) and that of `coal_context_diff` the diff (`diff`). A client that shows
   only the structured part had the model approve a diff it had not seen.
-- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit.
+- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit. Setuid,
+  setgid and sticky are dropped, and a symbolic link is replaced by a file with 0644; the result says so in both cases.
 - Gateway: a VM booted, restored or forked by a call that ran as an MCP task, or over HTTP, was killed when that call was over (the parent-death
   signal goes by thread). One thread that lives as long as the gateway now starts every VM.
 - Gateway: a `coal_fork` that fails (no room in `/dev/shm`, a copy that cannot be started) leaves the VM running and removes its files. The VM stayed
   paused for good. `coal_branch_abort` removes the saved device state as well.
 - Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
   outer branch.
-- Gateway: the handle of a background job (`j1-3`) holds in the copies of a VM, after `coal_branch_commit` and after `coal_restore` of a whole-VM
+- Gateway: `coal_branch_abort` or `coal_branch_commit` while a fork was going on inside a copy left QEMU processes that no `workspace_id` reached. It now
+  waits for that fork and ends its copies as well.
+- `coal_guide`: the network section says that only loopback works without a network card, which the default VM lacks, and `coal_screen` is
+  named with the `screen=true` it needs.
+- Gateway: after `coal_restore` the messages about a context mount say to mount under another name. "Mount again" failed, because the guest comes back with
+  the mounts of the snapshot.
+- Gateway: an apply in the parent while `coal_fork` was loading a copy. The copy showed the parent's change backwards in its diff, and applying that
+  put the old text back on the host.
+- Gateway: two copies of a VM that ran `coal_context_apply` at the same moment. One could fail after it had written host files, with no audit record
+  and a next diff against the old text. Applies now run one at a time, and an error of the host is recorded with what was written before it.
+- Gateway: `coal_branch_commit` of a copy that was itself paused (`coal_fork pause_parent=true` in it) left the VM paused for good. It now goes on.
+- Gateway: `coal_fork` and `coal_snapshot` during a file transfer. The copy could begin with half a request in agentd, and the fork then failed after 60 s
+  ("agentd did not answer").
+- Gateway: the handle of a background job is `j4f2a9c07-3` instead of `j1-3`, with a random part for each boot, copy and restore, and names that job
+  or none. Jobs started in two copies, or before and after a restore or a new boot, had the same handle, and `coal_job_signal` could kill the wrong one.
+- Gateway: the handle of a background job holds in the copies of a VM, after `coal_branch_commit` and after `coal_restore` of a whole-VM
   snapshot; it was refused as one "of an earlier boot" although the job ran on.
 - Context mounts follow `coal_fork` and `coal_branch_commit`: mount, fork, edit in a copy, diff and apply works (`docs/agent-vm/context.md`). Before, nobody
   answered when a copy opened a file that had not been fetched. agentd has a new request, `ctx.resend`.

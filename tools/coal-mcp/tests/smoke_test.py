@@ -63,6 +63,8 @@ def main():
         check(not err and "agentd is ready" in text, "boot", text)
         err, text = c.tool("coal_run", command="uname -a; echo hello | wc -c")
         check(not err and "Coal" in text and "exit code: 0" in text, "run uname and a pipe", text)
+        err, text = c.tool("coal_run", command="env | grep -c '^E[0-9]*='; echo $E299", env={"E%d" % i: "v%d" % i for i in range(300)})
+        check(not err and "300\nv299" in text, "300 entries of env arrive", text)
         err, text = c.tool("coal_run", command="echo data > /var/f && cat /var/f && ls /bin")
         check("data" in text and "coalbox" in text, "write, read and list files", text)
         # The user-space test programs (syscall_test, fault_test, fs_stress, kernel_test, sh_test, applet_test, the

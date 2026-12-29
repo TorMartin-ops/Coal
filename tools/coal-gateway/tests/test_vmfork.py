@@ -1,18 +1,20 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
 import base64
 import os
+import queue
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from coal_gateway import context, vmfork  # noqa: E402
+from coal_gateway import context, frames, vmfork  # noqa: E402
 
 
 class Sweep(unittest.TestCase):
@@ -276,11 +278,69 @@ class FailedFork(FakeForks):
             self.check_whole()
 
 
+class Link:
+    """agentd's end of a link: it answers every request, and lists the operations in FakeQmp.ran, between the commands to QEMU."""
+
+    def __init__(self):
+        self.answers, self.decoder, self.on = queue.Queue(), frames.Decoder(), {}
+
+    def connect(self, timeout):
+        pass
+
+    def close(self):
+        self.answers.put(b"")
+
+    def recv(self):
+        return self.answers.get()
+
+    def send(self, data):
+        for msg in self.decoder.feed(data):
+            FakeQmp.ran.append(msg["op"])
+            self.on.get(msg["op"], lambda: None)()
+            self.answers.put(frames.encode({"id": msg["id"], "ok": True}))
+
+
+class FreezeAndSenders(FakeForks):
+    def test_nothing_is_sent_between_the_sync_and_the_end_of_the_freeze(self):
+        link = Link()
+        agent = self.m.agent = vmfork.AgentClient(link)
+        self.addCleanup(agent.close)
+        senders = []
+
+        def another_thread_sends():
+            t = threading.Thread(target=agent.send, args=("fs.write",))
+            t.start()
+            senders.append(t)
+            time.sleep(0.2)
+        link.on["exec"] = another_thread_sends                   # the sync has arrived and is not answered yet
+        vmfork.freeze(self.m, "t", keep_running=True)
+        senders[0].join(10)
+        ran = FakeQmp.ran
+        self.assertLess(ran.index("cont"), ran.index("fs.write"), ran)
+
+    def test_a_vm_that_takes_nothing_is_not_frozen(self):
+        self.m.agent = vmfork.AgentClient(Link())
+        self.addCleanup(self.m.agent.close)
+        stuck, free = threading.Event(), threading.Event()
+
+        def sender():
+            with self.m.agent.wlock:
+                stuck.set()
+                free.wait(30)
+        t = threading.Thread(target=sender)
+        t.start()
+        stuck.wait(10)
+        with mock.patch.object(vmfork, "scaled", lambda s: 0.1), self.assertRaisesRegex(vmfork.ToolError, "cannot be copied now"):
+            vmfork.freeze(self.m, "t")
+        free.set()
+        t.join()
+        self.assertEqual(FakeQmp.ran, [])
+
+
 class Fork(FakeForks):
     def test_job_handles_hold_in_the_copies_and_after_a_commit(self):
         from coal_gateway import tools
         self.answering()
-        self.m.agent.boot_seq = 3                                # the VM was rebooted twice
         job = tools.job_handle(tools.Call(self.m, "r"), 7)
         vmfork.fork(self.m, 1)
         child = list(self.m.children.values())[0]
@@ -295,6 +355,27 @@ class Fork(FakeForks):
             tools.job_number(tools.Call(self.m, "r"), job)
         self.end()
 
+    def test_a_job_handle_never_names_another_job(self):
+        """agentd numbers the jobs of every copy from where the copy began, so the first job after a fork has the same number in all of them."""
+        from coal_gateway import tools
+        self.answering()
+        call = lambda m: tools.Call(m, "r")                      # noqa: E731
+        old = tools.job_handle(call(self.m), 4)
+        vmfork.fork(self.m, 2)
+        vms = [self.m] + list(self.m.children.values())
+        handles = [tools.job_handle(call(m), 5) for m in vms]
+        self.assertEqual(len(set(handles)), 3, handles)
+        for i, m in enumerate(vms):
+            self.assertEqual(tools.job_number(call(m), old), 4)
+            for k, h in enumerate(handles):
+                if i == k:
+                    self.assertEqual(tools.job_number(call(m), h), 5)
+                else:
+                    with self.assertRaisesRegex(vmfork.ToolError, "another copy"):
+                        tools.job_number(call(m), h)
+        with self.assertRaises(vmfork.ToolError):
+            tools.job_number(call(type("M", (), {"need_agent": lambda self: vmfork.AgentClient(None)})()), old)      # the next coal_boot
+
     def end(self):
         """Ends the VM that a commit left as the main one."""
         proc = self.m.proc
@@ -302,6 +383,97 @@ class Fork(FakeForks):
         proc.kill()
         proc.wait()
         proc.stderr.close()
+
+    def test_a_copy_that_its_own_fork_paused_runs_on_when_it_is_committed(self):
+        self.answering()
+        vmfork.fork(self.m, 2)
+        child = list(self.m.children.values())[0]
+        vmfork.fork(child, 1, pause_parent=True)
+        grand = list(child.children.values())[0].proc
+        FakeQmp.ran.clear()
+        self.m.proc = None
+        vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(FakeQmp.ran, ["cont"], "the VM stays paused")
+        self.assertIsNotNone(grand.poll(), "a copy of the copy still runs")
+        self.end()
+
+    def test_a_copy_that_cannot_go_on_is_not_committed(self):
+        self.answering()
+        vmfork.fork(self.m, 2)
+        child, other = self.m.children.values()
+        vmfork.fork(child, 1, pause_parent=True)
+        with mock.patch.object(vmfork, "resume", side_effect=vmfork.ToolError("no answer")), self.assertRaisesRegex(vmfork.ToolError, "no answer"):
+            vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(list(self.m.children.values()), [child, other])
+        self.assertIsNone(other.proc.poll(), "the other copy was ended")
+
+    def end_during_an_inner_fork(self, end):
+        """Forks a copy, calls end(copy) while a fork inside the copy is half done, and returns the inner fork's VMs and the copy."""
+        self.answering()
+        self.m.fork(1)
+        child = list(self.m.children.values())[0]
+        load, spawn, loading, inner = vmfork.load_child, vmfork.spawn_child, threading.Event(), []
+
+        def spawned(*a, **kw):
+            inner.append(spawn(*a, **kw))
+            return inner[-1]
+
+        def slow(frozen, c):
+            loading.set()
+            time.sleep(0.4)
+            return load(frozen, c)
+
+        def forks():
+            try:
+                child.fork(2)
+            except vmfork.ToolError:
+                pass
+        with mock.patch.multiple(vmfork, load_child=slow, spawn_child=spawned):
+            t = threading.Thread(target=forks)
+            t.start()
+            loading.wait(10)
+            end(child)
+            t.join()
+        self.assertEqual(len(inner), 2)
+        for c in inner:
+            if c.proc is not None:
+                self.addCleanup(vmfork._kill, c)
+        return inner, child
+
+    def test_an_abort_during_an_inner_fork_leaves_no_vm(self):
+        inner, child = self.end_during_an_inner_fork(lambda child: self.m.branch_abort())
+        self.assertEqual([c.proc for c in inner + [child]], [None] * 3, "VMs that no workspace_id reaches still run")
+        for start in (lambda: child.fork(1), child.boot, child.need_agent):
+            with self.assertRaisesRegex(vmfork.ToolError, "has ended"):
+                start()                                          # a call that had waited for the abort
+
+    def test_a_commit_during_an_inner_fork_leaves_no_vm(self):
+        def commit(child):
+            self.m.proc = None
+            self.m.branch_commit(child.workspace_id)
+        inner, child = self.end_during_an_inner_fork(commit)
+        self.assertEqual([c.proc for c in inner], [None] * 2, "VMs that no workspace_id reaches still run")
+        self.assertIsNone(self.m.proc.poll(), "the kept copy was ended")
+        with self.assertRaisesRegex(vmfork.ToolError, "has ended"):
+            child.fork(1)
+        self.end()
+
+    def test_an_apply_after_the_freeze_is_not_in_the_copy(self):
+        """The copy has the files from before it. With the new base it would show them as edits, and an apply would undo the parent's."""
+        self.answering()
+        ctx = self.m.ctx = context.ContextMounts(self.m.agent, roots=[self.root], cas=os.path.join(self.root, "cas"))
+        ctx.mounts["proj"] = context.Mount("proj", self.root, {"entries": []}, ctx.cas)
+        ctx.mounts["proj"].base["before.txt"] = None
+        load = vmfork.load_child
+
+        def late(frozen, c):                                     # the parent runs on and applies while the copy loads
+            ctx.mounts["proj"].base["after.txt"] = None
+            ctx.writebacks.append("after")
+            return load(frozen, c)
+        with mock.patch.object(vmfork, "load_child", late):
+            vmfork.fork(self.m, 1)
+        copy = list(self.m.children.values())[0].ctx
+        self.assertEqual((copy.mounts["proj"].base, copy.writebacks), ({"before.txt": None}, []))
 
     def test_context_mounts_follow(self):
         self.answering()

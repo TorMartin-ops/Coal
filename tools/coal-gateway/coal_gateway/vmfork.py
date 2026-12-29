@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 
-from .agent import AgentClient
+from .agent import AgentClient, scaled
 from .errors import ToolError
 from .transport import parse_address
 
@@ -328,7 +328,9 @@ class Frozen:
     def __init__(self, state, ram, disk, ram_in_file, mem_mb, workdir):
         self.state, self.ram, self.disk, self.ram_in_file = state, ram, disk, ram_in_file
         self.mem_mb, self.workdir = mem_mb, workdir
-        self.boot_seq = 0                         # AgentClient.boot_seq of the VM: its job handles hold in the copies as well
+        self.boot_seq = 0                         # AgentClient.boot_seq of the VM: the run log's boot number goes on
+        self.lives = {}                           # AgentClient.lives() of the VM: the handles of its jobs hold in the copies as well
+        self.ctx = self.mounts = None             # the VM's ContextMounts, and what its frozen() gave while the VM stood still
         self.ram_copy = False                     # the RAM file is a copy made for the children (the parent runs on)
 
 
@@ -341,12 +343,20 @@ def freeze(machine, tag, keep_running=False):
     if not machine.running():
         raise ToolError("Coal is not running; call coal_boot")
     wd = machine.workdir
-    q = Qmp(os.path.join(wd, "qmp.sock"))
+    agent = machine.need_agent()
+    # Nothing may be on its way to agentd behind the sync: stopped with half a frame in, a copy waits for a rest that its host never
+    # sends, and takes the pings for it. So other senders wait until the state is written.
+    if not agent.wlock.acquire(timeout=scaled(40)):
+        raise ToolError("the VM does not take what is being sent to it, so it cannot be copied now")
+    q = copy = None
     state = os.path.join(wd, "state-%s" % tag)
-    copy = None
     try:
-        machine.need_agent().request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
+        q = Qmp(os.path.join(wd, "qmp.sock"))
+        agent.request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
         q.cmd("stop")
+        lives = agent.lives()
+        ctx = machine.ctx if machine.ctx is not None and machine.ctx.client is agent else None
+        mounts = ctx.frozen() if ctx else None
         top = os.path.join(wd, "layer-%s.qcow2" % tag)
         in_file = not getattr(machine, "ram_private", False)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": in_file}])
@@ -365,15 +375,18 @@ def freeze(machine, tag, keep_running=False):
     except BaseException:                         # whatever failed: the machine must not stay paused, with nobody to resume it
         _unlink(state, copy)                      # first: on a full /dev/shm the machine itself needs the room to go on
         try:
-            q.cmd("cont")
+            if q:
+                q.cmd("cont")
         except (ToolError, OSError):
             pass
         raise
     finally:
-        q.close()
+        agent.wlock.release()
+        if q:
+            q.close()
     f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
     f.ram_copy = bool(keep_running and in_file)
-    f.boot_seq = machine.agent.boot_seq
+    f.boot_seq, f.lives, f.ctx, f.mounts = agent.boot_seq, lives, ctx, mounts
     return f
 
 
@@ -501,7 +514,7 @@ def load_child(frozen, child):
     finally:
         q.close()
     child.agent = AgentClient(parse_address("unix:" + com2))
-    child.agent.boot_seq = frozen.boot_seq                       # the guest goes on where it was: no new hello, the same jobs
+    child.agent.boot_seq, child.agent.inherited = frozen.boot_seq, frozen.lives      # the guest goes on where it was: no new hello, the same jobs
     from .machine import holds_back
     child.agent.read_ahead = holds_back(child.qemu_cmd, child.link_file)
     child.agent.explain = child.qemu_fate
@@ -571,6 +584,17 @@ def _watch_idle(machine, branch, limit):
 
 
 def _kill(m):
+    """Ends a copy and what was copied from it. A fork or a restore that goes on inside it holds its lock, and would leave VMs that nobody
+    reaches: it is waited for. Locks are taken from a VM to its copies, never the other way."""
+    m.lock.acquire()
+    try:
+        m.ended = True
+        _end(m)
+    finally:
+        m.lock.release()
+
+
+def _end(m):
     for g in list(getattr(m, "children", {}).values()):          # a branch opened inside this child goes with it
         _kill(g)
     m.children, m.branch = {}, None
@@ -611,8 +635,8 @@ def fork(machine, n, pause_parent=False):
                 raise ToolError("child %d: agentd did not answer: %s" % (i + 1, c.qemu_fate()))
             notify_cloned(c, generation)
             c.generation = generation
-            if machine.ctx is not None and machine.ctx.client is machine.agent:
-                c.ctx = machine.ctx.for_copy(c.agent)
+            if frozen.ctx is not None:
+                c.ctx = frozen.ctx.for_copy(c.agent, frozen.mounts)
             kids[i] = c
             times[i] = time.monotonic() - t1
         except ToolError as e:
@@ -681,12 +705,16 @@ def commit(machine, workspace_id):
             raise ToolError("%s is a child of %s: commit it there first (workspace_id=%s), then commit %s here"
                             % (workspace_id, owner.workspace_id, owner.workspace_id, owner.workspace_id))
         raise ToolError("unknown workspace_id %r; children: %s" % (workspace_id, ", ".join(machine.children)))
+    with keep.lock:                                    # as in _kill
+        _commit(machine, b, keep)
+
+
+def _commit(machine, b, keep):
+    if keep.branch is not None:
+        abort(keep)                                    # a branch still open inside the child ends with the commit; the child may be paused for it
     for c in b.children:
         if c is not keep:
             _kill(c)
-    for g in list(keep.children.values()):             # a branch still open inside the child ends with the commit
-        _kill(g)
-    keep.children, keep.branch = {}, None
     old_agent, old_proc, old_wd = machine.agent, machine.proc, machine.workdir
     if machine.ctx:
         machine.ctx.close()
@@ -700,6 +728,7 @@ def commit(machine, workspace_id):
     for attr in ("proc", "agent", "workdir", "qemu_cmd", "disk_file", "ram_private", "qemu_stderr", "stderr_thread", "generation",
                  "link_file", "link_name", "ctx"):
         setattr(machine, attr, getattr(keep, attr))
+    keep.ended, keep.proc, keep.workdir = True, None, None      # a call that still waits for its lock must not fork or restore it
     machine.keep_dirs += keep.keep_dirs
     machine.agent.explain = machine.qemu_fate
     machine.branch, machine.children = None, {}
@@ -725,7 +754,7 @@ def save(machine, name, dest):
         _img(["convert", "-q", "-O", "qcow2", frozen.disk, os.path.join(dest, "disk.qcow2")])
         meta = {"name": name, "memory_mb": machine.memory_mb, "ram_in_file": bool(frozen.ram), "cmd": machine.qemu_cmd,
                 "link_file": machine.link_file, "link_name": machine.link_name,
-                "workdir": machine.workdir, "generation": machine.generation, "boot_seq": frozen.boot_seq, "created": time.time(),
+                "workdir": machine.workdir, "generation": machine.generation, "boot_seq": frozen.boot_seq, "lives": frozen.lives, "created": time.time(),
                 "kernel_bytes": os.path.getsize(os.path.join(machine.build_dir, "kernel.bin"))}
         with open(os.path.join(dest, "meta.json"), "w") as f:
             json.dump(meta, f)
@@ -845,7 +874,8 @@ def load(machine, src):
     shell.link_name = meta.get("link_name", machine.link_name)
     frozen = Frozen(os.path.join(src, "state"), os.path.join(src, "ram") if meta["ram_in_file"] else None,
                     os.path.join(src, "disk.qcow2"), meta["ram_in_file"], meta["memory_mb"], src)
-    frozen.boot_seq = meta.get("boot_seq", 0)                       # absent in older snapshots
+    frozen.boot_seq = meta.get("boot_seq", 0)
+    frozen.lives = {str(k): int(n) for k, n in meta.get("lives", {}).items()}       # absent in older snapshots
     c = start_child(shell, frozen, 0, kind="restore")
     if not c.agent.wait_ready(60, c.running):
         _kill(c)

@@ -270,6 +270,19 @@ class Mount:
     def _cas_path(self, sha):
         return os.path.join(self.cas, sha[:2], sha)
 
+    def store(self, sha, data):
+        """Puts a chunk into the cache, which the mounts of all copies and other gateways use at the same time."""
+        cp = self._cas_path(sha)
+        os.makedirs(os.path.dirname(cp), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cp))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, cp)
+        except OSError:
+            os.unlink(tmp)
+            raise
+
     def chunk(self, sha):
         """The bytes of a chunk named in the manifest, verified; ToolError for anything else or for a file that changed."""
         if sha not in self.index:
@@ -299,11 +312,7 @@ class Mount:
             data = f.read(CHUNK)
         if sha256_bytes(data) != sha:
             raise ToolError("%s changed on the host since the mount (chunk %d); re-mount to see the new state" % (e["path"], n))
-        os.makedirs(os.path.dirname(cp), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cp))
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, cp)
+        self.store(sha, data)
         self.served[sha] = self.served.get(sha, 0) + 1
         return data
 
@@ -339,11 +348,16 @@ class ContextMounts:
         client.add_listener(self._event)
         threading.Thread(target=self._worker, daemon=True).start()
 
-    def for_copy(self, client):
+    def frozen(self):
+        """(mounts, records of applies) as they are now, for for_copy() later. Taken while the VM stands still: an apply after that changes the
+        base, and a copy with the older files would take them for edits that put the old text back."""
+        return {name: m.for_copy() for name, m in list(self.mounts.items())}, list(self.writebacks)
+
+    def for_copy(self, client, frozen):
         """The same mounts for a copy of the VM (coal_fork), which asks on its own link. A diff that was shown stays with the VM it was
         made of."""
-        c = ContextMounts(client, self.roots, self.cas, {name: m.for_copy() for name, m in self.mounts.items()})
-        c.writebacks = list(self.writebacks)
+        c = ContextMounts(client, self.roots, self.cas, {name: m.for_copy() for name, m in frozen[0].items()})
+        c.writebacks = list(frozen[1])
         try:
             client.request("ctx.resend", timeout=30)     # what the VM had asked for when it was copied
         except AgentError:
@@ -394,7 +408,13 @@ class ContextMounts:
         manifest = scan(path, allow, exclude, roots=self.roots)
         mt = Mount(name, allowed_root(path, self.roots), manifest, self.cas)
         mt.allow, mt.exclude = tuple(allow), tuple(exclude)
-        self.client.request("ctx.begin", timeout=30, cmd=name)
+        try:
+            self.client.request("ctx.begin", timeout=30, cmd=name)
+        except AgentError as e:
+            if e.errno != 17:
+                raise
+            raise ToolError("the guest has a mount named %s already (after coal_restore it has those of the snapshot, and the host no longer answers "
+                            "for them): use another name" % name)
         text = manifest_text(manifest["entries"])[len(HEADER):]
         lines = text.splitlines(keepends=True)
         batch, size = [], 0

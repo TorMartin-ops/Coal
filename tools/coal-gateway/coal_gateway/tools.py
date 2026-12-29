@@ -32,7 +32,7 @@ def _window():
 WINDOW = _window()
 MAX_READ = 4 * 1024 * 1024     # default cap for an in-chat read; save_to has no cap
 LONG_RUN_MS = 30000            # an explicit coal_run timeout above this makes it a task
-JOB_HANDLE = re.compile(r"j(\d+)-(\d+)")
+JOB_HANDLE = re.compile(r"j([0-9a-f]{8})-(\d{1,9})")
 
 
 class Call:
@@ -143,12 +143,22 @@ def _str(args, key, required=True):
     return v
 
 
-def _env(args):
+def _env(call, args):
     env = args.get("env")
     if env is None:
         return None
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise ToolError("env must be an object of string values")
+    if "" in env:
+        raise ToolError("env has an entry without a name. Nothing was run")
+    most = call.agent().hello.get("env_max")
+    if most is None:                                    # an older agentd: it drops what is over 16 entries or 2048 bytes, and says nothing
+        if len(env) > 16 or sum(len(k.encode()) + len(v.encode()) + 2 for k, v in env.items()) > 2048:
+            raise ToolError("env has more than the agentd of this disk image takes (16 entries, 2 KiB). Nothing was run. Put them in a file "
+                            "that the command reads (. /tmp/env.sh), or make a new image with coal_reset")
+    elif len(env) > most:
+        raise ToolError("env has %d entries and agentd takes %d. Nothing was run. Put them in a file that the command reads (. /tmp/env.sh)"
+                        % (len(env), most))
     return env
 
 
@@ -164,16 +174,17 @@ def fmt_mode(mode, typ):
 
 
 def job_handle(call, n):
-    return "j%d-%d" % (call.agent().boot_seq, n)
+    return call.agent().job_handle(n)
 
 
 def job_number(call, handle):
-    """'j<boot>-<n>' -> n. A handle from an earlier boot names a job that no longer exists."""
+    """'j<life>-<n>' -> n. A handle from an earlier boot, or from another copy of the VM, names a job that is not in this VM, where the
+    same number may be another job."""
     m = JOB_HANDLE.fullmatch(handle) if isinstance(handle, str) else None
     if not m:
-        raise ToolError("job_id must look like j1-3 (as returned by coal_spawn)")
-    if int(m.group(1)) != call.agent().boot_seq:
-        raise ToolError("job %s belongs to an earlier boot of the VM and is gone" % handle)
+        raise ToolError("job_id must look like j4f2a9c07-3 (as returned by coal_spawn)")
+    if not call.agent().has_job(m.group(1), int(m.group(2))):
+        raise ToolError("job %s is not in this VM: it belongs to an earlier boot or to another copy. coal_jobs lists the jobs of this one" % handle)
     return int(m.group(2))
 
 
@@ -190,7 +201,7 @@ EXEC_PROPS = {
     "command": {"type": "string", "description": "Shell command line."},
     "cwd": {"type": "string", "description": "Working directory (default /)."},
     "env": {"type": "object", "additionalProperties": {"type": "string"},
-            "description": "Extra environment variables (PAGER=cat EDITOR=true CI=1 TERM=dumb GIT_TERMINAL_PROMPT=0 are preset)."},
+            "description": "Extra environment variables, at most 512 (PAGER=cat EDITOR=true CI=1 TERM=dumb GIT_TERMINAL_PROMPT=0 are preset)."},
     **LIMIT_PROPS}
 
 
@@ -417,7 +428,8 @@ def _ctx_for(call):
     if m.ctx is None:
         raise ToolError("no context mount in this VM; coal_context_mount makes one")
     if m.ctx.client is not m.agent:
-        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again")
+        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again, after coal_restore under "
+                        "another name")
     return m.ctx
 
 
@@ -629,7 +641,7 @@ def format_exec(r, timeout_ms):
       task=lambda a: isinstance(a.get("timeout_ms"), (int, float)) and a["timeout_ms"] > LONG_RUN_MS)
 def coal_run(call, a):
     t = _int(a, "timeout_ms", 120000, 100, 600000)
-    fields = _fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(a), timeout_ms=t,
+    fields = _fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(call, a), timeout_ms=t,
                      head=_opt_int(a, "head_bytes", 0, 1 << 20), tail=_opt_int(a, "tail_bytes", 0, 1 << 20),
                      **_limits(a))
     r = call.agent().request("exec", timeout=t / 1000 + 10, cancel=call.cancel, **fields)
@@ -647,7 +659,7 @@ def coal_run(call, a):
        "timeout_ms": {"type": "integer", "description": "Kill the job after this many ms (default: never)."}},
       ["command"], title="Start a background job")
 def coal_spawn(call, a):
-    r = call.agent().request("spawn", **_fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(a),
+    r = call.agent().request("spawn", **_fields(cmd=_str(a, "command"), cwd=_str(a, "cwd", False), env=_env(call, a),
                                                 timeout_ms=_opt_int(a, "timeout_ms", 1, 24 * 3600000),
                                                 **_limits(a)))
     h = job_handle(call, r["job_id"])
@@ -661,14 +673,14 @@ def coal_jobs(call, a):
     jobs = [j for j in call.agent().request("job.list")["jobs"] if not j.get("exec")]
     for j in jobs:
         j["job_id"] = job_handle(call, j["job_id"])
-    rows = ["%-8s %-8s %8d ms  %s" % (j["job_id"], j["state"], j["age_ms"], j["cmd"]) for j in jobs]
+    rows = ["%-13s %-8s %8d ms  %s" % (j["job_id"], j["state"], j["age_ms"], j["cmd"]) for j in jobs]
     return "%d job(s)\n%s" % (len(jobs), "\n".join(rows)), {"jobs": jobs}
 
 
 @tool("coal_job_status", "State of a background job: running or exited, exit code, signal, duration, killed_by "
       "(timeout, cancel, signal, rlimit_cpu) and any resource limit it hit. With wait_ms it blocks until the "
       "job ends or the time is up. release=true frees the job and deletes its output files once it has exited.",
-      {"job_id": {"type": "string", "description": "Handle from coal_spawn, like j1-3."},
+      {"job_id": {"type": "string", "description": "Handle from coal_spawn, like j4f2a9c07-3."},
        "wait_ms": {"type": "integer", "description": "Wait up to this long for the job to end (default 0, max 600000)."},
        "release": {"type": "boolean", "description": "Forget the job after reporting it (only if it has exited)."}},
       ["job_id"], title="Background job status")
@@ -857,19 +869,28 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
         run()
 
 
-def _mode(a, agent=None, path=None):
-    """The permissions to give a file: the `mode` argument, else those of the file at `path` that is about to be replaced, else 0644."""
-    mode = a.get("mode")
-    if mode is None:
-        try:
-            old = agent.request("fs.stat", path=path) if agent else {}
-        except AgentError:                                       # most often: there is no such file yet
-            old = {}
-        return old["mode"] & 0o777 if old.get("type") == "file" else 0o644
+def _mode(mode):
     try:
         return int(mode, 8) if isinstance(mode, str) else int(mode)
     except ValueError:
         raise ToolError("mode must be an octal string or an integer")
+
+
+def _write_mode(a, agent, path):
+    """(permissions, note) for the file that is about to be written at `path`: the `mode` argument, else those of the file it replaces, else
+    0644. The new content does not get a setuid, setgid or sticky bit by itself, and a symbolic link is replaced, not followed: the note says so."""
+    if a.get("mode") is not None:
+        return _mode(a["mode"]), ""
+    try:
+        old = agent.request("fs.stat", path=path)
+    except AgentError:                                           # most often: there is no such file yet
+        return 0o644, ""
+    if old.get("type") == "symlink":
+        return 0o644, "; it replaces a symbolic link, whose target is unchanged"
+    if old.get("type") != "file":
+        return 0o644, ""
+    mode = old["mode"] & 0o777
+    return mode, "; its mode was %o and is now %o, give mode=\"%o\" to keep it" % (old["mode"], mode, old["mode"]) if old["mode"] != mode else ""
 
 
 @tool("coal_write_file", "Write a file in the Coal OS file system. Provide exactly one of content, "
@@ -882,7 +903,7 @@ def _mode(a, agent=None, path=None):
        "content_base64": {"type": "string", "description": "Binary content, base64 encoded."},
        "host_path": {"type": "string", "description": "Host file to upload."},
        "append": {"type": "boolean", "description": "Append instead of truncating."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced, else 644."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced without setuid, setgid and sticky, else 644."}},
       ["path"], title="Write file in Coal OS", destructive=True, idem=True)
 def coal_write_file(call, a):
     path = _str(a, "path")
@@ -899,8 +920,9 @@ def coal_write_file(call, a):
     else:
         data = hostfiles.read_host_file(_str(a, "host_path"))
     append, agent = bool(a.get("append", False)), call.agent()
-    write_bytes(agent, path, data, _mode(a, None if append else agent, path), append)      # an append leaves the mode alone
-    return "wrote %d bytes to %s" % (len(data), path)
+    mode, note = (_mode(0o644 if a.get("mode") is None else a["mode"]), "") if append else _write_mode(a, agent, path)       # an append leaves the mode alone
+    write_bytes(agent, path, data, mode, append)
+    return "wrote %d bytes to %s%s" % (len(data), path, note)
 
 
 @tool("coal_download", "Download a URL on the HOST (http and https) and write it into the Coal file system. "
@@ -911,7 +933,7 @@ def coal_write_file(call, a):
        "path": {"type": "string", "description": "Absolute destination path inside Coal."},
        "max_bytes": {"type": "integer", "description": "Abort above this size (default 16 MiB, max 256 MiB)."},
        "timeout_s": {"type": "integer", "description": "Network timeout in seconds (default 30)."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced, else 644."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced without setuid, setgid and sticky, else 644."}},
       ["url", "path"], title="Download a URL into Coal OS", destructive=True, idem=True)
 def coal_download(call, a):
     url, path = _str(a, "url"), _str(a, "path")
@@ -920,8 +942,9 @@ def coal_download(call, a):
     if not re.match(r"https?://", url, re.I):
         raise ToolError("url must start with http:// or https://")
     data = hostfiles.fetch(url, timeout, limit)
-    write_bytes(call.agent(), path, data, _mode(a, call.agent(), path))
-    return "downloaded %d bytes from %s to %s" % (len(data), url, path)
+    mode, note = _write_mode(a, call.agent(), path)
+    write_bytes(call.agent(), path, data, mode)
+    return "downloaded %d bytes from %s to %s%s" % (len(data), url, path, note)
 
 
 @tool("coal_ls", "List a directory in Coal OS in ls -l style (type/mode, uid, gid, size, name).",
@@ -957,7 +980,7 @@ def coal_stat(call, a):
       ["path"], title="Make a directory in Coal OS", idem=True)
 def coal_mkdir(call, a):
     path = _str(a, "path")
-    call.agent().request("fs.mkdir", path=path, parents=bool(a.get("parents", False)), mode=_mode({"mode": a.get("mode", 0o755)}))
+    call.agent().request("fs.mkdir", path=path, parents=bool(a.get("parents", False)), mode=_mode(0o755 if a.get("mode") is None else a["mode"]))
     return "created " + path
 
 

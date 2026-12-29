@@ -7,6 +7,7 @@ mounted host directory and a file of it that is still on its way.
 The gateway runs in this process, so the test can hold back a chunk and make a fork fail. Output lines "ok <name>" are what the testkit
 counts."""
 import argparse
+import base64
 import hashlib
 import os
 import shutil
@@ -17,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
-from coal_gateway import mcp, tasks                        # noqa: E402
+from coal_gateway import mcp, tasks, vmfork                # noqa: E402
 from coal_gateway.machine import Machine                   # noqa: E402
 from coal_gateway.runlog import RunLog                     # noqa: E402
 
@@ -93,6 +94,80 @@ def failed_forks(c, m, tmp):
         m._monitor("cont")
 
 
+def commit_paused_copy(c):
+    a = c.tool("coal_fork", n=1)[2]["children"][0]
+    c.tool("coal_fork", n=2, pause_parent=True, workspace_id=a)
+    err, text, _ = c.tool("coal_branch_commit", child=a)
+    check("a copy that its own fork paused is committed", not err, text)
+    check("and runs", c.sh("echo on", timeout_ms=5000) == "on")
+
+
+def abort_during_inner_fork(c, m):
+    """The outer branch is aborted while a fork inside one of its copies is loading."""
+    a = c.tool("coal_fork", n=1)[2]["children"][0]
+    inner, spawn, spawned = [], vmfork.spawn_child, threading.Event()
+
+    def spawn_child(*args, **kw):
+        inner.append(spawn(*args, **kw))
+        spawned.set()
+        return inner[-1]
+    vmfork.spawn_child = spawn_child
+    pids = []
+    try:
+        t = threading.Thread(target=lambda: c.tool("coal_fork", n=1, workspace_id=a))
+        t.start()
+        if spawned.wait(60):
+            pids = [x.proc for x in inner if x.proc]
+        err, text, _ = c.tool("coal_branch_abort")
+        t.join()
+    finally:
+        vmfork.spawn_child = spawn
+    check("an abort while a copy is being copied leaves no QEMU", not err and pids and all(p.poll() is not None for p in pids), (text, len(pids)))
+    for p in pids:
+        p.kill()
+
+
+def restored(c, a_job, parent_job, proj):
+    """What a handle and a mount from before a commit or a restore mean after it."""
+    check("the kept copy's own job is found after the commit", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
+    check("a job of the discarded VM is not", c.tool("coal_job_status", job_id=parent_job)[0])
+    c.tool("coal_snapshot", name="jobs")
+    late = c.tool("coal_spawn", command="sleep 100000")[2]["job_id"]
+    c.tool("coal_restore", name="jobs")
+    check("a job from before the snapshot is found after coal_restore", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
+    new = c.tool("coal_spawn", command="sleep 100000")[2]["job_id"]
+    err, text, _ = c.tool("coal_job_status", job_id=late)
+    check("one from after it is refused, although a new job has its number", err and new.split("-")[1] == late.split("-")[1], (new, late, text))
+    said = c.tool("coal_context_diff", name="proj")[1] + c.tool("coal_context_mount", path=proj, name="proj")[1]
+    check("a mount from before the restore says to mount under another name", said.count("another name") == 2, said)
+    err, text, _ = c.tool("coal_context_mount", path=proj, name="again")
+    check("which works", not err and c.sh("cat /ctx/again/lazy.txt", timeout_ms=10000) == "lazy", text)
+
+
+def forks_under_upload(c, m):
+    """Forks while another thread uploads without a pause: a copy must not begin with half a frame in agentd."""
+    data, stop = base64.b64encode(os.urandom(6 << 20)).decode(), threading.Event()
+    failed = []
+
+    def upload():
+        while not stop.is_set():
+            err, text, _ = c.tool("coal_write_file", path="/tmp/up", content_base64=data)
+            if err:
+                failed.append(text)
+    t = threading.Thread(target=upload)
+    t.start()
+    time.sleep(0.5)
+    for _ in range(20):
+        err, text, d = c.tool("coal_fork", n=1)
+        if err:
+            failed.append(text)
+            break
+        c.tool("coal_branch_abort")
+    stop.set()
+    t.join()
+    check("twenty forks during uploads", not failed, failed)
+
+
 def run(c, m, proj, tmp):
     err, text, _ = c.tool("coal_boot", forkable=True, memory_mb=256, timeout_s=120)
     if not check("boot as a task", not err, text):
@@ -102,6 +177,7 @@ def run(c, m, proj, tmp):
         return
     c.tool("coal_reboot")                                          # so that the handles are not those of the first start
     failed_forks(c, m, tmp)
+    forks_under_upload(c, m)
 
     err, text, d = c.tool("coal_spawn", command="echo up; sleep 100000")
     job = d.get("job_id")
@@ -126,6 +202,11 @@ def run(c, m, proj, tmp):
     m.ctx.hold = None
     c.tool("coal_job_status", job_id=held, wait_ms=15000)
     check("and in the parent", c.tool("coal_job_output", job_id=held)[2].get("text", "").startswith(want))
+
+    a_job, parent_job = [c.tool("coal_spawn", command="sleep 100000", **ws)[2]["job_id"] for ws in ({"workspace_id": a}, {})]
+    err, text, _ = c.tool("coal_job_signal", job_id=a_job, signal=9)
+    check("the parent refuses the handle of a job in a copy", err and "another copy" in text, text)
+    check("and its own job with that number runs on", c.tool("coal_job_status", job_id=parent_job)[2].get("state") == "running", (a_job, parent_job))
 
     check("a copy fetches a file nobody has opened", c.sh("cat /ctx/proj/lazy.txt", workspace_id=a, timeout_ms=10000) == "lazy")
     c.sh("echo changed > /ctx/proj/a.txt", workspace_id=a)
@@ -154,6 +235,9 @@ def run(c, m, proj, tmp):
     host = {rel: open(os.path.join(proj, rel)).read() for rel in changed}
     check("the reviewed diff is applied to the host", not err and host == {"a.txt": "changed\n", "b.txt": "b0\nb\n", "run.sh": "#!/bin/sh\necho two\n"}, (text, host))
     check("nothing is left to apply", c.diff() == {}, c.diff())
+    restored(c, a_job, parent_job, proj)
+    commit_paused_copy(c)
+    abort_during_inner_fork(c, m)
 
 
 def main():

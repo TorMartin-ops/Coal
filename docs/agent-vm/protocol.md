@@ -88,8 +88,8 @@ Unsolicited messages have no `id`; they have `"event"` instead.
 | `rlimit` | a resource limit was hit | `job_id`, `resource` (`cpu`, `nproc`, `as`) |
 | `link_error` | a framing problem was detected | `message` |
 
-The `hello` event doubles as a boot marker: a gateway counts them, and a job id is only valid within
-the boot that issued it.
+The `hello` event doubles as a boot marker: a job id is only valid within the boot that issued it, so the
+gateway starts a new name for its job handles.
 
 ### Multiplexing
 
@@ -110,7 +110,7 @@ the socket holds (the gateway asks for one file chunk at a time on a link it did
 `ping` returns `{"pong":true}`. `hello` returns the agent description:
 
 ```json
-{"proto":1,"agent":"agentd","max_frame":262144,"max_jobs":32,"max_exec":6,"fs_chunk":98304,
+{"proto":1,"agent":"agentd","max_frame":262144,"max_jobs":32,"max_exec":6,"fs_chunk":98304,"env_max":512,
  "fs_write_offset":true,"fs_write_raw":true,"fs_read_raw":true,"spill_dir":"/tmp/agentd","rlimits":["cpu_s","mem_mb","nproc"]}
 ```
 
@@ -129,7 +129,7 @@ Common request fields of `exec` and `spawn`:
 |---|---|
 | `cmd` | the command line (required) |
 | `cwd` | working directory |
-| `env` | object of string values added to or overriding the defaults (at most 16 entries) |
+| `env` | object of string values added to or overriding the defaults (at most `env_max`, 512; more, or an entry without a name, is a `bad_request`. An agentd without `env_max` in its hello takes 16 entries and 2 KiB and drops the rest) |
 | `timeout_ms` | `exec`: default 120000, at most 3600000. `spawn`: default none |
 | `mem_mb` | `RLIMIT_AS` in MiB |
 | `cpu_s` | `RLIMIT_CPU` in seconds (SIGXCPU at the limit, SIGKILL two seconds later) |

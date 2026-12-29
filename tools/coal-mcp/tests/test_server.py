@@ -135,6 +135,27 @@ class InProcess(unittest.TestCase):
             self.assertIn(want, r["content"][0]["text"])
         self.assertEqual(ran, [])
 
+    def test_env_that_agentd_would_drop_is_refused(self):
+        sent = []
+        agent = type("Agent", (), {"boot_seq": 1, "hello": {}, "request": lambda self, op, **kw: sent.append(kw["env"]) or {}})()
+        m = self.gw.machine
+        m.agent, m.attached = agent, True
+        many, big = {"E%d" % i: "" for i in range(17)}, {"E": "x" * 2048}
+        try:
+            for hello, env, why in (({}, many, "16 entries"), ({}, big, "2 KiB"), ({"env_max": 16}, many, "17 entries and agentd takes 16"),
+                                    ({"env_max": 16}, {"": "x"}, "without a name")):
+                agent.hello = hello
+                for tool in ("coal_run", "coal_spawn"):
+                    r = self.call("tools/call", {"name": tool, "arguments": {"command": "x", "env": env}})["result"]
+                    self.assertTrue(r["isError"])
+                    self.assertIn(why, r["content"][0]["text"])
+            self.assertEqual(sent, [])
+            agent.hello = {"env_max": 512}
+            self.call("tools/call", {"name": "coal_run", "arguments": {"command": "x", "env": dict(many, **big)}})
+            self.assertEqual(sent, [dict(many, **big)])
+        finally:
+            m.agent, m.attached = None, False
+
     def test_a_copy_of_a_copy_is_addressed_by_its_workspace_id(self):
         from coal_gateway import vmfork
         from coal_gateway.machine import Machine
@@ -176,7 +197,7 @@ class InProcess(unittest.TestCase):
         self.assertIn(d["diff"], r["content"][0]["text"])
         self.gw.machine.agent = type("Agent", (), {"boot_seq": 1})()     # the VM was booted again or restored
         r = self.call("tools/call", {"name": "coal_context_diff", "arguments": {"name": "proj"}})["result"]
-        self.assertIn("mount again", r["content"][0]["text"])
+        self.assertIn("mount again, after coal_restore under another name", r["content"][0]["text"])
         self.gw.machine.agent = None
 
     def test_every_listed_argument_is_accepted(self):
@@ -331,10 +352,24 @@ class EndToEnd(unittest.TestCase):
             err, text = self.c.tool("coal_write_file", path=path, content="#!/bin/sh\necho hi\n", **args)
             self.assertFalse(err, text)
             self.assertEqual(oct(mode()), oct(want), "after a write with %s" % args)
+            self.assertNotIn("mode", text)
         link = os.path.join(self.tmp, "link.sh")                 # a link is replaced as before, not given the link's own 0777
         os.symlink(path, link)
         err, text = self.c.tool("coal_write_file", path=link, content="x")
         self.assertEqual((os.path.islink(link), oct(os.stat(link).st_mode & 0o7777)), (False, oct(0o644)), text)
+        self.assertIn("replaces a symbolic link", text)
+
+    def test_a_setuid_bit_is_not_dropped_in_silence(self):
+        path = os.path.join(self.tmp, "su")
+        for kept in (0o4755, 0o2755, 0o6711):
+            with open(path, "w") as f:
+                f.write("old")
+            os.chmod(path, kept)
+            err, text = self.c.tool("coal_write_file", path=path, content="new")
+            self.assertEqual(os.stat(path).st_mode & 0o7777, kept & 0o777, text)
+            self.assertIn('its mode was %o and is now %o, give mode="%o" to keep it' % (kept, kept & 0o777, kept), text)
+            err, text = self.c.tool("coal_write_file", path=path, content="new", mode="%o" % kept)
+            self.assertEqual((os.stat(path).st_mode & 0o7777, "mode" in text), (kept, False), text)
 
     def test_run_kills_the_whole_process_group_on_timeout(self):
         err, text = self.c.tool("coal_run", command="sleep 3137 & sleep 3138 | sleep 3139", timeout_ms=500)
@@ -425,7 +460,7 @@ class EndToEnd(unittest.TestCase):
         err, text = self.c.tool("coal_spawn", command="echo started; sleep 0.3; echo finished")
         self.assertFalse(err, text)
         handle = self.c.result("coal_jobs")["structuredContent"]["jobs"][0]["job_id"]
-        self.assertRegex(handle, r"j\d+-\d+")
+        self.assertRegex(handle, r"j[0-9a-f]{8}-\d+")
         err, text = self.c.tool("coal_job_status", job_id=handle, wait_ms=5000)
         self.assertIn("exited, exit code 0", text)
         err, text = self.c.tool("coal_job_output", job_id=handle)

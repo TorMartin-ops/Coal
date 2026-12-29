@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import stat
+import threading
 import time
 import fnmatch
 
@@ -327,6 +328,11 @@ def _apply_one(m, rel, c, backup, executable=False):
     ofd = None
     tmp = bname = None
     try:
+        if status != "deleted":                                         # first: nothing may fail once the host file is written
+            chunks = _chunks(c["data"])
+            for i, h in enumerate(chunks):
+                if not os.path.exists(m._cas_path(h)):
+                    m.store(h, c["data"][i * CHUNK:(i + 1) * CHUNK])
         if status == "added":
             tmp = _write_tmp(dfd, fname, c["data"], _new_mode(c, executable))
             try:
@@ -373,14 +379,7 @@ def _apply_one(m, rel, c, backup, executable=False):
         if status == "deleted":
             m.base[rel] = None
         else:
-            chunks = _chunks(c["data"])
             for i, h in enumerate(chunks):                              # the applied bytes become the mount's base: a later diff is against them
-                cp = m._cas_path(h)
-                if not os.path.exists(cp):
-                    os.makedirs(os.path.dirname(cp), exist_ok=True)
-                    with open(cp + ".tmp", "wb") as f:
-                        f.write(c["data"][i * CHUNK:(i + 1) * CHUNK])
-                    os.replace(cp + ".tmp", cp)
                 m.index.setdefault(h, ({"path": rel}, i))
             m.base[rel] = {"type": "file", "mode": base_mode, "size": len(c["data"]), "mtime": int(time.time()), "path": rel, "chunks": chunks}
             out["sha256"] = sha256_bytes(c["data"])
@@ -397,8 +396,17 @@ def _apply_one(m, rel, c, backup, executable=False):
             os.close(dfd)
 
 
+_applying = threading.Lock()                       # copies of a VM (coal_fork) have mounts of the same host directory
+
+
 def apply(mounts, name, expected, paths=None, who="gateway", backup=True, executable=()):
-    """`executable`: added paths that may keep the guest's executable bit; every other added file is written 0644."""
+    """`executable`: added paths that may keep the guest's executable bit; every other added file is written 0644. One apply at a time:
+    the check of a host file and the change belong together."""
+    with _applying:
+        return _apply(mounts, name, expected, paths, who, backup, executable)
+
+
+def _apply(mounts, name, expected, paths, who, backup, executable):
     m = mounts.mounts.get(name)
     if m is None:
         raise ToolError("no context mount named %s" % name)
@@ -421,7 +429,7 @@ def apply(mounts, name, expected, paths=None, who="gateway", backup=True, execut
     for rel in sel:
         try:
             done.append(_apply_one(m, rel, pend["changes"][rel], backup, rel in executable))
-        except ToolError as e:                                          # a race lost after the first file: say what was written
+        except (ToolError, OSError) as e:                               # a race lost or a full disk after the first file: say what was written
             failure = str(e)
             break
     rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "who": who, "mount": name, "root_id": m.manifest["root_id"],

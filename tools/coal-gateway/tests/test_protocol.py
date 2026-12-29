@@ -142,6 +142,19 @@ class ProtocolCases:
     def test_env_override_wins_over_defaults(self):
         self.assertEqual(self.run_cmd('echo "$TERM"', env={"TERM": "xterm"})["stdout"]["text"], "xterm\n")
 
+    def test_every_env_entry_arrives(self):
+        env = {"E%d" % i: "v%d" % i for i in range(300)}
+        env["E7"], env["E299"] = 'a "b" = \\ \u00e6\n', "x" * 5000             # what JSON escapes, and more than 2 KiB
+        out = self.run_cmd("env | grep -c '^E[0-9]*='; echo \"$E0,$E16,$E298,$E7,${#E299}\"", env=env)["stdout"]["text"]
+        self.assertEqual(out, "300\nv0,v16,v298,%s,5000\n" % env["E7"])
+
+    def test_too_many_env_entries_are_refused(self):
+        most = self.c.request("hello")["env_max"]
+        for env, why in (({"E%d" % i: "" for i in range(most + 1)}, "too many entries"), ({"": "x"}, "without a name")):
+            with self.assertRaisesRegex(AgentError, why):
+                self.run_cmd("true", env=env)
+        self.assertEqual(self.run_cmd("echo $E%d." % (most - 1), env={"E%d" % i: "y" for i in range(most)})["stdout"]["text"], "y.\n")
+
     # -- truncation and spill ------------------------------------------------------
 
     def test_head_and_tail_with_spill_and_offset_read(self):

@@ -6,13 +6,16 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quiet                                             # noqa: E402,F401
 from coal_gateway import context                         # noqa: E402
-from coal_gateway.errors import ToolError                # noqa: E402
+from coal_gateway.errors import AgentError, ToolError                # noqa: E402
 from test_context import put                             # noqa: E402
 
 
@@ -351,6 +354,72 @@ class WriteBack(unittest.TestCase):
         self.assertIn("applied before that: inc/util.h", str(e.exception))
         self.assertEqual(json.loads(open(self.audit).read().splitlines()[-1])["stopped"][:7], "refused")
 
+    def test_two_copies_apply_one_after_the_other(self):
+        from coal_gateway import context_write
+        copy = self.mounts.for_copy(FakeGuest(os.path.join(self.t, "guest2")), self.mounts.frozen())
+        self.addCleanup(copy.close)
+        shutil.copytree(self.guest, copy.client.tree)
+        for tree, names in ((self.guest, ("a1", "a2")), (copy.client.tree, ("b1", "b2"))):
+            for n in names:
+                put(tree, n, b"the same text\n")
+        real, inside, seen = context_write._write_tmp, [], []
+
+        def slow(dfd, fname, data, mode):
+            inside.append(fname)
+            time.sleep(0.05)
+            seen.append(list(inside))
+            inside.remove(fname)
+            return real(dfd, fname, data, mode)
+        threads = [threading.Thread(target=m.apply, args=("x", m.diff("x")["diff_sha256"])) for m in (self.mounts, copy)]
+        with mock.patch.object(context_write, "_write_tmp", slow):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertIn(["".join(x[0][0] for x in seen)], (["aabb"], ["bbaa"]), seen)
+        self.assertEqual([len(x) for x in seen], [1] * 4, seen)
+        self.assertEqual([self.host(n) for n in ("a1", "a2", "b1", "b2")], [b"the same text\n"] * 4)
+
+    def test_a_chunk_that_two_store_at_once(self):
+        """Another gateway uses the same cache."""
+        mount = self.mounts.mounts["x"]
+        data = b"chunk"
+        sha = context.sha256_bytes(data)
+        real, again = os.replace, []
+
+        def replace(src, dst, **kw):
+            if not again:
+                again.append(1)
+                mount.store(sha, data)                                   # it stores the same one, start to end, before our rename
+            real(src, dst, **kw)
+        with mock.patch.object(os, "replace", replace):
+            mount.store(sha, data)
+        self.assertEqual(os.listdir(os.path.dirname(mount._cas_path(sha))), [sha])
+
+    def test_an_error_of_the_host_leaves_a_record_of_what_was_written(self):
+        from coal_gateway import context_write
+        self.edit("inc/util.h", b"B\n")
+        self.edit("main.c", b"A\n")
+        _, sha = self.reviewed()
+        real = context_write._write_tmp
+
+        def full(dfd, fname, data, mode):
+            if fname == "main.c":
+                raise OSError(28, "No space left on device")
+            return real(dfd, fname, data, mode)
+        with mock.patch.object(context_write, "_write_tmp", full), self.assertRaisesRegex(ToolError, "No space left.*applied before that: inc/util.h"):
+            self.mounts.apply("x", sha)
+        with open(self.audit) as f:
+            rec = json.loads(f.read().splitlines()[-1])
+        self.assertEqual(([a["path"] for a in rec["applied"]], self.host("inc/util.h")), (["inc/util.h"], b"B\n"))
+
+    def test_the_cache_is_filled_before_the_host_file_is_written(self):
+        self.edit("main.c", b"A\n")
+        _, sha = self.reviewed()
+        with mock.patch.object(context.Mount, "store", side_effect=OSError(28, "No space left on device")), self.assertRaises(ToolError):
+            self.mounts.apply("x", sha)
+        self.assertEqual(self.host("main.c"), b"int main(void){return 0;}\n")
+
     def test_a_new_file_is_created_exclusively(self):
         from coal_gateway import context_write
         self.edit("new.txt", b"mine\n")
@@ -407,6 +476,14 @@ class WriteBack(unittest.TestCase):
         self.mounts.apply("x", sha, executable=["tools/b.sh"])
         self.assertEqual(os.stat(os.path.join(self.root, "tools/a.sh")).st_mode & 0o777, 0o644)
         self.assertEqual(os.stat(os.path.join(self.root, "tools/b.sh")).st_mode & 0o777, 0o755)
+
+    def test_a_name_that_a_restored_guest_still_has(self):
+        def request(op, timeout=None, **kw):
+            raise AgentError({"message": "a mount of that name exists", "errno": 17})
+        m = context.ContextMounts(mock.Mock(request=request), roots=[self.root], cas=os.path.join(self.t, "cas"))
+        self.addCleanup(m.close)
+        with self.assertRaisesRegex(ToolError, "coal_restore.*use another name"):
+            m.mount(self.root, "x")
 
     def test_unknown_mount(self):
         with self.assertRaises(ToolError):

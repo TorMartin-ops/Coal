@@ -21,7 +21,9 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
 
 ## How it works
 
-1. **Freeze.** The parent is paused (QMP `stop`), the guest has been told to `sync`, the disk is switched to a new
+1. **Freeze.** The guest is told to `sync` and the parent is paused (QMP `stop`). From before the `sync` until the state is
+   written the gateway sends nothing else to agentd, so a transfer that is going on waits and no copy begins with half a
+   request. Then the disk is switched to a new
    overlay layer (`blockdev-snapshot-sync`; the old layer is now read-only) and QEMU writes the device state to a file
    (`migrate` to `exec:cat > state`). RAM is not in that stream: the RAM is a `memory-backend-file` on `/dev/shm`
    (`x-ignore-shared`), so the RAM file is the memory. If the parent is to run on, that file is first copied sparsely
@@ -43,9 +45,11 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
    not leave a paused VM and its children behind.
 5. **Nested branches.** A child is a forkable VM like any other: `coal_fork` with its `workspace_id` freezes it (its RAM is
    private to it, so its state file carries the whole RAM stream, which costs a little more than the parent's case) and
-   starts grandchildren. Ending the outer branch ends everything inside it. Committing a grandchild into a child makes it that child.
+   starts grandchildren. Ending the outer branch ends everything inside it, and committing a child that is paused for a branch of its own lets it run again.
+   A commit or an abort waits for a fork, snapshot or restore that is going on inside a child. Committing a grandchild into a child makes it that child.
 
-**What an agent has going.** A background job runs on in every copy and its handle (`j1-3`) holds there. Mounted host directories follow
+**What an agent has going.** A background job runs on in every copy and its handle (`j4f2a9c07-3`) holds there. A job
+started after the fork has a handle that only its own VM takes, although agentd counts on from the same number in all of them. Mounted host directories follow
 ([context.md](context.md)). A fork that fails leaves the parent running.
 
 **Leftovers.** Every work directory carries an `owner` file (gateway pid and start time). A gateway that boots a VM first

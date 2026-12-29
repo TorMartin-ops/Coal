@@ -46,7 +46,7 @@ class AgentClient:
     def __init__(self, transport):
         self.transport = transport
         self.lock = threading.Lock()           # guards the fields below; never held while waiting for the guest
-        self.wlock = threading.Lock()          # serialises frame writes (a write may wait for flow-control credit)
+        self.wlock = threading.RLock()         # serialises frame writes (a write may wait for flow-control credit); a freeze holds it
         self.upload_lock = threading.Lock()    # one chunked upload at a time: agentd holds one, a second would end the first
         self.read_ahead = False                # True: the link holds guest output back for a slow reader, so several replies
                                                # may be on their way at once (a QEMU virtconsole drops what does not fit)
@@ -55,7 +55,10 @@ class AgentClient:
         self.pending = {}
         self.listeners = []
         self.hello = {}                        # last hello event
-        self.boot_seq = 0                      # counts hello events: job ids are only valid within one
+        self.boot_seq = 0                      # counts hello events (for the run log)
+        self.life = os.urandom(4).hex()        # names this run of agentd, or this copy of one: agentd counts its jobs from 1 in each
+        self.top_job = 0                       # the highest job id given out under that name
+        self.inherited = {}                    # name -> highest job id: the lives this one was copied from, up to the copy
         self.end_reason = ""                   # why the last connection ended
         self.explain = None                    # optional callable: more about the other end (QEMU's fate)
         self.cond = threading.Condition(self.lock)
@@ -122,6 +125,7 @@ class AgentClient:
                 if msg["event"] == "hello":
                     self.hello = checked_hello(msg)
                     self.boot_seq += 1
+                    self.life, self.top_job, self.inherited = os.urandom(4).hex(), 0, {}
                     self.cond.notify_all()
                 listeners = list(self.listeners)
             for fn in listeners:
@@ -139,6 +143,23 @@ class AgentClient:
     def add_listener(self, fn):
         with self.lock:
             self.listeners.append(fn)
+
+    # -- job handles --------------------------------------------------------
+
+    def job_handle(self, n):
+        """The handle of job n for a client."""
+        with self.lock:
+            self.top_job = max(self.top_job, n)
+            return "j%s-%d" % (self.life, n)
+
+    def lives(self):
+        """What a copy of the guest made now inherits. Jobs that start later, here or there, are others with the same numbers."""
+        with self.lock:
+            return dict(self.inherited, **{self.life: self.top_job})
+
+    def has_job(self, life, n):
+        with self.lock:
+            return life == self.life or n <= self.inherited.get(life, 0)
 
     # -- requests -----------------------------------------------------------
 
