@@ -27,6 +27,7 @@ GROUPS = [
     ("Record and replay ([replay.md](replay.md))", ("coal_record_run", "coal_replay", "coal_session_start", "coal_session_run", "coal_session_write",
                                                       "coal_session_spawn", "coal_session_signal", "coal_session_wait", "coal_session_end",
                                                       "coal_session_replay", "coal_session_fork")),
+    ("Repeatable verdicts ([verdict.md](verdict.md))", ("coal_verdict", "coal_verify", "coal_why_flipped")),
     ("Context from the host ([context.md](context.md))", ("coal_context_mount", "coal_context_status", "coal_context_diff", "coal_context_apply")),
 ]
 

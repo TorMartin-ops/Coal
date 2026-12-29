@@ -15,7 +15,7 @@ import time
 from .errors import ToolError
 from .frames import Base64, Raw, data_of, read_fields
 from .guide import GUIDE
-from . import hostfiles, recorder
+from . import context, hostfiles, recorder
 from .machine import default_memory_mb, summarize_build
 
 READ_CHUNK = 96 * 1024         # fallback when agentd has not said its fs_chunk yet
@@ -490,6 +490,119 @@ def coal_session_end(call, a):
       title="Replay a session bundle", read_only=True, task="always")
 def coal_session_replay(call, a):
     return _session_replay_text(recorder.replay_session(call.machine.build_dir, _str(a, "bundle")))
+
+
+# --- verdicts (docs/agent-vm/verdict.md) ----------------------------------------------------------------------------
+
+_TREE = "Host directory inside the gateway's context roots (COAL_CONTEXT_ROOTS), or DIR@REVISION of a git repository. Ignored files and secrets are left out."
+_CASE = {"command": {"type": "string", "description": "Shell text, run in the root of the tree, e.g. python3 -m pytest -q."},
+         "image": {"type": "string", "enum": ["python", "base"], "description": "python (default): Python 3.12 and pytest; base: Coal's own shell and tools."},
+         "seed": {"type": "integer", "description": "Seed of the guest's random numbers (default 1)."},
+         "clock": {"type": "string", "description": "The guest's clock at power-on, UTC (default 2026-01-01T00:00:00)."},
+         "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Environment variables."},
+         "memory_mb": {"type": "integer", "description": "Guest memory for programs (default 256)."},
+         "timeout_s": {"type": "integer", "description": "Guest seconds, of 15.6 million instructions each (default 600)."}}
+
+
+def _case(a):
+    from . import verdict                               # imported when called: an ordinary VM session does without it
+    return verdict.Case(_str(a, "command"), a.get("seed", 1), a.get("clock") or verdict.CLOCK, _env(a) or {}, a.get("memory_mb", 256),
+                        a.get("timeout_s", 600)).check()
+
+
+def _tree(a, key):
+    from . import trees
+    return trees.read(_str(a, key), context.roots_from_env())
+
+
+def _paths(a, key):
+    v = a.get(key) or []
+    if not isinstance(v, list) or not all(isinstance(p, str) for p in v):
+        raise ToolError("%s must be a list of paths" % key)
+    return v
+
+
+@tool("coal_verdict", "Run a test command on a host source tree in a FRESH guest and get a verdict that anyone can compute again: the same tree, command, "
+      "image, seed and clock give the same output, bit for bit, with no recording and without KVM. Returns the exit code, the output and a small JSON "
+      "receipt (about 1 KB) that `tools/coal verify` or coal_verify checks from the checker's own files. With base_tree the receipt says "
+      "both verdicts (fails on the old tree, passes on the new one). The guest has no network and none of this VM's state.",
+      dict({"tree": {"type": "string", "description": _TREE},
+            "base_tree": {"type": "string", "description": "An older tree to run the command on first."},
+            "overlay": {"type": "array", "items": {"type": "string"}, "description": "Paths taken from tree in the base_tree run: a new test on the old code."}},
+           **_CASE), ["tree", "command"], title="A repeatable test verdict", task="always")
+def coal_verdict(call, a):
+    from . import verdict, verdict_text
+    case, tree = _case(a), _tree(a, "tree")
+    guest, overlay = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python"), _paths(a, "overlay")
+    if overlay and not a.get("base_tree"):
+        raise ToolError("overlay needs base_tree")
+    sides = [("base_tree", verdict.with_overlay(_tree(a, "base_tree"), tree, overlay))] if a.get("base_tree") else []
+    runs = [(name, side, verdict.run(guest, side, case)) for name, side in sides + [("tree", tree)]]
+    receipt = verdict.make_receipt(guest, case, [(side, o) for _, side, o in runs], overlay)
+    path = verdict.save(receipt)
+    return "%s\nreceipt: %s" % (verdict_text.verdict(case, [(n, o) for n, _, o in runs]), path), {
+        "exit_code": runs[-1][2].exit_code, "base_exit_code": runs[0][2].exit_code if sides else None, "receipt": receipt, "receipt_path": path}
+
+
+@tool("coal_verify", "Check a receipt of coal_verdict from your own files: the guest is built from the tree you name and the command runs again. "
+      "Says same, or names every field that differs. A receipt is a claim: nothing in it is believed.",
+      {"receipt": {"type": "object", "description": "The receipt's JSON."}, "tree": {"type": "string", "description": _TREE},
+       "base_tree": {"type": "string", "description": "The older tree, for a receipt with two verdicts."}}, ["receipt", "tree"],
+      title="Check a verdict receipt", read_only=True, task="always")
+def coal_verify(call, a):
+    from . import verdict, verdict_text
+    receipt = verdict.check_form(a.get("receipt"))
+    r = verdict.verify(receipt, verdict.coal_guest(call.machine.build_dir, receipt["guest"]["image"]), _tree(a, "tree"),
+                       _tree(a, "base_tree") if a.get("base_tree") else None)
+    return verdict_text.verified(r), {"same": r["same"], "differences": r["differences"], "notes": r["notes"]}
+
+
+@tool("coal_why_flipped", "Find what makes a test fail. With tree_pass: the smallest set of changed files, then changed blocks of lines in them, that turns the "
+      "passing side into the failing one (delta debugging; every run is repeatable, so there are no reruns for noise). fails_with and passes_with "
+      "give the sides different seeds, clocks or variables too. Without tree_pass and passes_with: tries other seeds, start times and variables on "
+      "tree_fail and says which one matters (a flaky test). A cause that does not hold under other seeds is reported as chance. Does NOT "
+      "search thread orders, and there is no network. Returns the minimal set as a diff, the number of runs and a receipt for each side.",
+      dict({"tree_fail": {"type": "string", "description": _TREE},
+            "tree_pass": {"type": "string", "description": "The tree on which the command passes (default: tree_fail)."},
+            "fails_with": {"type": "object", "description": "seed, clock, env of the failing side where they differ from the arguments."},
+            "passes_with": {"type": "object", "description": "The same for the passing side."},
+            "try_seeds": {"type": "array", "items": {"type": "integer"}, "description": "Seeds to try (default 1 to 10)."},
+            "try_clocks": {"type": "array", "items": {"type": "string"}, "description": "Start times to try (default: late evening, month and year ends, a leap day)."},
+            "try_env": {"type": "object", "description": "Variable name -> list of values to try."},
+            "max_runs": {"type": "integer", "description": "Most guest runs (default 80, max 500)."}}, **_CASE),
+      ["tree_fail", "command"], title="What flips a verdict", task="always")
+def coal_why_flipped(call, a):
+    from . import cause, verdict, verdict_text
+    case, failing, runs = _case(a), _tree(a, "tree_fail"), _int(a, "max_runs", cause.MAX_RUNS, 2, 500)
+    guest = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python")
+    if a.get("tree_pass") or a.get("passes_with") or a.get("fails_with"):
+        sides = [cause.Side(tree, _changed(case, a, key)) for tree, key in (
+            (failing, "fails_with"), (_tree(a, "tree_pass") if a.get("tree_pass") else failing, "passes_with"))]
+        r = cause.why_flipped(guest, sides[0], sides[1], runs, cancelled=call.cancel.is_set)
+        text, pairs = verdict_text.flipped(r), list(zip(sides, (r["failing"], r["passing"])))
+        data = {k: r[k] for k in ("changes", "minimal", "undo_passes", "holds", "of_seeds", "runs")}
+    else:
+        env = a.get("try_env") or {}
+        if not isinstance(env, dict) or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in env.values()):
+            raise ToolError("try_env must map names to lists of strings")
+        r = cause.probe(guest, failing, case, tuple(a.get("try_seeds") or range(1, 11)), tuple(a.get("try_clocks") or cause.CLOCKS), env, runs,
+                        cancelled=call.cancel.is_set)
+        text, pairs = verdict_text.probed(r), list(zip(r["pair"], r["outcomes"])) if r["pair"] else []
+        data = {"axes": r["axes"], "complete": r["complete"], "runs": r["runs"]}
+    paths = {}
+    for name, (side, outcome) in zip(("failing", "passing"), pairs):
+        paths[name] = verdict.save(verdict.make_receipt(guest, side.case, [(side.tree, outcome)]))
+        text += "\nreceipt of the %s side: %s" % (name, paths[name])
+    return text, dict(data, receipts=paths)
+
+
+def _changed(case, a, key):
+    """The case of one side: the common one with the fields of a[key]; its env is added to the common one."""
+    from dataclasses import replace
+    d = a.get(key) or {}
+    if not isinstance(d, dict) or set(d) - {"seed", "clock", "env"}:
+        raise ToolError("%s takes seed, clock and env" % key)
+    return replace(case, **dict({k: d[k] for k in ("seed", "clock") if k in d}, env=dict(case.env, **(_env(d) or {})))).check()
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "
