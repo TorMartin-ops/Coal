@@ -446,7 +446,7 @@ class EndToEnd(unittest.TestCase):
         err, text = self.c.tool("coal_spawn", command="echo started; sleep 0.3; echo finished")
         self.assertFalse(err, text)
         handle = self.c.result("coal_jobs")["structuredContent"]["jobs"][0]["job_id"]
-        self.assertRegex(handle, r"j\d+-\d+")
+        self.assertRegex(handle, r"j[0-9a-f]{8}-\d+")
         err, text = self.c.tool("coal_job_status", job_id=handle, wait_ms=5000)
         self.assertIn("exited, exit code 0", text)
         err, text = self.c.tool("coal_job_output", job_id=handle)

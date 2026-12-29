@@ -32,7 +32,7 @@ def _window():
 WINDOW = _window()
 MAX_READ = 4 * 1024 * 1024     # default cap for an in-chat read; save_to has no cap
 LONG_RUN_MS = 30000            # an explicit coal_run timeout above this makes it a task
-JOB_HANDLE = re.compile(r"j(\d+)-(\d+)")
+JOB_HANDLE = re.compile(r"j([0-9a-f]{8})-(\d{1,9})")
 
 
 class Call:
@@ -174,16 +174,17 @@ def fmt_mode(mode, typ):
 
 
 def job_handle(call, n):
-    return "j%d-%d" % (call.agent().boot_seq, n)
+    return call.agent().job_handle(n)
 
 
 def job_number(call, handle):
-    """'j<boot>-<n>' -> n. A handle from an earlier boot names a job that no longer exists."""
+    """'j<life>-<n>' -> n. A handle from an earlier boot, or from another copy of the VM, names a job that is not in this VM, where the
+    same number may be another job."""
     m = JOB_HANDLE.fullmatch(handle) if isinstance(handle, str) else None
     if not m:
-        raise ToolError("job_id must look like j1-3 (as returned by coal_spawn)")
-    if int(m.group(1)) != call.agent().boot_seq:
-        raise ToolError("job %s belongs to an earlier boot of the VM and is gone" % handle)
+        raise ToolError("job_id must look like j4f2a9c07-3 (as returned by coal_spawn)")
+    if not call.agent().has_job(m.group(1), int(m.group(2))):
+        raise ToolError("job %s is not in this VM: it belongs to an earlier boot or to another copy. coal_jobs lists the jobs of this one" % handle)
     return int(m.group(2))
 
 
@@ -671,14 +672,14 @@ def coal_jobs(call, a):
     jobs = [j for j in call.agent().request("job.list")["jobs"] if not j.get("exec")]
     for j in jobs:
         j["job_id"] = job_handle(call, j["job_id"])
-    rows = ["%-8s %-8s %8d ms  %s" % (j["job_id"], j["state"], j["age_ms"], j["cmd"]) for j in jobs]
+    rows = ["%-13s %-8s %8d ms  %s" % (j["job_id"], j["state"], j["age_ms"], j["cmd"]) for j in jobs]
     return "%d job(s)\n%s" % (len(jobs), "\n".join(rows)), {"jobs": jobs}
 
 
 @tool("coal_job_status", "State of a background job: running or exited, exit code, signal, duration, killed_by "
       "(timeout, cancel, signal, rlimit_cpu) and any resource limit it hit. With wait_ms it blocks until the "
       "job ends or the time is up. release=true frees the job and deletes its output files once it has exited.",
-      {"job_id": {"type": "string", "description": "Handle from coal_spawn, like j1-3."},
+      {"job_id": {"type": "string", "description": "Handle from coal_spawn, like j4f2a9c07-3."},
        "wait_ms": {"type": "integer", "description": "Wait up to this long for the job to end (default 0, max 600000)."},
        "release": {"type": "boolean", "description": "Forget the job after reporting it (only if it has exited)."}},
       ["job_id"], title="Background job status")

@@ -45,7 +45,8 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
    private to it, so its state file carries the whole RAM stream, which costs a little more than the parent's case) and
    starts grandchildren. Ending the outer branch ends everything inside it. Committing a grandchild into a child makes it that child.
 
-**What an agent has going.** A background job runs on in every copy and its handle (`j1-3`) holds there. Mounted host directories follow
+**What an agent has going.** A background job runs on in every copy and its handle (`j4f2a9c07-3`) holds there. A job
+started after the fork has a handle that only its own VM takes, although agentd counts on from the same number in all of them. Mounted host directories follow
 ([context.md](context.md)). A fork that fails leaves the parent running.
 
 **Leftovers.** Every work directory carries an `owner` file (gateway pid and start time). A gateway that boots a VM first

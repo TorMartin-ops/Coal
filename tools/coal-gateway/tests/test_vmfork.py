@@ -280,7 +280,6 @@ class Fork(FakeForks):
     def test_job_handles_hold_in_the_copies_and_after_a_commit(self):
         from coal_gateway import tools
         self.answering()
-        self.m.agent.boot_seq = 3                                # the VM was rebooted twice
         job = tools.job_handle(tools.Call(self.m, "r"), 7)
         vmfork.fork(self.m, 1)
         child = list(self.m.children.values())[0]
@@ -294,6 +293,27 @@ class Fork(FakeForks):
         with self.assertRaisesRegex(vmfork.ToolError, "earlier boot"):
             tools.job_number(tools.Call(self.m, "r"), job)
         self.end()
+
+    def test_a_job_handle_never_names_another_job(self):
+        """agentd numbers the jobs of every copy from where the copy began, so the first job after a fork has the same number in all of them."""
+        from coal_gateway import tools
+        self.answering()
+        call = lambda m: tools.Call(m, "r")                      # noqa: E731
+        old = tools.job_handle(call(self.m), 4)
+        vmfork.fork(self.m, 2)
+        vms = [self.m] + list(self.m.children.values())
+        handles = [tools.job_handle(call(m), 5) for m in vms]
+        self.assertEqual(len(set(handles)), 3, handles)
+        for i, m in enumerate(vms):
+            self.assertEqual(tools.job_number(call(m), old), 4)
+            for k, h in enumerate(handles):
+                if i == k:
+                    self.assertEqual(tools.job_number(call(m), h), 5)
+                else:
+                    with self.assertRaisesRegex(vmfork.ToolError, "another copy"):
+                        tools.job_number(call(m), h)
+        with self.assertRaises(vmfork.ToolError):
+            tools.job_number(call(type("M", (), {"need_agent": lambda self: vmfork.AgentClient(None)})()), old)      # the next coal_boot
 
     def end(self):
         """Ends the VM that a commit left as the main one."""

@@ -88,8 +88,8 @@ Unsolicited messages have no `id`; they have `"event"` instead.
 | `rlimit` | a resource limit was hit | `job_id`, `resource` (`cpu`, `nproc`, `as`) |
 | `link_error` | a framing problem was detected | `message` |
 
-The `hello` event doubles as a boot marker: a gateway counts them, and a job id is only valid within
-the boot that issued it.
+The `hello` event doubles as a boot marker: a job id is only valid within the boot that issued it, so the
+gateway starts a new name for its job handles.
 
 ### Multiplexing
 

@@ -273,7 +273,7 @@ The server keeps no session; state lives behind explicit handles passed as ordin
 |---|---|---|
 | `workspace_id` | `ws-1a2b3c4d` | The VM image plus its build directory. Minted on first use, stored in `<build-dir>/workspace_id`, shown by `coal_status`. Optional on every call; a wrong value is an error, so a client talking to the wrong gateway finds out |
 | `run_id` | `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` | Names a sequence of calls. The client picks it; calls without one belong to this process's default run. Every call of a run is logged to the same file |
-| `job_id` | `j<boot>-<n>` | A background job from `coal_spawn`. `<boot>` counts VM boots, so a handle from before a reboot is rejected instead of naming a different job |
+| `job_id` | `j<life>-<n>` | A background job from `coal_spawn`. `<life>` is random: a new one with every boot, copy (`coal_fork`) and restore. A copy or a restored VM also takes the handles of the jobs that it was copied with. Any other handle is refused instead of naming a different job |
 | `taskId` | opaque | A task (below) |
 
 ## Long calls: the tasks extension

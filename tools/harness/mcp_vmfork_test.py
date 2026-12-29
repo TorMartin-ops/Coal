@@ -93,6 +93,19 @@ def failed_forks(c, m, tmp):
         m._monitor("cont")
 
 
+def job_handles(c, a_job, parent_job):
+    """After a commit, and before and after a restore: a handle names its own job or none."""
+    check("the kept copy's own job is found after the commit", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
+    check("a job of the discarded VM is not", c.tool("coal_job_status", job_id=parent_job)[0])
+    c.tool("coal_snapshot", name="jobs")
+    late = c.tool("coal_spawn", command="sleep 100000")[2]["job_id"]
+    c.tool("coal_restore", name="jobs")
+    check("a job from before the snapshot is found after coal_restore", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
+    new = c.tool("coal_spawn", command="sleep 100000")[2]["job_id"]
+    err, text, _ = c.tool("coal_job_status", job_id=late)
+    check("one from after it is refused, although a new job has its number", err and new.split("-")[1] == late.split("-")[1], (new, late, text))
+
+
 def run(c, m, proj, tmp):
     err, text, _ = c.tool("coal_boot", forkable=True, memory_mb=256, timeout_s=120)
     if not check("boot as a task", not err, text):
@@ -127,6 +140,11 @@ def run(c, m, proj, tmp):
     c.tool("coal_job_status", job_id=held, wait_ms=15000)
     check("and in the parent", c.tool("coal_job_output", job_id=held)[2].get("text", "").startswith(want))
 
+    a_job, parent_job = [c.tool("coal_spawn", command="sleep 100000", **ws)[2]["job_id"] for ws in ({"workspace_id": a}, {})]
+    err, text, _ = c.tool("coal_job_signal", job_id=a_job, signal=9)
+    check("the parent refuses the handle of a job in a copy", err and "another copy" in text, text)
+    check("and its own job with that number runs on", c.tool("coal_job_status", job_id=parent_job)[2].get("state") == "running", (a_job, parent_job))
+
     check("a copy fetches a file nobody has opened", c.sh("cat /ctx/proj/lazy.txt", workspace_id=a, timeout_ms=10000) == "lazy")
     c.sh("echo changed > /ctx/proj/a.txt", workspace_id=a)
     c.tool("coal_write_file", path="/ctx/proj/run.sh", content="#!/bin/sh\necho two\n", workspace_id=a)
@@ -154,6 +172,7 @@ def run(c, m, proj, tmp):
     host = {rel: open(os.path.join(proj, rel)).read() for rel in changed}
     check("the reviewed diff is applied to the host", not err and host == {"a.txt": "changed\n", "b.txt": "b0\nb\n", "run.sh": "#!/bin/sh\necho two\n"}, (text, host))
     check("nothing is left to apply", c.diff() == {}, c.diff())
+    job_handles(c, a_job, parent_job)
 
 
 def main():
