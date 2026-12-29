@@ -68,10 +68,10 @@ writes the file into Coal) for HTTPS. By default the network is restricted (QEMU
 restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
 it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
 connects in unless QEMU forwards a port.
-No IPv6, no loopback interface, no fragment reassembly, TCP drops out-of-order segments.
+No IPv6, no fragment reassembly, TCP drops out-of-order segments.
 
 THE MACHINE
-A QEMU microvm: no screen, no keyboard, no network card (127.0.0.1 works). coal_boot screen=true gives a VM with a screen and a keyboard for
+A QEMU microvm: no screen, no keyboard, no network card; 127.0.0.1 works. coal_boot screen=true gives a VM with a screen and a keyboard for
 coal_screen and coal_keys; stop a running one with coal_shutdown first. COAL_NET=open on the gateway gives it a network card.
 
 LIMITS

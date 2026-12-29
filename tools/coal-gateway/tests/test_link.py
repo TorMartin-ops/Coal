@@ -189,7 +189,7 @@ class NoPort(Machine):
 
     def _virtio_setup(self, disk, com2, disk_format="raw"):
         args, cmdline, link = super()._virtio_setup(disk, com2, disk_format)
-        i = args.index("virtio-serial-pci,max_ports=2,disable-legacy=on") - 1
+        i = args.index("virtio-serial-device,max_ports=2" if self.microvm else "virtio-serial-pci,max_ports=2,disable-legacy=on") - 1
         del args[i:i + 6]                                    # -device virtio-serial-pci, -chardev agent0, -device virtserialport
         return args, cmdline, link
 

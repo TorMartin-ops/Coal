@@ -71,7 +71,8 @@ It costs the host less memory and starts faster ([memory.md](memory.md)). What d
 
 GDB works on both (`COAL_QEMU_ARGS="-s"`). Forks, VM snapshots, `COAL_CPUS` and `COAL_FREE_PAGES` work on both. A VM snapshot comes back on the
 machine it was made on, whatever `COAL_MACHINE` says; a disk snapshot has no machine in it. Recorded runs and sessions always use `pc`.
-On a `microvm` the guest has no network card at all, where `pc` has one that reaches nothing (`COAL_NET=restricted`).
+On a `microvm` the guest has no network card at all, where `pc` has one that reaches nothing (`COAL_NET=restricted`): `ifconfig` fails there, and
+127.0.0.1 works on both. `poweroff` in the guest halts a `microvm` without telling QEMU; on both the process stays until `coal_shutdown`.
 Under KVM a `microvm` runs in `qemu-system-x86_64-microvm` when that is installed (Ubuntu's `qemu-system-x86` has it: the same QEMU, a
 quarter of the size, without TCG).
 
