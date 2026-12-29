@@ -619,7 +619,10 @@ static int sockfs_close(vnode_t *v) {
     if (s->ops) {
         s->ops->close(s);
     } else {
-        if (s->listening) tcp_drop_children(s);
+        if (s->listening) {
+            s->listening = false;                       /* a SYN that is delivered meanwhile must not add another child */
+            tcp_drop_children(s);
+        }
         if (s->tcp) tcp_close(s->tcp);
     }
     sock_free(s);

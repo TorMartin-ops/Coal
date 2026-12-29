@@ -981,8 +981,10 @@ void tcp_close(struct tcp_conn *c) {
 
 void tcp_drop_children(struct sock *l) {
     for_each_conn(c)
-        if (c->used && c->parent == l) abort_conn(c);
-    net_lo_drain();
+        if (c->used && c->parent == l) {
+            abort_conn(c);
+            net_lo_drain();                             /* each time: the loopback queue has room for a few packets only */
+        }
 }
 
 int tcp_shutdown_wr(struct tcp_conn *c) {

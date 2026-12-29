@@ -289,10 +289,11 @@ sockets live in `kernel/net/vsock.c`. DMA memory and MMIO mappings come from `me
 `kernel/net`: Ethernet, ARP cache, IPv4 (fragments dropped), ICMP echo and port unreachable,
 UDP, a DHCP client with renewal (T1 unicast, T2 broadcast) and static fallback (10.0.2.15/24),
 and TCP (RTO with backoff, slow start, a bounded out-of-order queue of four ranges kept in the
-receive ring, 16 KiB buffers, 64 connections, listen backlog 32 that drops the oldest half-open
-connection when full, MSS clamped to [536, MTU-40]). Packets to 127.0.0.0/8 or the own address
-go through a 16-packet loopback queue delivered by the millisecond tick, so local sockets work
-without a NIC. `socket.c` exposes the protocols as fds through a sockfs vfs driver;
+receive ring, 16 KiB buffers that a connection gets with its first data, at most 8192 connections, a
+listen backlog of up to 4096 that drops the oldest half-open connection when full, MSS clamped to
+[536, MTU-40]). Packets to 127.0.0.0/8 or the own address go through a 32-packet loopback queue that
+is emptied at the end of each call that sends (`net_lo_drain`), so local sockets work without a NIC. A
+packet that finds the queue full is lost, so code that sends many in one call empties it in between. `socket.c` exposes the protocols as fds through a sockfs vfs driver;
 `syscall_socket.c` implements the Linux socket calls. No IPv6 or fragment reassembly.
 
 ## Security

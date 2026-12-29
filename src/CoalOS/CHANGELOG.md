@@ -10,6 +10,8 @@ December 2026, newest first:
   or one wrote to such a file while another unmapped it. No privilege was needed, and one CPU was enough (`threads/cache_unlinked_*`).
 - `shmdt` could unmap the attachment that another thread had just got at the same address (`threads/shm_detach_*`).
 - `no_new_privs` holds for capabilities: `execve` gave root back the ones it had dropped (`difftest/corpus`, program `caps`).
+- TCP: closing a listener with more than 32 connections in its queue resets all of them. The clients beyond the 32nd were never told and waited for
+  ever (`difftest/corpus`, program `sockq`).
 - `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
   not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
