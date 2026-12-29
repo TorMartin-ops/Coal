@@ -4,6 +4,9 @@
 
 December 2026, newest first:
 
+- `tar -xzf` and `tar -tzf` (coalbox) no longer fail at random after unpacking everything: tar stopped reading at the end of the archive and
+  killed its own decompressor (SIGPIPE) if the last zeros of the padding were not yet written. It now reads
+  them, and reports a child killed by a signal as that, not as "returned status 2".
 - Test runs: a program that printed `@@COALTEST exit=0` itself was taken to have passed, in the test kit and in `coal_record_run`. The result line now
   carries a random key per run that only init gets. Bundles of single commands without a key are refused: record them again.
 - A replay reports an edited manifest and names the field: commands, order, exit codes, output and guest options are compared with the replayed

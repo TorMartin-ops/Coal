@@ -22,7 +22,10 @@ static const char *t_file, *t_dir;
 static char **t_excludes;
 static int t_nexcludes, rc;
 static int arch_fd = -1;
+static unsigned long long arch_pos;                    /* bytes read from the archive stream */
 static pid_t zpid;
+
+#define RECORD 10240                                   /* tar's unit of reading and padding: 20 blocks */
 
 static void warn(const char *fmt, const char *a, const char *b) {
     cb_flush();
@@ -85,13 +88,30 @@ static void open_archive(int writing) {
     if (fd > 1) close(fd);
 }
 
+/* Reads what follows the end of the archive. Archives are padded with zeros (to 10 KiB records, or more), and the last
+ * of them may still be on their way: closing the pipe now would kill the writer with SIGPIPE, which looks like a failed
+ * decompression. From the own child everything is read, so that it also checks the gzip trailer; from another program's
+ * pipe the rest of the record, as GNU tar does, because more data may follow there. */
+static void drain_archive(void) {
+    char buf[4096];
+    size_t left = (RECORD - arch_pos % RECORD) % RECORD;
+    while (zpid || left) {
+        ssize_t r = read(arch_fd, buf, zpid || left > sizeof buf ? sizeof buf : left);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        if (!zpid) left -= (size_t)r;
+    }
+}
+
 static void close_archive(void) {
+    if (!t_create) drain_archive();
     if (arch_fd > 1 || zpid) close(arch_fd);
     if (zpid) {
         int st;
         while (waitpid(zpid, &st, 0) < 0 && errno == EINTR) {}
         if (!WIFEXITED(st) || WEXITSTATUS(st)) {
-            if (!t_create) fputs("tar: Child returned status 2\n", stderr);
+            if (WIFSIGNALED(st)) fprintf(stderr, "tar: Child died with signal %d\n", WTERMSIG(st));
+            else if (!t_create) fprintf(stderr, "tar: Child returned status %d\n", WEXITSTATUS(st));
             rc = 2;
         }
     }
@@ -104,6 +124,7 @@ static int read_full(void *buf, size_t n) {           /* 1 complete, 0 clean end
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return got ? -1 : 0;
         got += (size_t)r;
+        arch_pos += (unsigned long long)r;
     }
     return 1;
 }

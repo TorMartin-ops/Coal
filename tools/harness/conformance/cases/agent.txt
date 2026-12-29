@@ -1213,6 +1213,20 @@ mkdir -p d/empty; : > d/zero; tar -czf x.tgz d; rm -rf d; tar -xzf x.tgz; ls -A 
 empty
 zero
 0
+== tar_gzip_padding_after_end
+mkdir d; echo x > d/f; tar -cf x.tar d; head -c 300000 /dev/zero >> x.tar; gzip x.tar; tar -tzf x.tar.gz; echo $?; rm -rf d; tar -xzf x.tar.gz 2>&1; echo $?; cat d/f
+--
+d/
+d/f
+0
+0
+x
+== tar_gzip_damaged_trailer
+mkdir d; echo x > d/f; tar -czf x.tgz d; n=$(wc -c < x.tgz); head -c $((n-8)) x.tgz > y.tgz; printf 'abcdefgh' >> y.tgz; tar -tzf y.tgz 2>/dev/null; echo $?
+--
+d/
+d/f
+2
 == tar_not_an_archive
 echo garbage > x.tar; tar -tf x.tar 2>/dev/null; echo $?; tar -tf nosuch.tar 2>/dev/null; echo $?
 --
