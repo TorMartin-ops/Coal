@@ -384,6 +384,29 @@ class Fork(FakeForks):
         proc.wait()
         proc.stderr.close()
 
+    def test_a_copy_that_its_own_fork_paused_runs_on_when_it_is_committed(self):
+        self.answering()
+        vmfork.fork(self.m, 2)
+        child = list(self.m.children.values())[0]
+        vmfork.fork(child, 1, pause_parent=True)
+        grand = list(child.children.values())[0].proc
+        FakeQmp.ran.clear()
+        self.m.proc = None
+        vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(FakeQmp.ran, ["cont"], "the VM stays paused")
+        self.assertIsNotNone(grand.poll(), "a copy of the copy still runs")
+        self.end()
+
+    def test_a_copy_that_cannot_go_on_is_not_committed(self):
+        self.answering()
+        vmfork.fork(self.m, 2)
+        child, other = self.m.children.values()
+        vmfork.fork(child, 1, pause_parent=True)
+        with mock.patch.object(vmfork, "resume", side_effect=vmfork.ToolError("no answer")), self.assertRaisesRegex(vmfork.ToolError, "no answer"):
+            vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(list(self.m.children.values()), [child, other])
+        self.assertIsNone(other.proc.poll(), "the other copy was ended")
+
     def test_context_mounts_follow(self):
         self.answering()
         proj, agent = os.path.join(self.root, "proj"), self.m.agent

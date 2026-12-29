@@ -94,6 +94,14 @@ def failed_forks(c, m, tmp):
         m._monitor("cont")
 
 
+def commit_paused_copy(c):
+    a = c.tool("coal_fork", n=1)[2]["children"][0]
+    c.tool("coal_fork", n=2, pause_parent=True, workspace_id=a)
+    err, text, _ = c.tool("coal_branch_commit", child=a)
+    check("a copy that its own fork paused is committed", not err, text)
+    check("and runs", c.sh("echo on", timeout_ms=5000) == "on")
+
+
 def job_handles(c, a_job, parent_job):
     """After a commit, and before and after a restore: a handle names its own job or none."""
     check("the kept copy's own job is found after the commit", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
@@ -199,6 +207,7 @@ def run(c, m, proj, tmp):
     check("the reviewed diff is applied to the host", not err and host == {"a.txt": "changed\n", "b.txt": "b0\nb\n", "run.sh": "#!/bin/sh\necho two\n"}, (text, host))
     check("nothing is left to apply", c.diff() == {}, c.diff())
     job_handles(c, a_job, parent_job)
+    commit_paused_copy(c)
 
 
 def main():

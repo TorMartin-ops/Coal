@@ -691,12 +691,11 @@ def commit(machine, workspace_id):
             raise ToolError("%s is a child of %s: commit it there first (workspace_id=%s), then commit %s here"
                             % (workspace_id, owner.workspace_id, owner.workspace_id, owner.workspace_id))
         raise ToolError("unknown workspace_id %r; children: %s" % (workspace_id, ", ".join(machine.children)))
+    if keep.branch is not None:
+        abort(keep)                                    # a branch still open inside the child ends with the commit; the child may be paused for it
     for c in b.children:
         if c is not keep:
             _kill(c)
-    for g in list(keep.children.values()):             # a branch still open inside the child ends with the commit
-        _kill(g)
-    keep.children, keep.branch = {}, None
     old_agent, old_proc, old_wd = machine.agent, machine.proc, machine.workdir
     if machine.ctx:
         machine.ctx.close()
