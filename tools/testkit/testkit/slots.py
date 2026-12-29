@@ -43,7 +43,7 @@ def _make_dir():
         os.mkdir(d, 0o700)
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        raise OSError("%s is not a private directory of this user: remove it, or set COAL_TESTKIT_SLOT_DIR to another directory" % d)
+        raise OSError("%s is not a private directory of this user: set COAL_TESTKIT_SLOT_DIR to another directory, or remove it if it is yours" % d)
     return d
 
 

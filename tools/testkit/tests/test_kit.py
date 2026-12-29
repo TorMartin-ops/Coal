@@ -14,7 +14,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from testkit import cli, qemu, report, runner, slots, suites  # noqa: E402
+from testkit import cli, qemu, report, repro, runner, slots, suites  # noqa: E402
 from testkit.model import FAIL, NONDET, PASS, Test  # noqa: E402
 
 FAKE_BUILD = types.SimpleNamespace(dir="/tmp", reset_disk=lambda: None)
@@ -138,6 +138,30 @@ class Slots(SlotDir):
             os.symlink(d + ".real", d)
             with self.assertRaisesRegex(OSError, "not a private directory"):
                 slots.acquire()
+
+    def test_the_replay_script_checks_the_directory_too(self):
+        """replay.sh of a failure bundle waits for a slot with flock, which would follow a link and make a file behind it."""
+        d, bins, victim = (os.path.join(self.tmp, n) for n in ("mine", "bin", "victim"))
+        os.mkdir(bins)
+        for name in ("flock", "qemu-system-x86_64"):
+            with open(os.path.join(bins, name), "w") as f:
+                f.write("#!/bin/sh\necho %s\n" % name)
+            os.chmod(os.path.join(bins, name), 0o755)
+        sh = os.path.join(self.tmp, "replay.sh")
+        with open(sh, "w") as f:
+            f.write(repro.replay_script([], 6).replace("/tmp/coal-testkit-$(id -u)", d))
+        env = {k: v for k, v in os.environ.items() if k != "COAL_TESTKIT_SLOT_DIR"}
+
+        def run(**more):
+            return subprocess.run(["sh", sh], capture_output=True, text=True, env=dict(env, PATH=bins + ":" + os.environ["PATH"], **more))
+        self.assertIn("flock", run().stdout)
+        os.symlink(victim, os.path.join(d, "0"))
+        self.assertIn("COAL_TESTKIT_SLOT_DIR", run().stderr)
+        os.unlink(os.path.join(d, "0"))
+        os.chmod(d, 0o777)
+        r = run()
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("flock", run(COAL_TESTKIT_SLOT_DIR=d).stdout, "a directory the operator named is his choice")
 
     def test_children_inherit(self):
         s = slots.acquire()
