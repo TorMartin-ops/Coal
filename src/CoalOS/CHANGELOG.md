@@ -4,6 +4,7 @@
 
 December 2026, newest first:
 
+- New replay bundles and the context cache are readable by their user only (mode 0700). Bundles from before keep their mode.
 - QEMU gets a few named variables of the gateway's environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `LD_LIBRARY_PATH`, `QEMU_MODULE_DIR`), not
   the API keys an MCP client may have there, and leaves no core dump.
 - Without virtio devices the ATA disk is opened as a raw image; QEMU guessed the format from bytes that the guest can write.

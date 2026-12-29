@@ -3,6 +3,7 @@
 The guest mounts the manifest as a tree of lazy files (see docs/agent-vm/context.md) and asks for chunks by sha256 when a
 file is opened; every chunk is verified against the manifest in the guest. This module never writes to the host tree.
 """
+import contextlib
 import fnmatch
 import hashlib
 import base64
@@ -225,7 +226,9 @@ class Mount:
         self.base = {}                                        # path -> entry (None: deleted) left by write-back applies
         self.allow, self.exclude = (), ()                     # the mount's own patterns, applied again to write-back
         self.served = {}                                      # chunk sha256 -> count (the host's own account of what left)
-        os.makedirs(cas_dir, exist_ok=True)
+        os.makedirs(cas_dir, mode=0o700, exist_ok=True)
+        with contextlib.suppress(PermissionError):
+            os.chmod(cas_dir, 0o700)                          # copies of the files; made 0755 by older gateways
 
     def _cas_path(self, sha):
         return os.path.join(self.cas, sha[:2], sha)

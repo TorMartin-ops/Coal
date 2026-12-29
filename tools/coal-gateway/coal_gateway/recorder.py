@@ -133,10 +133,11 @@ def record_run(build_dir, command, files=None, seed=1, memory_mb=128, budget_s=1
     qemu = _qemu()
     kernel, disk = _images(build_dir)
     root = dest or bundle_root()
-    os.makedirs(root, exist_ok=True)
+    os.makedirs(root, mode=0o700, exist_ok=True)
     name = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6]
     d = os.path.join(root, name)
-    os.makedirs(os.path.join(d, "inputs"))
+    os.mkdir(d, 0o700)                        # commands, files and output, perhaps with secrets in them
+    os.mkdir(os.path.join(d, "inputs"))
     manifest = {"format": FORMAT, "kind": "run", "command": command, "seed": seed, "memory_mb": memory_mb, "budget_s": budget_s,
                 "kernel_sha256": sha256_file(kernel), "disk_sha256": sha256_file(disk), "shift": qemu.DEFAULT_SHIFT,
                 "files": sorted(files or {}), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -386,9 +387,9 @@ class Session:
         self.kernel, self.disk = _images(build_dir)
         self.build_dir = build_dir
         root = dest or bundle_root()
-        os.makedirs(root, exist_ok=True)
+        os.makedirs(root, mode=0o700, exist_ok=True)
         self.dir = os.path.join(root, "session-" + time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:6])
-        os.makedirs(self.dir)
+        os.mkdir(self.dir, 0o700)                 # what a bundle holds, and the QMP socket, is for this user only
         self.manifest = {"format": FORMAT, "kind": "session", "seed": seed, "memory_mb": memory_mb,
                          "kernel_sha256": sha256_file(self.kernel), "disk_sha256": sha256_file(self.disk),
                          "shift": self.qemu.DEFAULT_SHIFT, "session_args": SESSION_ARGS, "rr_tick_ms": 1, "link": "ttyS1",
@@ -882,7 +883,7 @@ def fork_session(build_dir, parent_dir, after_step=None, timeout=600):
     kernel, disk = _images(build_dir)
     _check_build(m, kernel, disk)
     root = os.path.dirname(os.path.abspath(parent_dir))
-    os.makedirs(os.path.join(root, "snapshots"), exist_ok=True)
+    os.makedirs(os.path.join(root, "snapshots"), mode=0o700, exist_ok=True)
     work = tempfile.mkdtemp(prefix="coal-fork-")
     base = None
     try:
