@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quiet                                             # noqa: E402,F401
 from coal_gateway import context                         # noqa: E402
-from coal_gateway.errors import ToolError                # noqa: E402
+from coal_gateway.errors import AgentError, ToolError                # noqa: E402
 from test_context import put                             # noqa: E402
 
 
@@ -476,6 +476,14 @@ class WriteBack(unittest.TestCase):
         self.mounts.apply("x", sha, executable=["tools/b.sh"])
         self.assertEqual(os.stat(os.path.join(self.root, "tools/a.sh")).st_mode & 0o777, 0o644)
         self.assertEqual(os.stat(os.path.join(self.root, "tools/b.sh")).st_mode & 0o777, 0o755)
+
+    def test_a_name_that_a_restored_guest_still_has(self):
+        def request(op, timeout=None, **kw):
+            raise AgentError({"message": "a mount of that name exists", "errno": 17})
+        m = context.ContextMounts(mock.Mock(request=request), roots=[self.root], cas=os.path.join(self.t, "cas"))
+        self.addCleanup(m.close)
+        with self.assertRaisesRegex(ToolError, "coal_restore.*use another name"):
+            m.mount(self.root, "x")
 
     def test_unknown_mount(self):
         with self.assertRaises(ToolError):

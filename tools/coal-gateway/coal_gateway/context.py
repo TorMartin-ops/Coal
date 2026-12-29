@@ -408,7 +408,13 @@ class ContextMounts:
         manifest = scan(path, allow, exclude, roots=self.roots)
         mt = Mount(name, allowed_root(path, self.roots), manifest, self.cas)
         mt.allow, mt.exclude = tuple(allow), tuple(exclude)
-        self.client.request("ctx.begin", timeout=30, cmd=name)
+        try:
+            self.client.request("ctx.begin", timeout=30, cmd=name)
+        except AgentError as e:
+            if e.errno != 17:
+                raise
+            raise ToolError("the guest has a mount named %s already (after coal_restore it has those of the snapshot, and the host no longer answers "
+                            "for them): use another name" % name)
         text = manifest_text(manifest["entries"])[len(HEADER):]
         lines = text.splitlines(keepends=True)
         batch, size = [], 0

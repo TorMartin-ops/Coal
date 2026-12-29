@@ -127,8 +127,8 @@ def abort_during_inner_fork(c, m):
         p.kill()
 
 
-def job_handles(c, a_job, parent_job):
-    """After a commit, and before and after a restore: a handle names its own job or none."""
+def restored(c, a_job, parent_job, proj):
+    """What a handle and a mount from before a commit or a restore mean after it."""
     check("the kept copy's own job is found after the commit", c.tool("coal_job_status", job_id=a_job)[2].get("state") == "running")
     check("a job of the discarded VM is not", c.tool("coal_job_status", job_id=parent_job)[0])
     c.tool("coal_snapshot", name="jobs")
@@ -138,6 +138,10 @@ def job_handles(c, a_job, parent_job):
     new = c.tool("coal_spawn", command="sleep 100000")[2]["job_id"]
     err, text, _ = c.tool("coal_job_status", job_id=late)
     check("one from after it is refused, although a new job has its number", err and new.split("-")[1] == late.split("-")[1], (new, late, text))
+    said = c.tool("coal_context_diff", name="proj")[1] + c.tool("coal_context_mount", path=proj, name="proj")[1]
+    check("a mount from before the restore says to mount under another name", said.count("another name") == 2, said)
+    err, text, _ = c.tool("coal_context_mount", path=proj, name="again")
+    check("which works", not err and c.sh("cat /ctx/again/lazy.txt", timeout_ms=10000) == "lazy", text)
 
 
 def forks_under_upload(c, m):
@@ -231,7 +235,7 @@ def run(c, m, proj, tmp):
     host = {rel: open(os.path.join(proj, rel)).read() for rel in changed}
     check("the reviewed diff is applied to the host", not err and host == {"a.txt": "changed\n", "b.txt": "b0\nb\n", "run.sh": "#!/bin/sh\necho two\n"}, (text, host))
     check("nothing is left to apply", c.diff() == {}, c.diff())
-    job_handles(c, a_job, parent_job)
+    restored(c, a_job, parent_job, proj)
     commit_paused_copy(c)
     abort_during_inner_fork(c, m)
 

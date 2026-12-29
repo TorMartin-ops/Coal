@@ -428,7 +428,8 @@ def _ctx_for(call):
     if m.ctx is None:
         raise ToolError("no context mount in this VM; coal_context_mount makes one")
     if m.ctx.client is not m.agent:
-        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again")
+        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again, after coal_restore under "
+                        "another name")
     return m.ctx
 
 

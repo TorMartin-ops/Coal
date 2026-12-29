@@ -197,7 +197,7 @@ class InProcess(unittest.TestCase):
         self.assertIn(d["diff"], r["content"][0]["text"])
         self.gw.machine.agent = type("Agent", (), {"boot_seq": 1})()     # the VM was booted again or restored
         r = self.call("tools/call", {"name": "coal_context_diff", "arguments": {"name": "proj"}})["result"]
-        self.assertIn("mount again", r["content"][0]["text"])
+        self.assertIn("mount again, after coal_restore under another name", r["content"][0]["text"])
         self.gw.machine.agent = None
 
     def test_every_listed_argument_is_accepted(self):
