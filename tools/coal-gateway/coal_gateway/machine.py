@@ -132,6 +132,7 @@ SMALL_QEMU = "qemu-system-x86_64-microvm"           # Ubuntu's program with no o
 # QEMU options that mean the same on both machines. $COAL_QEMU_ARGS with any other one was written for a PC (a disk, a card, a drive).
 EITHER_MACHINE = {"-accel", "-cpu", "-D", "-d", "-gdb", "-global", "-icount", "-m", "-monitor", "-msg", "-name", "-no-reboot", "-overcommit",
                   "-pidfile", "-qmp", "-rtc", "-S", "-s", "-seed", "-smp", "-snapshot", "-trace"}
+PC_GATEWAY = "To get both, start the gateway without COAL_MACHINE, or with COAL_MACHINE=pc, and call coal_boot with screen=true."
 
 
 def machine_asked():
@@ -140,21 +141,6 @@ def machine_asked():
     if kind and kind not in MACHINES:
         raise ToolError("COAL_MACHINE must be one of %s, got %r" % (", ".join(MACHINES), kind))
     return kind
-
-
-def has_microvm(qemu):
-    """True when this QEMU program can make the machine MICROVM describes: it came with QEMU 4.2, its acpi switch later, and a
-    distribution may leave it out. Asking takes about 10 ms."""
-    if os.path.basename(qemu) == SMALL_QEMU:
-        return True
-    try:
-        p = subprocess.run([qemu, "-machine", "microvm,help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return all(re.search(r"(^\s*|\.)%s=" % o.split("=")[0], p.stdout, re.M) for o in MICROVM.split(",")[1:])
-
-
-PC_GATEWAY = "To get both, start the gateway without COAL_MACHINE, or with COAL_MACHINE=pc, and call coal_boot with screen=true."
 
 
 def free_pages_args(bus, modern):
@@ -187,6 +173,18 @@ def qemu_binary(microvm=False, kvm=False):
     source, a quarter of the size, a dozen libraries instead of fifty; it has no TCG), else qemu-system-x86_64."""
     names = ([SMALL_QEMU] if microvm and kvm else []) + ["qemu-system-x86_64"]
     return next((p for p in map(shutil.which, names) if p), None)
+
+
+def has_microvm(qemu):
+    """True when this QEMU program can make the machine MICROVM describes: it came with QEMU 4.2, its acpi switch later, and a
+    distribution may leave it out. Asking takes about 10 ms."""
+    if os.path.basename(qemu) == SMALL_QEMU:
+        return True
+    try:
+        p = subprocess.run([qemu, "-machine", "microvm,help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return all(re.search(r"(^\s*|\.)%s=" % o.split("=")[0], p.stdout, re.M) for o in MICROVM.split(",")[1:])
 
 
 def nic_arg():
