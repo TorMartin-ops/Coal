@@ -82,6 +82,13 @@ class RestoreCommand(test_microvm.StubQemu):
         self.assertEqual(cmd[0], os.path.join(self.dir, "qemu-system-x86_64"))
         self.assertEqual(cmd[cmd.index("-kernel") + 1], os.path.join(self.dir, "kernel.bin"))
 
+    def test_a_build_directory_with_any_name(self):
+        meta = self.taken()
+        build = "/home/u/coal-snapshots/build"
+        m = mock.Mock(workdir=vmfork.WD, qemu_cmd=vmfork.stored_command(meta, build))
+        cmd = vmfork.child_command(m, "/dev/shm/coal-restore0-x", None, "ram", True)
+        self.assertEqual(cmd[cmd.index("-kernel") + 1], build + "/kernel.bin")
+
     def test_other_arguments_are_refused(self):
         for more in (["-drive", "file=/etc/passwd,format=raw"], ["-virtfs", "local,path=/,mount_tag=x"], ["-monitor", "tcp::1"], ["-chardev"],
                      ["-serial", "unix:%s/../x/com2.sock,server=on,wait=off"], ["-device", "vfio-pci,host=1"], ["-device", "virtio-rng-pci,x=1"]):

@@ -708,7 +708,7 @@ def save(machine, name, dest):
     return time.monotonic() - t0
 
 
-WD = "/coal-snapshot"                             # stands for the work directory in a command line taken from a snapshot
+WD = "@COAL_WORKDIR@"                             # stands for the work directory in a command line taken from a snapshot; part of no path
 _SOCK = r"%s/(com2|ttyS1)\.sock,server=on,wait=off" % WD
 _MODERN = r"(,disable-legacy=on)?"
 # What a forkable VM's command line consists of (Machine.boot): option -> its values, as a pattern. None takes no value.
