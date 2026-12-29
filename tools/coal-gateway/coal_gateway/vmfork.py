@@ -742,10 +742,11 @@ def stored_command(meta, build_dir):
     qemu = shutil.which(name)
     if qemu is None:
         raise ToolError("%s is not installed; this snapshot needs it" % name)
-    out, args = [qemu], iter(old[1:])
+    out, args, cards = [qemu], iter(old[1:]), 0
     for opt in args:
         val = None if opt in _KNOWN and _KNOWN[opt] is None else next(args, "")
         if opt == "-nic":
+            cards += 1
             if val != "none":                                 # none is less than any policy gives
                 if _card(nic_arg()) != _card(val):
                     raise ToolError("the snapshot has a network card (%s) and this gateway gives its VMs %s: restore it with the COAL_NIC it "
@@ -765,6 +766,8 @@ def stored_command(meta, build_dir):
         if opt == "-accel" and val == "kvm" and "kvm" not in accel_args():
             raise ToolError("the snapshot was taken under KVM, which this gateway does not use now (COAL_ACCEL, /dev/kvm)")
         out += [opt] if val is None else [opt, val]
+    if cards != 1:                                            # without one QEMU adds a card of its own, on an open network
+        raise ToolError("the snapshot's QEMU command line has %d -nic arguments and every VM of ours has one: take the snapshot again" % cards)
     return out + extra
 
 

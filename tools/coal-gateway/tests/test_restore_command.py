@@ -53,6 +53,16 @@ class RestoreCommand(test_microvm.StubQemu):
         meta = self.taken()                                       # a microvm has no card, and gets none
         self.assertIn("none", self.restored(meta, COAL_NET="open"))
 
+    def test_a_command_without_a_network_argument_is_refused(self):
+        """QEMU gives a pc without -nic a card on an unrestricted network."""
+        for machine in ("pc", "microvm"):
+            for times in (0, 2):
+                meta = self.taken(COAL_MACHINE=machine)
+                at = meta["cmd"].index("-nic")
+                meta["cmd"][at:at + 2] = meta["cmd"][at:at + 2] * times
+                with self.subTest(machine=machine, times=times), self.assertRaisesRegex(ToolError, "has %d -nic arguments" % times):
+                    self.restored(meta)
+
     def test_the_program_and_the_kernel_are_the_gateways(self):
         meta = self.taken()
         meta["cmd"][0] = "/bin/false"
