@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -771,6 +772,22 @@ def stored_command(meta, build_dir):
     return out + extra
 
 
+def check_files(src, ram):
+    """The files of a snapshot stand alone, as save() writes them. A link, or a disk image that names a backing file or an external
+    data file, would show the guest another file of this host."""
+    for name in ("state", "disk.qcow2") + (("ram",) if ram else ()):
+        path = os.path.join(src, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ToolError("cannot restore: %s of the snapshot is not a regular file" % name)
+    with open(os.path.join(src, "disk.qcow2"), "rb") as f:
+        head = f.read(80).ljust(80, b"\0")
+    magic, version, backing = struct.unpack(">4sIQ", head[:16])
+    features = struct.unpack(">Q", head[72:80])[0] if version > 2 else 0
+    if magic != b"QFI\xfb" or backing or features & 4:                          # 4: external data file
+        raise ToolError("cannot restore: disk.qcow2 of the snapshot is not a qcow2 image that stands alone (it names another file, or "
+                        "is something else)")
+
+
 def load(machine, src):
     """Replaces the running VM (if any) by the one in snapshot directory `src`. Returns seconds to agentd-ready."""
     from .machine import LINK_FILE, SERIAL_FILE, Machine
@@ -779,6 +796,7 @@ def load(machine, src):
     k = os.path.join(machine.build_dir, "kernel.bin")
     if os.path.exists(k) and os.path.getsize(k) != meta["kernel_bytes"]:
         raise ToolError("the kernel changed since this snapshot was taken; it cannot be restored")
+    check_files(src, meta["ram_in_file"])
     t0 = time.monotonic()
     shell = Machine(attach=None, virtio="")
     shell.virtio, shell.workdir, shell.memory_mb = machine.virtio, WD, meta["memory_mb"]

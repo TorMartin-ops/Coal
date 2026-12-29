@@ -3,7 +3,9 @@ A stub stands in for QEMU; no VM starts (a real restore: tools/harness/fork_test
 import json
 import os
 import shutil
+import struct
 import sys
+import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -87,14 +89,66 @@ class RestoreCommand(test_microvm.StubQemu):
             with self.assertRaisesRegex(ToolError, "taken under KVM"):
                 self.restored(meta, COAL_ACCEL="tcg")
 
-    def test_coal_restore_runs_it(self):
-        meta = dict(self.taken(COAL_MACHINE="pc", COAL_NET="open"), memory_mb=512, kernel_bytes=512, ram_in_file=False, generation=0)
-        meta["cmd"][0] = "/bin/false"
+    def files(self, version=3, backing=0, features=0, magic=b"QFI\xfb"):
+        """The files of a snapshot; of the disk only the header."""
+        for name, data in (("state", b""), ("ram", b""), ("disk.qcow2", struct.pack(">4sIQ56xQ", magic, version, backing, features))):
+            with open(os.path.join(self.dir, name), "wb") as f:
+                f.write(data)
+
+    def test_a_disk_that_names_another_file_is_refused(self):
+        for ok in ({}, {"version": 2, "features": 4}, {"features": 1}):                       # version 2 has no such field
+            self.files(**ok)
+            vmfork.check_files(self.dir, True)
+        for bad in ({"backing": 104}, {"version": 2, "backing": 72}, {"features": 4}, {"magic": b"\0\0\0\0"}):
+            self.files(**bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ToolError, "stands alone"):
+                vmfork.check_files(self.dir, True)
+
+    @unittest.skipUnless(shutil.which("qemu-img"), "needs qemu-img")
+    def test_images_as_qemu_img_writes_them(self):
+        self.files()
+        disk = os.path.join(self.dir, "disk.qcow2")
+        base = os.path.join(self.dir, "disk.img")
+        vmfork._img(["convert", "-O", "qcow2", base, disk])                              # as save() does
+        vmfork.check_files(self.dir, True)
+        for args in (["-b", base, "-F", "raw", disk], ["-o", "data_file=%s.data" % disk, disk, "1M"]):
+            vmfork._img(["create", "-q", "-f", "qcow2"] + args)
+            with self.subTest(args=args), self.assertRaisesRegex(ToolError, "stands alone"):
+                vmfork.check_files(self.dir, True)
+
+    def test_a_link_in_a_snapshot_is_refused(self):
+        for name in ("state", "ram", "disk.qcow2"):
+            self.files()
+            os.rename(os.path.join(self.dir, name), os.path.join(self.dir, "other"))
+            os.symlink("other", os.path.join(self.dir, name))
+            with self.subTest(name=name), self.assertRaisesRegex(ToolError, name + " of the snapshot is not a regular file"):
+                vmfork.check_files(self.dir, True)
+            os.unlink(os.path.join(self.dir, name))
+        self.files()
+        os.unlink(os.path.join(self.dir, "ram"))
+        vmfork.check_files(self.dir, False)                                            # its memory is in the state
+
+    def load(self, meta):
+        """vmfork.load of a snapshot in self.dir with the stub as QEMU; the error it ends with."""
         with open(os.path.join(self.dir, "meta.json"), "w") as f:
-            json.dump(meta, f)
-        os.unlink(self.argv)
-        with mock.patch.object(vmfork, "make_overlay", lambda base, top, base_format: top), self.assertRaisesRegex(ToolError, "exited"):
+            json.dump(dict(dict(memory_mb=512, kernel_bytes=512, ram_in_file=False, generation=0), **meta), f)
+        if os.path.exists(self.argv):
+            os.unlink(self.argv)
+        with mock.patch.object(vmfork, "make_overlay", lambda base, top, base_format: top), self.assertRaises(ToolError) as e:
             vmfork.load(Machine(), self.dir)
+        return str(e.exception)
+
+    def test_coal_restore_looks_at_the_files(self):
+        meta = self.taken()
+        self.files(backing=104)
+        self.assertIn("stands alone", self.load(meta))
+        self.assertFalse(os.path.exists(self.argv), "QEMU was started")
+
+    def test_coal_restore_runs_it(self):
+        meta = self.taken(COAL_MACHINE="pc", COAL_NET="open")
+        meta["cmd"][0] = "/bin/false"
+        self.files()
+        self.assertIn("exited", self.load(meta))
         with open(self.argv) as f:
             argv = json.load(f)
         self.assertIn(RESTRICTED, argv)
