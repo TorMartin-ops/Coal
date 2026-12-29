@@ -13,7 +13,8 @@ It is not a security boundary: see [SECURITY.md](SECURITY.md).
 
 ## Why Coal
 
-- What is unusual: an agent session on a kernel written from scratch can be recorded and replayed with the same console bytes and the same instruction count, and forked after any step into branches that are recorded on their own. The kernel and the recorder are built for that; see the [five-minute demo](docs/demo.md), which runs `git` and `gcc` in the guest.
+- What it does: an agent session can be recorded, replayed with the same console bytes and instruction count, and forked after a step into branches that are recorded on their own ([five-minute demo](docs/demo.md), which runs `git` and `gcc` in the guest). A fork is refused when the steps before it do not repeat exactly, which is the case after a pytest run.
+- What is not Coal's own: exact repetition comes from QEMU (TCG with an instruction counter) and works with a Linux guest too; we measured that. [Picobox](https://arxiv.org/abs/2612.16603) (December 2026) has a small kernel of its own, forks a whole VM and replays it exactly, on KVM and so at hardware speed. Where you have KVM, look at it first.
 - Who it is for: people building or testing agent tooling who need to rerun a session exactly, compare two continuations of it, or study how a program uses the Linux system call interface, and people who want a small kernel they can read (about 37,700 lines of kernel C).
 - What it is not: not a hardened sandbox (see the [threat model](docs/security/model.md)), not the lightest (an idle sandbox takes tens of MiB of host memory, and most kernel work is done under one lock; see [limits](docs/limits.md) and [Coal against Docker, measured](docs/compare-docker.md)), not a Linux replacement (some system calls are missing), and not a service: it is maintained by one person.
 
