@@ -28,15 +28,17 @@ DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.
               "id_ecdsa*", "id_ed25519*", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
               "credentials.*", "secrets", "secrets.*", "*.kdbx", "*.gpg", "*.asc", "token", "*.token", "kubeconfig",
               ".dockercfg", "terraform.tfstate*", "*.tfvars", "login.keychain*", "cookies.sqlite", "logins.json", "key4.db",
-              ".pgpass", ".htpasswd", "*.ovpn", "*.ppk", ".boto", ".s3cfg", ".vault-token", "service-account*.json"]
-DENY_PATHS = [".git/config", ".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
+              ".pgpass", ".htpasswd", "*.ovpn", "*.ppk", ".boto", ".s3cfg", ".vault-token", "service-account*.json",
+              ".envrc", "local.settings.json", ".bash_history", ".zsh_history"]
+DENY_PATHS = [".git/config", ".git/config.worktree", ".git/modules/*/config", ".git/modules/*/config.worktree", ".git/worktrees/*/config.worktree",
+              ".docker/config.json", ".config/gcloud", ".config/gcloud/*", ".claude/.credentials.json", ".config/gh/hosts.yml", ".m2/settings.xml"]
 # A mount may re-admit ordinary patterns with allow=[...] (.env.example). Key material and cloud credentials are never re-admitted:
 # a path with any component (or tail) matching these stays withheld whatever allow says.
 NEVER_ALLOW = ["*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.p12", "*.pfx", "*.kdbx", "*.ppk", ".ssh", ".gnupg",
                ".git-credentials", ".netrc", "_netrc", "*.jks", "*.keystore", ".aws", ".azure", ".kube", ".password-store", "keyrings",
                "credentials", "credentials.*", "kubeconfig", ".dockercfg", ".pgpass", ".vault-token", "service-account*.json",
                "terraform.tfstate*", "login.keychain*", "key4.db", "logins.json"]
-NEVER_ALLOW_PATHS = [".docker/config.json", ".config/gcloud", ".config/gcloud/*"]
+NEVER_ALLOW_PATHS = [".docker/config.json", ".config/gcloud", ".config/gcloud/*", ".claude/.credentials.json", ".config/gh/hosts.yml"]
 
 
 def sha256_bytes(b):

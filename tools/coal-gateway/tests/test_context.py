@@ -92,6 +92,12 @@ class ContextTest(Base):
         self.assertIsNotNone(D("x/.config/gcloud", True))
         for rel in (".pgpass", "conf/.htpasswd", "vpn/home.ovpn", "ci/service-account-prod.json", ".vault-token"):
             self.assertIsNotNone(D(rel, False), rel)
+        for rel in (".envrc", "app/.envrc", ".git/modules/lib/config", "x/.git/modules/a/modules/b/config", ".git/config.worktree",
+                    ".git/worktrees/w/config.worktree", ".claude/.credentials.json", ".config/gh/hosts.yml", ".m2/settings.xml", "fn/local.settings.json",
+                    ".bash_history"):
+            self.assertIsNotNone(D(rel, False), rel)
+        for rel in (".claude/settings.json", "settings.xml", ".git/modules/lib/HEAD", "hosts.yml"):
+            self.assertIsNone(D(rel, False), rel)
         # allow re-admits ordinary patterns, whatever their case
         self.assertIsNone(D(".env.local", False, allow=[".ENV.LOCAL"]))
         self.assertIsNone(D("sub/.git/config", False, allow=["*/.git/config"]))

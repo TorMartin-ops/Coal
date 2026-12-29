@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- The secrets filter also withholds `.envrc`, the configuration of git submodules and worktrees, the credential files of `gh` and under `.claude`, `.m2/settings.xml`,
+  `local.settings.json` and shell histories.
 - Write-back leaves files in the guest whose names have control or text direction characters (they could forge lines of the diff) or that Windows
   file systems take for another name (`GIT~1`, `.git.`); `coal_context_diff` lists them.
 - A replay bundle's input list can no longer name a file outside the bundle, and the inputs must be as recorded. A build directory with a space or
