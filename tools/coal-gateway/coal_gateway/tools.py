@@ -13,7 +13,7 @@ import re
 import threading
 import time
 
-from .errors import ToolError
+from .errors import AgentError, ToolError
 from .frames import Base64, Raw, data_of, read_fields
 from .guide import GUIDE
 from . import hostfiles, recorder
@@ -851,8 +851,15 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
         run()
 
 
-def _mode(a):
-    mode = a.get("mode", 0o644)
+def _mode(a, agent=None, path=None):
+    """The permissions to give a file: the `mode` argument, else those of the file at `path` that is about to be replaced, else 0644."""
+    mode = a.get("mode")
+    if mode is None:
+        try:
+            old = agent.request("fs.stat", path=path) if agent else {}
+        except AgentError:                                       # most often: there is no such file yet
+            old = {}
+        return old["mode"] & 0o777 if old.get("type") == "file" else 0o644
     try:
         return int(mode, 8) if isinstance(mode, str) else int(mode)
     except ValueError:
@@ -869,7 +876,7 @@ def _mode(a):
        "content_base64": {"type": "string", "description": "Binary content, base64 encoded."},
        "host_path": {"type": "string", "description": "Host file to upload."},
        "append": {"type": "boolean", "description": "Append instead of truncating."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions for a new file, e.g. \"755\" (octal string) or 493."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced, else 644."}},
       ["path"], title="Write file in Coal OS", destructive=True, idem=True)
 def coal_write_file(call, a):
     path = _str(a, "path")
@@ -885,7 +892,8 @@ def coal_write_file(call, a):
             raise ToolError("content_base64 is not valid base64")
     else:
         data = hostfiles.read_host_file(_str(a, "host_path"))
-    write_bytes(call.agent(), path, data, _mode(a), bool(a.get("append", False)))
+    append, agent = bool(a.get("append", False)), call.agent()
+    write_bytes(agent, path, data, _mode(a, None if append else agent, path), append)      # an append leaves the mode alone
     return "wrote %d bytes to %s" % (len(data), path)
 
 
@@ -897,7 +905,7 @@ def coal_write_file(call, a):
        "path": {"type": "string", "description": "Absolute destination path inside Coal."},
        "max_bytes": {"type": "integer", "description": "Abort above this size (default 16 MiB, max 256 MiB)."},
        "timeout_s": {"type": "integer", "description": "Network timeout in seconds (default 30)."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\"."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced, else 644."}},
       ["url", "path"], title="Download a URL into Coal OS", destructive=True, idem=True)
 def coal_download(call, a):
     url, path = _str(a, "url"), _str(a, "path")
@@ -906,7 +914,7 @@ def coal_download(call, a):
     if not re.match(r"https?://", url, re.I):
         raise ToolError("url must start with http:// or https://")
     data = hostfiles.fetch(url, timeout, limit)
-    write_bytes(call.agent(), path, data, _mode(a))
+    write_bytes(call.agent(), path, data, _mode(a, call.agent(), path))
     return "downloaded %d bytes from %s to %s" % (len(data), url, path)
 
 

@@ -278,6 +278,21 @@ class EndToEnd(unittest.TestCase):
         err, text = self.c.tool("coal_read_file", path=path, save_to=out, offset=1000000, max_bytes=200000)
         self.assertEqual(read(out), payload[1000000:1200000])
 
+    def test_replacing_a_file_keeps_its_permissions(self):
+        path = os.path.join(self.tmp, "script.sh")
+
+        def mode():
+            return os.stat(path).st_mode & 0o7777
+        for args, want in (({}, 0o644), ({"mode": "755"}, 0o755), ({}, 0o755), ({"append": True}, 0o755), ({"mode": "600"}, 0o600),
+                           ({}, 0o600), ({"mode": 0o644}, 0o644)):
+            err, text = self.c.tool("coal_write_file", path=path, content="#!/bin/sh\necho hi\n", **args)
+            self.assertFalse(err, text)
+            self.assertEqual(oct(mode()), oct(want), "after a write with %s" % args)
+        link = os.path.join(self.tmp, "link.sh")                 # a link is replaced as before, not given the link's own 0777
+        os.symlink(path, link)
+        err, text = self.c.tool("coal_write_file", path=link, content="x")
+        self.assertEqual((os.path.islink(link), oct(os.stat(link).st_mode & 0o7777)), (False, oct(0o644)), text)
+
     def test_run_kills_the_whole_process_group_on_timeout(self):
         err, text = self.c.tool("coal_run", command="sleep 3137 & sleep 3138 | sleep 3139", timeout_ms=500)
         self.assertIn("timed out", text)

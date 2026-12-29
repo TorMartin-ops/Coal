@@ -8,6 +8,7 @@ December 2026, newest first:
   `timeout` or `working_dir` ran with the defaults and reported success. A client that sends stray arguments must drop them.
 - Gateway: the structured result of `coal_job_output` has the output (`text`) and that of `coal_context_diff` the diff (`diff`). A client that shows
   only the structured part had the model approve a diff it had not seen.
+- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit.
 - A copy made with `coal_fork` no longer pays twice for memory its parent never used: a 100 MB file in a copy takes 97 MiB of host memory
   instead of 192 (`docs/agent-vm/memory.md`).
 - Memory that a guest has freed goes back to the host (virtio-balloon free page reporting): 106 -> 6 MiB of guest RAM 5 s after a 100 MB file is
