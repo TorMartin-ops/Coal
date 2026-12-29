@@ -34,6 +34,8 @@ December 2026, newest first:
 - Without virtio devices the ATA disk is opened as a raw image; QEMU guessed the format from bytes that the guest can write.
 - Gateway: a message from the guest that cannot be handled ends the link with a reason; calls no longer wait for their timeout. The transfer and frame
   sizes agentd announces are kept within bounds.
+- `coal_restore` refuses a snapshot whose command line has no `-nic` (QEMU then opened the network), whose disk image names another host file, that
+  has a vsock device this gateway does not give, or that was taken without the present `COAL_QEMU_ARGS`.
 - `coal_restore` no longer runs the command line stored in a VM snapshot: the program, the paths, the network mode and `COAL_QEMU_ARGS` are the
   gateway's own. A snapshot taken with `COAL_NET=open` came back with an open network in a restricted gateway. Existing snapshots work; one with
   arguments the gateway does not know is refused.

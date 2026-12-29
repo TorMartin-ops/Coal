@@ -28,7 +28,12 @@ Two things, in this order:
 - The kernel is one address space with one big lock around almost all of it, written in C, about 37,700 lines, by one person. A bug in it is a guest-to-kernel escalation. A QEMU bug would be a guest-to-host escape; Coal does nothing about that.
 - Side channels, resource exhaustion by the guest (a guest can use all the CPU and memory it was given), and denial of service against the gateway by a hostile guest are not defended against beyond a few caps. A hostile guest can make recordings fail to replay.
 - The network stack has no firewall and has not been fuzzed or reviewed in depth against hostile peers.
-- Replay bundles are not signed. A replay reports a manifest that was edited, not a recording that was made up. A bundle is trusted input: do not replay bundles from people you do not trust (see the open items below).
+- Replay bundles are not signed. A replay reports a manifest that was edited, not a recording that was made up. For a single command the exit status is what
+  the guest's init reported in your own replay, by a way that the command does not have; for a session the results rest on `agentd`, which a command in the
+  session can replace. What "identical" means for a bundle from somebody else: [replay.md](../agent-vm/replay.md). QEMU parses its recording, so a bundle is trusted input:
+  do not replay bundles from people you do not trust (see the open items below).
+- VM snapshots are trusted input too. `coal_restore` takes the program, the paths and the network from the gateway, and refuses a snapshot without exactly one
+  network argument, with a vsock device that the gateway does not give, or with a disk image that names another host file. The saved device state itself is parsed by QEMU.
 
 ## Defaults
 
