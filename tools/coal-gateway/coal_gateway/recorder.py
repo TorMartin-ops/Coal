@@ -441,6 +441,29 @@ def _cont(sock, proc, timeout=60):
     return False
 
 
+WARP_TIMER = b"\x05\x17timer/icount/warp_timer"         # this subsection of QEMU's migration stream: marker, length of the name, name
+
+
+def _disarm_warp_timer(path):
+    """Takes the armed clock-warp timer out of a snapshot. True when it was armed (nearly always: the guest was idle).
+
+    QEMU loads it armed, and while the loaded guest is held it fires against a stopped clock: every turn of QEMU's main loop then
+    writes clock events into the log, as many as the host has time for before the cont. A replay reads one set per turn. If it is
+    held for more turns than the recording was, it can read past them and fire the timer while the guest is not running. QEMU then
+    drops the warp and with it the clock reading that the log has next, which nobody else takes: the replay stands still for good.
+    Without the timer nothing is logged before the cont, and QEMU arms it again when the guest runs. The guest loses at most the
+    1 ms of idle time that had begun."""
+    with open(path, "r+b") as f:
+        data = f.read()
+        at = data.rfind(WARP_TIMER) + len(WARP_TIMER)          # the last one: guest memory, which may hold the same bytes, comes first
+        if at < len(WARP_TIMER) or data[at:at + 4] != b"\0\0\0\1":
+            raise ToolError("the snapshot has no clock-warp timer that this gateway knows: another QEMU than 8.2?")
+        armed = data[at + 4:at + 20] != b"\xff" * 16
+        f.seek(at + 4)
+        f.write(b"\xff" * 16)                                 # vm_clock_warp_start and the timer's expiry, both -1: not armed
+    return armed
+
+
 def snapshot_file(root, sha):
     return os.path.join(root, "snapshots", sha + ".bin")
 
@@ -567,6 +590,7 @@ class Session:
         self._quit()
         self._abort()
         self.proc = None
+        _disarm_warp_timer(path)
         return sha256_file(path)
 
     def mount_context(self, path, name, allow=(), exclude=()):
@@ -842,14 +866,11 @@ def _on_one_cpu():
 def _replay_once(args, rep, snap):
     """One replay of a recording. Returns "done", "snapshot" (did not load), "timeout" or "stalled".
 
-    QEMU 8.2 can stop a replay before its first instruction: the vCPU sits in HLT, no timer is armed, and the replay waits
-    for an event that is never delivered (0 % CPU, the instruction count not moving; nothing sent to QEMU gets it going).
-    It is decided by how the guest starts after a snapshot has loaded, in the recording and in the replay: by itself at the
-    end of the load, or held (-S) until our cont. Recorded by itself: most logs replay only by themselves (0 stops of 30; held
-    30 of 30), but one in the merge gate only held (0 of 40; by itself 26 of 40), so that start is a race. Recorded held: no
-    stop in 62 replays. Both are held now ("start": "cont" in the manifest); for a recording from before that, the attempts
-    alternate. What QEMU waits for was not traced. The watch on the instruction count stays: a replay that has not moved for
-    REPLAY_STALL_S seconds is killed and tried again."""
+    QEMU 8.2 could stop a replay from a snapshot before its first instruction: 0 % CPU, the instruction count not moving, nothing sent
+    to QEMU gets it going. The cause was in the snapshot, not in the log: see _disarm_warp_timer. Children of a snapshot from before
+    that fix can still stop, if this replay is held for longer than the recording was. The watch on the instruction count stays for
+    them and for what we have not seen: a replay that has not moved for REPLAY_STALL_S seconds is killed and tried again, and the
+    result says how often. Recordings that do not say how they were started ("start" in the manifest) are tried both ways."""
     with open(os.path.join(rep, "qemu.out"), "w") as out:               # the child keeps its own copy of the descriptor
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                              start_new_session=True, preexec_fn=_on_one_cpu(), env=qemu_env())

@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Recorder: the replay of a branch (`coal_session_fork`) no longer stops for good at its first instruction. The snapshot held a timer of QEMU's that could fire
+  before the guest ran; it is taken out. Snapshots made before keep it: fork again (`docs/agent-vm/replay.md`).
 - `env` of `coal_run` and `coal_spawn` takes 512 entries of any length. Beyond 16 entries, or 2 KiB in all, entries were dropped without a word; what does
   not fit is now refused. With an older disk image, whose agentd still drops them, the gateway refuses.
 - TCP: 300 connections at once instead of about 31 over loopback, for the whole machine. The tables grow (at most 8192), a connection gets its
