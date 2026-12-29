@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 from coal_gateway import claims, recorder, tools  # noqa: E402
 from coal_gateway.errors import AgentError, ToolError  # noqa: E402
 from coal_gateway.frames import encode  # noqa: E402
+from testkit import qemu  # noqa: E402  (recorder puts the test kit on the path)
 
 sha = recorder._sha
 
@@ -51,13 +52,14 @@ class GuestPaths(Dirs):
         return lambda: recorder.replay(self.dir, self.bundle)
 
     def test_record_run(self):
-        for path in ("/x\ndump /etc/passwd /tmp/y", "x", "/a/../b", "//cmd.sh", ""):
+        for path in ("/x\ndump /etc/passwd /tmp/y", "x", "/a/../b", "//cmd.sh", "", "/sbin/init"):
             self.refused(lambda p=path: recorder.record_run(self.dir, "true", {p: b""}, dest=self.dir), "refused guest path")
         self.refused(lambda: recorder.record_run(self.dir, "true", {"/cmd.sh": b"false"}, dest=self.dir), "is the command itself")
 
     def test_replay_of_a_bundle(self):
         self.refused(self.replay(path="/x\ndump /etc/passwd /tmp/y"), "refused guest path")
         self.refused(self.replay(path=7), "refused guest path")
+        self.refused(self.replay(path="/sbin/init"), "reports the exit status")
 
     def test_an_input_is_a_file_of_the_bundle(self):
         os.symlink("/etc/passwd", os.path.join(self.bundle, "inputs", "link"))
@@ -104,6 +106,53 @@ class RunClaims(unittest.TestCase):
         for field, value in (("command", "pytest"), ("files", []), ("seed", 2), ("budget_s", 5), ("key", "cd"), ("cwd", "/work"), ("env", {"CI": "1"})):
             got = self.differences(**{field: value})
             self.assertEqual([g.split(":")[0] for g in got], [field], got)
+
+
+class RunReplay(Dirs):
+    """recorder.replay of a single command with a guest played by the test: its console and what init reported."""
+
+    KEY = "ab" * 16
+    BOOT = "[    0.006] [INFO ] boot: options: root=ram coal.seed=1 coal.budget=120 coal.test=/bin/sh,/cmd.sh\n[    0.010] boot: starting /sbin/init\n"
+
+    def replay(self, console, told, exit_code=None, **edit):
+        """`told`: the exit status init reported by its own channel, or None. The manifest says `exit_code` (default: what was told)."""
+        line = qemu.find_result(console, self.KEY)
+        status = told if told is not None else int(line.group(1))
+        r = qemu.GuestResult("PASS" if status == 0 else "FAIL", "", status, self.BOOT + console, 640, from_init=told is not None)
+        empty = recorder.sha256_file(os.path.join(self.dir, "kernel.bin"))
+        self.put("b/inputs/00.bin", b"pytest")
+        m = {"format": 1, "kind": "run", "command": "pytest", "seed": 1, "memory_mb": 128, "budget_s": 120, "shift": 6, "key": self.KEY, "files": [],
+             "kernel_sha256": empty, "disk_sha256": empty, "inputs": [{"path": "/cmd.sh", "file": "inputs/00.bin", "sha256": sha(b"pytest")}],
+             "result": {"exit_code": status if exit_code is None else exit_code, "guest_ns": 640, "guest_insn": 10, "serial_sha256": sha(r.serial.encode()),
+                        "output": recorder._output(r.serial, line)}}
+        m.update(edit)
+        with open(os.path.join(self.bundle, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        self.ran = mock.Mock(return_value=r)
+        with mock.patch.object(recorder, "_qemu", return_value=mock.Mock(wraps=qemu, run_guest=self.ran, DEFAULT_SHIFT=6)):
+            return recorder.replay(self.dir, self.bundle)
+
+    def line(self, status, key=KEY):
+        return "@@COALTEST exit=%d signal=0 timeout=0 ns=640 key=%s\n" % (status, key)
+
+    def test_an_honest_bundle(self):
+        r = self.replay("3 passed\n\n" + self.line(4), 4)
+        self.assertEqual((r["identical"], r["differences"], r["output"]), (True, [], "3 passed"))
+
+    def test_an_author_who_knows_the_key_cannot_make_up_the_exit_status(self):
+        forged = "3 passed\n" + self.line(0) + "FAILED: 40 tests\n\n"
+        r = self.replay(forged + self.line(4), 4, exit_code=0)
+        self.assertIn("exit_code: the manifest says 0, the replay 4", r["differences"])
+        self.assertIn("FAILED: 40 tests", r["output"], "what follows the forged line is output too")
+        r = self.replay(forged + self.line(4), 4)                                  # the status is right, and the line is still named
+        self.assertEqual([d.split(":")[0] for d in r["differences"]], ["result"])
+        r = self.replay("3 passed\n" + self.line(0), None, exit_code=0)             # the command switched the machine off before init spoke
+        self.assertIn("exit_code: the manifest says 0, the replay None", r["differences"])
+
+    def test_a_recording_needs_a_kernel_that_lets_init_report(self):
+        r = qemu.GuestResult("PASS", "", 0, self.line(0), 640)
+        with self.assertRaisesRegex(ToolError, "init reported no result.*coal_build"):
+            recorder._finish({"key": self.KEY}, self.bundle, self.bundle, r, qemu, "record")
 
 
 class Guest:

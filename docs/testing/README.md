@@ -25,7 +25,7 @@ the old "build and boot once" entry point (it runs `coaltest hello`).
    is stretched by the measured host load.
 2. **No host input during a run.** `init` has a test mode (`coal.test=PROG,ARG,...`): it runs one program with its
    output on COM1, prints `@@COALTEST exit=... ns=... key=...` and powers off. The program writes to the same port, so only a line
-   with the random key of the run counts; the program cannot read the key (`unit/guest_result_line`). Nothing the host does while the guest runs can
+   with the random key of the run counts; the program cannot read the key (`unit/guest_result_line`). init's own report through the kernel (port 0xE9) counts before that line. Nothing the host does while the guest runs can
    change what the guest sees. Disk writes go to a private snapshot overlay.
 3. **Isolated.** Each QEMU has its own temp directory (overlay, serial log, pidfile) and its own process group. It is
    stopped only through its own pid. Nothing in the kit finds processes by name; `pkill qemu` is never the answer.

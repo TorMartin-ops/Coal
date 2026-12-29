@@ -24,6 +24,10 @@ The manifest holds the `key` of the run, which the guest's result line must carr
 line that the command prints itself is output like any other. The replay uses the same key, so its bytes are the same. A bundle
 without a key (made before December 2026) is refused with that reason.
 
+The exit status does not rest on the key, which the maker of a bundle knows. Init also gives it to the kernel, which takes it
+from PID 1 only and writes it to QEMU's debug console (port 0xE9, `result.log`): nothing the command runs can write there, short of a bug in the kernel. A replay takes the
+exit status from there, reports a second line with the key as a difference, and refuses a bundle that brings its own `/sbin/init`.
+
 Guest paths of inputs are absolute, in their shortest form and without control characters; anything else is refused when a
 bundle is recorded and when it is replayed (the paths go into a `debugfs` script on the host). An input's data is read only
 from the bundle's own `inputs/` directory, never through a link.
@@ -88,7 +92,21 @@ and reports an edit as DIFFERS with the name of the field (`tools/coal-gateway/c
 A request that failed is kept as a step with its `error`. Bundles made before December 2026 name another kernel and disk image than the
 current ones and are refused for that; with their own build they are held to the same rules.
 
-This makes the manifest as good as the recording, not better. Whoever makes a bundle chooses what to record, and can write `rr.bin` by hand.
+This makes the manifest as good as the recording, not better.
+
+### A bundle from somebody else
+
+"Identical" for a single command means: this command, with these input files, on your kernel and your disk image, printed this output and ended with
+this exit status, in a run that your own QEMU has just gone through instruction by instruction. It does not mean:
+
+- that the command tests what it says. The output is whatever the program printed. The maker chose the command and every input file, and
+  an input may replace a program of the image, `/bin/sh` too: read `command`, `files` and the files in `inputs/`.
+- that it happened then, there, or by chance. The maker chose the seed and can write `rr.bin` by hand, and with it what the guest's clock said and
+  when interrupts came. `created` is not checked.
+- the same strength for a session. There, exit codes and output come from `agentd` over a serial port. A command in the session runs as root like `agentd`,
+  and can end it and answer in its place. A replay shows what came over the link, not who sent it.
+
+Replaying gives the bundle's files to `debugfs` and its `rr.bin` to QEMU: do not replay a bundle from somebody you do not trust outside a sandbox.
 
 Test: `coaltest replay/sessions` records five steps (one reads the clock, one writes a file a later step reads, one fails),
 replays ten times and requires equal console hashes, step hashes and instruction counts; it also checks that a bundle of

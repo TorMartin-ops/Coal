@@ -1,5 +1,6 @@
 """Tests of the test kit itself: admission, QEMU arguments, determinism rules, no retries, reports. No QEMU needed."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -195,6 +196,20 @@ class QemuArgs(unittest.TestCase):
             self.assertIsNone(qemu.find_result(forged, ""))
         self.assertNotEqual(key, qemu.new_key())
         self.assertTrue(qemu.kernel_cmdline(qemu.GuestSpec(argv=["/x"], key=key), 1)[0] == "coal.key=" + key)
+
+    def test_what_init_reported_comes_first(self):
+        """A program that was told the key can print the line; it has no way to the debug console, where init's own report arrives."""
+        d = tempfile.mkdtemp(prefix="kit-result-")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIsNone(qemu.init_result(d))
+        for said, want in (("exit=4 signal=0 timeout=0 ns=5\n", "4"), ("", None), ("exit=4 signal=0", None), ("exit=0 signal=0 timeout=0 ns=5\n" * 2, None)):
+            with open(os.path.join(d, "result.log"), "w") as f:
+                f.write(said)
+            m = qemu.init_result(d)
+            self.assertEqual(m and m.group(1), want, said)
+        line = "@@COALTEST exit=%d signal=0 timeout=0 ns=5 key=" + "0" * 32
+        self.assertEqual(qemu.find_result("%s\n%s\n" % (line % 0, line % 4), "0" * 32).group(1), "4", "init speaks last")
+        self.assertIn("file:", self.args()[self.args().index("-debugcon") + 1])
 
     def test_normalize_drops_only_timestamps(self):
         a = "[    0.006] [INFO ] vfs: mounted\nok\n@@COALTEST exit=0 signal=0 timeout=0 ns=123 key=0123456789abcdef"

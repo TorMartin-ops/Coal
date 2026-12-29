@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "coal-gateway"))
@@ -68,6 +69,22 @@ def main():
             r = recorder.replay(a.build_dir, m["dir"])
             check("an edited %s is reported by name" % field, not r["identical"] and any(x.startswith(field + ":") for x in r["differences"]), str(r["differences"]))
             recorder._write(m["dir"], m)
+        # a bundle whose author chose the key and had the command print the result line: init's own report is what counts
+        from testkit import qemu
+        run, line = qemu.run_guest, "@@COALTEST exit=0 signal=0 timeout=0 ns=9000000 key=" + "ab" * 16
+
+        def believes_the_line(*args, **kw):
+            r = run(*args, **kw)
+            if kw["mode"] == "record":
+                r.verdict, r.exit_code, r.from_init = "PASS", 0, True
+            return r
+        for how in ("exit 4", "poweroff"):
+            with mock.patch.object(qemu, "new_key", lambda: "ab" * 16), mock.patch.object(qemu, "run_guest", believes_the_line), \
+                    mock.patch.object(recorder, "replay", lambda *args: {"identical": True, "icount": 0}):
+                forged = recorder.record_run(a.build_dir, "echo '3 passed'; echo '%s'; echo 'FAILED: 40 tests'; %s; sleep 9" % (line, how), dest=dest)
+            r = recorder.replay(a.build_dir, forged["dir"])
+            check("a made-up exit status is reported (%s)" % how, forged["result"]["exit_code"] == 0 and not r["identical"]
+                  and any(x.startswith("exit_code: the manifest says 0") for x in r["differences"]), str(r["differences"]))
         # recordings of one command may differ (host timing reaches the guest during a recording: that is why it is
         # recorded); what must never differ is a replay of one recording. Needs a bundle to refuse for the next check.
         m1 = recorder.record_run(a.build_dir, CASES[1][1], {}, dest=dest)

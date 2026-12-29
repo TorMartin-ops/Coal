@@ -61,7 +61,8 @@ static void start(struct service *s) {
  * on COM1, prints its result and powers off. The run needs no input from the host, so it is repeatable.
  * "coal.budget=SECONDS" (default 120) kills the program when that much guest time has passed.
  * The program can write to COM1 too, so the result ends with the key of the run ("coal.key="), which only the kernel
- * and, once the program has ended, PID 1 know: a line without it is something the program printed. */
+ * and, once the program has ended, PID 1 know: a line without it is something the program printed. Somebody who chose the
+ * key can still have the program print the line, so the result also goes to the host by a way that only PID 1 has. */
 static char *cmdline_value(const char *line, const char *key, char *out, size_t cap) {
     const char *w = strstr(line, key);
     size_t n = 0;
@@ -80,7 +81,7 @@ static long now_ns(void) {
 }
 
 static int run_test(char *spec, long budget_s) {
-    char *argv[16], key[33] = "";
+    char *argv[16], key[33] = "", result[96] = "";
     int argc = 0, status = -1, timed_out = 0;
     const struct timespec tick = { 0, 20 * 1000 * 1000 };
 
@@ -112,8 +113,11 @@ static int run_test(char *spec, long budget_s) {
     }
     long ns = now_ns() - start;
     __syscall_ret(__sc(SYS_REBOOT, 0xfee1dead, 672274793, 0x57A11D12u, (long)key, 0));
-    printf("\n@@COALTEST exit=%d signal=%d timeout=%d ns=%ld%s%s\n",
-           (status & 0x7f) ? -1 : (status >> 8) & 0xff, status & 0x7f, timed_out, ns, key[0] ? " key=" : "", key);
+    snprintf(result, sizeof result, "exit=%d signal=%d timeout=%d ns=%ld\n",
+             (status & 0x7f) ? -1 : (status >> 8) & 0xff, status & 0x7f, timed_out, ns);
+    __syscall_ret(__sc(SYS_REBOOT, 0xfee1dead, 672274793, 0x57A11D13u, (long)result, 0));
+    result[strcspn(result, "\n")] = '\0';
+    printf("\n@@COALTEST %s%s%s\n", result, key[0] ? " key=" : "", key);
     fflush(stdout);
     sync();
     __syscall_ret(__sc(SYS_REBOOT, 0xfee1dead, 672274793, 0x4321fedcu, 0, 0));

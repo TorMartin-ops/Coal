@@ -13,6 +13,8 @@ December 2026, newest first:
   them, and reports a child killed by a signal as that, not as "returned status 2".
 - Test runs: a program that printed `@@COALTEST exit=0` itself was taken to have passed, in the test kit and in `coal_record_run`. The result line now
   carries a random key per run that only init gets. Bundles of single commands without a key are refused: record them again.
+- The exit status in a replay comes from init by a way of its own (the kernel writes it to QEMU's debug console, for PID 1 only). Before, somebody who
+  chose the key of a bundle could have the command print a result line that was believed. Bundles must be recorded again: the kernel is another one.
 - A replay reports an edited manifest and names the field: commands, order, exit codes, output and guest options are compared with the replayed
   guest. Before, a changed `command` was printed as part of an "identical" replay. Failed requests are kept as steps.
 - Security: a newline in a guest path of `coal_record_run` or of a replay bundle ran commands of `debugfs` on the host, which can write host

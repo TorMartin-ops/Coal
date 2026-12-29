@@ -23,7 +23,7 @@ Boot with `-kernel kernel.bin -append "..."` (the PVH entry in `boot/boot.asm` s
 | `console=hvc0` | Also send kernel log lines to the first virtio console |
 | `virtio_mmio.device=<size>@<base>:<irq>` | Probe a virtio-mmio device (repeatable; `K`/`M` size suffixes; IRQ 16 and above are polled every 1 ms). The command line is limited to 255 bytes |
 | `coal.seed=N` | Seed the kernel random generator (`/dev/urandom`, `getrandom`, `AT_RANDOM`) so that runs repeat; used by the test kit |
-| `coal.test=PROG,ARG,...` | `init` runs this one program with its output on COM1, prints `@@COALTEST exit=.. signal=.. timeout=.. ns=..` and powers off, instead of starting the shell and agentd |
+| `coal.test=PROG,ARG,...` | `init` runs this one program with its output on COM1, prints `@@COALTEST exit=.. signal=.. timeout=.. ns=..` and powers off, instead of starting the shell and agentd. The kernel also writes `exit=.. signal=.. timeout=.. ns=..` to port 0xE9 (QEMU `-debugcon`), for PID 1 only |
 | `coal.key=KEY` | Must be the first word. With `coal.test=`: the result line ends with ` key=KEY`. The kernel leaves the word out of `/proc/cmdline` and gives the key to PID 1 only, so a program cannot print that line itself; `/sbin/init` cannot be opened for writing in such a run (`ETXTBSY`) |
 | `coal.budget=SECONDS` | With `coal.test=`: kill the program after this much guest time (default 120) |
 | `coal.freepages=` | milliseconds before free memory goes back to the host (default 5000); 0: never |

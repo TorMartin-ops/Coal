@@ -24,7 +24,8 @@ BASE_ICOUNT = "shift=%d,sleep=off,align=off"
 IO_DELAY = ""                    # coaltest --io-delay US[:SEED]: every guest boots with coal.iodelay= (see kernel_cmdline)
 SMP = 1                          # coaltest --smp N: CPUs of every guest run (>1: multi-threaded TCG, no icount, no record/replay)
 RTC = "base=2026-01-01T00:00:00,clock=vm"
-MARKER = r"@@COALTEST exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)"
+RESULT = r"exit=(-?\d+) signal=(\d+) timeout=(\d) ns=(\d+)"
+MARKER = "@@COALTEST " + RESULT
 PANIC = re.compile(r"KERNEL PANIC")
 STAMP = re.compile(r"^\[\s*\d+\.\d{3}\] ", re.M)
 MARKER_NS = re.compile(r"ns=\d+")
@@ -55,8 +56,22 @@ def new_key():
 
 def find_result(text, key):
     """The result line init wrote, as a match, or None. The program under test writes to the same port, and may print a line that
-    looks the same; it cannot know the key of the run (the kernel gives it to PID 1 only, after the program has ended)."""
-    return re.search(MARKER + " key=" + re.escape(key) + r"\b", text) if key else None
+    looks the same; it cannot know the key of the run (the kernel gives it to PID 1 only, after the program has ended), unless
+    somebody chose the key and told it. init speaks last, so the last line counts; see also init_result."""
+    found = None
+    for found in re.finditer(MARKER + " key=" + re.escape(key) + r"\b", text) if key else ():
+        pass
+    return found
+
+
+def init_result(workdir):
+    """What init told the kernel about the program, as a match with the groups of find_result, or None. It comes by QEMU's debug console
+    (port 0xE9), which the kernel writes for PID 1 only, so nothing that runs in the guest can say it, whatever it knows."""
+    try:
+        with open(os.path.join(workdir, "result.log"), encoding="ascii", errors="replace") as f:
+            return re.fullmatch(RESULT + "\n", f.read())
+    except OSError:
+        return None
 
 
 def qemu_binary():
@@ -102,6 +117,7 @@ class GuestResult:
     shift: int = DEFAULT_SHIFT
     disk: str = ""                 # the image QEMU was given (a private copy; kept with keep=True or when it failed e2fsck)
     fsck: str = ""                 # what e2fsck found on that image, empty when it is consistent or not checked
+    from_init: bool = False        # the result came by init's own channel (see init_result); a kernel from before it has only the result line
     icount: int = None             # guest instructions executed when the guest powered off (final_icount runs of a record/replay)
 
     @property
@@ -209,7 +225,8 @@ def build_args(spec, kernel, disk, workdir, seed, mode="run", rrfile=None, shift
     monitor = ["-monitor", "unix:%s,server,nowait" % os.path.join(workdir, "mon.sock")]
     args = ["-display", "none"] + monitor + ["-m", str(memory), "-smp", str(smp), "-no-reboot"] + machine
     args += ["-kernel", kernel, "-append", " ".join(cmdline), "-rtc", RTC,
-             "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid")]
+             "-serial", "file:" + os.path.join(workdir, "serial.log"), "-pidfile", os.path.join(workdir, "qemu.pid"),
+             "-debugcon", "file:" + os.path.join(workdir, "result.log")]
     args += drive
     args += ["-nic", "user,model=e1000,restrict=on"] if spec.net else ["-nic", "none"]
     if spec.accel == "kvm":
@@ -415,7 +432,8 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "QEMU_MODULE_DIR") if k in os.environ}   # not our secrets
     env["TMPDIR"] = workdir                        # the snapshot overlay lives and dies in the run directory
     serial = os.path.join(workdir, "serial.log")
-    open(serial, "w").close()
+    for name in (serial, os.path.join(workdir, "result.log")):
+        open(name, "w").close()
     t0 = time.monotonic()
     deadline = t0 + (wall_s * load.scale() if wall_s else host_limit_s(spec))
     errlog = open(os.path.join(workdir, "qemu.stderr"), "w")  # noqa: SIM115  closed in the finally below
@@ -474,7 +492,8 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
     host_s = time.monotonic() - t0
     with open(serial, "rb") as f:
         text = f.read().decode("utf-8", "replace")
-    m = find_result(text, spec.key)
+    told = init_result(workdir)
+    m = told or find_result(text, spec.key)
     guest_ns = int(m.group(4)) if m else 0
     if verdict is None:
         if not m:
@@ -491,7 +510,7 @@ def run_guest(spec, kernel, disk, seed, mode="run", rrfile=None, shift=DEFAULT_S
             verdict = "FAIL"
             detail = "exit %s signal %s" % (m.group(1), m.group(2))
     res = GuestResult(verdict, detail, int(m.group(1)) if m else None, text, guest_ns, host_s, args, workdir, shift, disk)
-    res.icount = icount
+    res.icount, res.from_init = icount, told is not None
     if persist and spec.fs == "ext2" and spec.fsck and exited and verdict in ("PASS", "FAIL"):
         res.fsck = ext2img.check(disk) or ""
         if res.fsck:

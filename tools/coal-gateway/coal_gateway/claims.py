@@ -132,6 +132,12 @@ def check_session_inputs(m, d):
 # --- after the replay ----------------------------------------------------------------------------------------------------
 
 
+def check_result_lines(serial, key):
+    """Init prints the only line with the key of the run. A second one was printed by a command whose author knew the key."""
+    n = len(re.findall(r"@@COALTEST [^\r\n]* key=%s\b" % re.escape(key), serial))
+    return [] if n == 1 else ["result: the replay has %d lines with the key of the run, not one: the command prints result lines of its own" % n]
+
+
 def replies(path):
     """agentd's answers on a replayed link: request id -> [reply, ...]."""
     out, decoder = {}, Decoder()

@@ -76,6 +76,8 @@ def _check_paths(paths):
             ext2img.mkext2().check_guest_path(p)
         except (ValueError, TypeError, AttributeError) as e:
             raise ToolError("refused guest path: %s" % e)
+        if p == "/sbin/init":
+            raise ToolError("refused guest path: /sbin/init reports the exit status of the command, so it is always the disk image's own")
 
 
 def _read_inputs(m, d):
@@ -201,6 +203,8 @@ def _finish(manifest, d, work, r, qemu, what):
             os.unlink(os.path.join(work, junk))
         except OSError:
             pass
+    if r.verdict in ("PASS", "FAIL") and not r.from_init:
+        r.verdict, r.detail = "CRASH", "init reported no result: the command ended the machine itself, or the kernel is from before December 2026 (call coal_build)"
     if r.verdict not in ("PASS", "FAIL") or r.exit_code is None:
         manifest["error"] = "%s: %s" % (r.verdict, r.detail)
         _write(d, manifest)
@@ -287,12 +291,15 @@ def replay(build_dir, d):
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),
                            workdir=work, final_icount=True)
-        got = {"exit_code": r.exit_code, "guest_ns": r.guest_ns,
+        got = {"exit_code": r.exit_code if r.from_init else None, "guest_ns": r.guest_ns,        # only init can say it, not the bundle's author
                "serial_sha256": hashlib.sha256(r.serial.encode("utf-8", "replace")).hexdigest()}
         got["guest_insn"] = r.guest_insn
         got["output"] = _output(r.serial, qemu.find_result(r.serial, m["key"]))
         want = m["result"]
         diffs = [claims.differs(k, want.get(k), got[k]) for k in got if want.get(k) != got[k]]
+        diffs += claims.check_result_lines(r.serial, m["key"])
+        if not r.from_init:
+            diffs.append("exit_code: init reported none in the replay (the command ended the machine itself, or the kernel is from before December 2026)")
         root_img = os.path.join(work, "root.img")
         if "root_sha256" in m and os.path.exists(root_img) and sha256_file(root_img) != m["root_sha256"]:
             diffs.append("root_sha256: the root image made from the disk and the inputs is another one")

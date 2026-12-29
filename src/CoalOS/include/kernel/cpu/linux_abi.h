@@ -108,6 +108,7 @@ struct linux_pollfd { int32_t fd; int16_t events, revents; };
 #define COAL_REBOOT_CMD_PINGPONG    0x57A11D0Fu   /* test hook: two callers wake each other in the kernel for magic2 ms, on one CPU */
 #define COAL_REBOOT_CMD_CPUCHECK    0x57A11D10u   /* test hook: the caller stays in the kernel for magic2 ms and checks what it reads of "this CPU" */
 #define COAL_REBOOT_CMD_RESULT_KEY  0x57A11D12u   /* PID 1 only: copies the key of a test run ("coal.key=", CMDLINE_KEY_MAX bytes) to the 4th argument */
+#define COAL_REBOOT_CMD_RESULT      0x57A11D13u   /* PID 1 only: the string at the 4th argument is the result of a test run; it goes to port 0xE9 */
 #define COAL_REBOOT_CMD_SERIAL_HOLD 0x57A11D11u   /* test hook: magic2 1 holds the serial ports' interrupts back (masked at the PIC), 0 lets them through */
 
 /* syslog(2) actions */
