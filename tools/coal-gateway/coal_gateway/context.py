@@ -105,6 +105,9 @@ def in_git(rel):
 # Control characters, line separators and the marks that change the direction of text: such a name adds lines to a diff or shows another one.
 ODD_CHARS = re.compile("[\0-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 
+# Characters that HFS+ leaves out when it compares names (those that ODD_CHARS does not have). Ordinary in some scripts and in emoji.
+HFS_IGNORED = re.compile("[\u200c\u200d\u206a-\u206f\ufeff]")
+
 
 def odd_name(rel):
     """Why the guest's name for a file is not used on the host, or None."""
@@ -112,6 +115,9 @@ def odd_name(rel):
         return "a control or text direction character in the name"
     if any(p.endswith((".", " ")) or re.fullmatch(r"git~\d+", p.lower()) for p in rel.split("/")):
         return "a name that Windows file systems take for another one (a dot or space at the end, GIT~1)"
+    bare = HFS_IGNORED.sub("", rel)
+    if bare != rel and (in_git(bare) or denied(bare, False)):
+        return "a name that macOS file systems take for another one, which is not written"
     return None
 
 
