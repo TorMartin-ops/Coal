@@ -93,6 +93,9 @@ host while it was being applied" (files already written are named in the error).
 the path. With `backup` (the default) the replaced or deleted file is first hard-linked as `<name>.coal-orig` (`.1`, `.2` ... if that exists) and the link is checked to be the file
 that was verified, so a file that was there at that moment is never lost. What was applied becomes the mount's base, so the next diff is against it.
 
+Copies of a VM (`coal_fork`) mount the same host directory. Their applies run one at a time, so the second one sees what the first wrote and is
+refused where they touch the same file. When the host refuses a write (a full disk), the apply stops and is still recorded, with the files written before that.
+
 Every apply appends `{time, who, mount, root_id, diff_sha256, backup, applied: [{path, status, sha256, replaced: identity, replaced_sha256, backup}]}` to
 `context-writeback.jsonl` in the session bundle and to `context_writeback` in the manifest; `who` is the MCP client (name and version, from the handshake) and the run id.
 The tool is marked destructive: the client asks the user before it runs. Limits: there is no portable compare-and-rename, so a writer that replaces the file in the last

@@ -270,6 +270,19 @@ class Mount:
     def _cas_path(self, sha):
         return os.path.join(self.cas, sha[:2], sha)
 
+    def store(self, sha, data):
+        """Puts a chunk into the cache, which the mounts of all copies and other gateways use at the same time."""
+        cp = self._cas_path(sha)
+        os.makedirs(os.path.dirname(cp), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cp))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, cp)
+        except OSError:
+            os.unlink(tmp)
+            raise
+
     def chunk(self, sha):
         """The bytes of a chunk named in the manifest, verified; ToolError for anything else or for a file that changed."""
         if sha not in self.index:
@@ -299,11 +312,7 @@ class Mount:
             data = f.read(CHUNK)
         if sha256_bytes(data) != sha:
             raise ToolError("%s changed on the host since the mount (chunk %d); re-mount to see the new state" % (e["path"], n))
-        os.makedirs(os.path.dirname(cp), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cp))
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, cp)
+        self.store(sha, data)
         self.served[sha] = self.served.get(sha, 0) + 1
         return data
 

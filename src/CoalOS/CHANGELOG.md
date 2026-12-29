@@ -30,6 +30,8 @@ December 2026, newest first:
   paused for good. `coal_branch_abort` removes the saved device state as well.
 - Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
   outer branch.
+- Gateway: two copies of a VM that ran `coal_context_apply` at the same moment. One could fail after it had written host files, with no audit record
+  and a next diff against the old text. Applies now run one at a time, and an error of the host is recorded with what was written before it.
 - Gateway: `coal_branch_commit` of a copy that was itself paused (`coal_fork pause_parent=true` in it) left the VM paused for good. It now goes on.
 - Gateway: `coal_fork` and `coal_snapshot` during a file transfer. The copy could begin with half a request in agentd, and the fork then failed after 60 s
   ("agentd did not answer").
