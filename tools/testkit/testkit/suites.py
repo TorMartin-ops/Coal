@@ -224,6 +224,8 @@ def fork_tests():
                        needs=("qemu-img", "gcc"), count=ok),
                   host("fork", "free_pages" + suffix, cmd + ["--free-pages"], 40, tags=("fork",) + tags, env=env, qemu=True,
                        needs=("qemu-img", "gcc"), count=ok)]
+        tests.append(host("fork", "mcp" + suffix, ["tools/harness/mcp_vmfork_test.py", "--build-dir", "{build}"], 20, tags=("fork",) + tags, env=env,
+                          qemu=True, deterministic=True, needs=("qemu-img", "gcc"), count=ok))
     return tests + [
             host("fork", "bench", ["tools/harness/fork_test.py", "--build-dir", "{build}", "--bench"], 400,
                  tags=("host-io", "fork", "bench"), qemu=True, needs=("qemu-img", "gcc"), count=None)]
@@ -353,7 +355,7 @@ def all_suites():
                ("host-io", "network", "smoke"), ("tools/coal-mcp", "tools/coal-gateway", SRC + "/userspace/agentd"),
                smoke_tests()),
          Suite("fork", "whole-VM snapshot, restore and fork: state, divergence, random numbers, clocks, commit and abort (host-driven)",
-               ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", "tools/harness/machine_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
+               ("fork",), ("tools/coal-gateway", "tools/harness/fork_test.py", "tools/harness/mcp_vmfork_test.py", "tools/harness/machine_test.py", SRC + "/kernel/core", SRC + "/kernel/drivers/timer"),
                fork_tests()),
          Suite("replay", "replay bundles: a command, or a session of steps over the agent link, recorded in a fresh guest replays with identical bytes and instruction count",
                ("replay",), ("tools/coal-gateway/coal_gateway/recorder.py", "tools/harness/replay_test.py", "tools/harness/session_test.py",

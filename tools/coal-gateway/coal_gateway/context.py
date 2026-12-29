@@ -4,6 +4,7 @@ The guest mounts the manifest as a tree of lazy files (see docs/agent-vm/context
 file is opened; every chunk is verified against the manifest in the guest. This module never writes to the host tree.
 """
 import contextlib
+import copy
 import fnmatch
 import hashlib
 import base64
@@ -14,7 +15,7 @@ import stat
 import tempfile
 import threading
 
-from .errors import ToolError
+from .errors import AgentError, ToolError
 
 FORMAT = 1
 CHUNK = 65536                                     # fixed-size chunks in slice 1; the entry's chunk list allows FastCDC later
@@ -246,6 +247,12 @@ class Mount:
         with contextlib.suppress(PermissionError):
             os.chmod(cas_dir, 0o700)                          # copies of the files; made 0755 by older gateways
 
+    def for_copy(self):
+        """The same mount in a copy of the VM. What an apply changes in the base is the copy's own: the others still hold the old bytes."""
+        m = copy.copy(self)
+        m.base, m.served = dict(self.base), {}
+        return m
+
     def _cas_path(self, sha):
         return os.path.join(self.cas, sha[:2], sha)
 
@@ -303,11 +310,11 @@ class ContextMounts:
     """The host side of the mounts of one guest: sends manifests, answers ctx.need events with verified chunks. One worker
     thread answers, so the link's reader never waits for a file read."""
 
-    def __init__(self, client, roots=None, cas=None):
+    def __init__(self, client, roots=None, cas=None, mounts=None):
         self.client = client
         self.roots = roots if roots is not None else roots_from_env()
         self.cas = cas or cas_dir()
-        self.mounts = {}
+        self.mounts = mounts or {}
         self.pending = {}                                # mount name -> the diff last shown (write-back applies exactly that)
         self.writebacks = []                             # audit records of applies
         self.audit_path = None                           # a JSON-lines file in the session bundle
@@ -317,6 +324,17 @@ class ContextMounts:
         self.hold = None                                 # test hook: an Event the worker waits for before answering
         client.add_listener(self._event)
         threading.Thread(target=self._worker, daemon=True).start()
+
+    def for_copy(self, client):
+        """The same mounts for a copy of the VM (coal_fork), which asks on its own link. A diff that was shown stays with the VM it was
+        made of."""
+        c = ContextMounts(client, self.roots, self.cas, {name: m.for_copy() for name, m in self.mounts.items()})
+        c.writebacks = list(self.writebacks)
+        try:
+            client.request("ctx.resend", timeout=30)     # what the VM had asked for when it was copied
+        except AgentError:
+            pass                                         # an older agentd: an open that was waiting ends with its timeout
+        return c
 
     def _event(self, msg):
         if msg.get("event") == "ctx.need":
@@ -335,7 +353,12 @@ class ContextMounts:
                 if m is None:
                     raise ToolError("the guest asked for a chunk of unknown mount %r" % msg.get("mount"))
                 data = m.chunk(sha)
-                self.client.request("ctx.data", timeout=60, data=base64.b64encode(data).decode())
+                try:
+                    self.client.request("ctx.data", timeout=60, data=base64.b64encode(data).decode())
+                except AgentError as e:
+                    if "waiting" not in str(e):
+                        raise
+                    continue                             # it was asked for twice (ctx.resend) and is there: nothing to refuse
                 self.fetched_events += 1
             except Exception as e:                       # noqa: BLE001 - tell the guest at once; keep the reason
                 self.errors.append(str(e))

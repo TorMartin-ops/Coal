@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +114,74 @@ class InProcess(unittest.TestCase):
         self.assertEqual([(r["seq"], r["tool"], r["is_error"]) for r in rows],
                          [(1, "coal_ps", True), (2, "coal_status", False)])
         self.assertEqual(rows[0]["workspace_id"], self.gw.machine.workspace_id)
+
+    def test_an_unknown_argument_is_refused_with_the_closest_name(self):
+        ran = []
+        for name, args, want in (("coal_run", {"command": "x", "timeout": 5}, 'unknown argument "timeout"; did you mean timeout_ms?'),
+                                 ("coal_run", {"command": "x", "timeout_s": 5}, "did you mean timeout_ms?"),
+                                 ("coal_boot", {"timeout": 5}, "did you mean timeout_s?"),
+                                 ("coal_boot", {"timeout_ms": 5}, "did you mean timeout_s?"),
+                                 ("coal_run", {"command": "x", "working_dir": "/src"}, "did you mean cwd?"),
+                                 ("coal_run", {"cmd": "x"}, "did you mean command?"),
+                                 ("coal_ls", {"workspace": "x"}, "did you mean workspace_id?"),
+                                 ("coal_ps", {"zzz": 1}, 'unknown argument "zzz". Nothing was done. Accepted: workspace_id, run_id')):
+            t, old = self.tools.BY_NAME[name], self.tools.BY_NAME[name].fn
+            t.fn = lambda call, a: ran.append(a) or "ran"
+            try:
+                r = self.call("tools/call", {"name": name, "arguments": args})["result"]
+            finally:
+                t.fn = old
+            self.assertTrue(r["isError"], "%s %s was accepted" % (name, args))
+            self.assertIn(want, r["content"][0]["text"])
+        self.assertEqual(ran, [])
+
+    def test_a_copy_of_a_copy_is_addressed_by_its_workspace_id(self):
+        from coal_gateway import vmfork
+        from coal_gateway.machine import Machine
+
+        def copies(m, n):
+            for i in range(n):
+                c = Machine(attach=None)
+                c.ws_override = "%s-f%d" % (m.workspace_id, i + 1)
+                m.children[c.workspace_id] = c
+            m.branch = vmfork.Branch(None, list(m.children.values()), {})
+            return m.branch.children
+        top = self.gw.machine
+        ws = top.workspace_id
+        grand = copies(copies(top, 2)[0], 2)[1]
+        for want in (ws, ws + "-f2", ws + "-f1", ws + "-f1-f2"):
+            r = self.call("tools/call", {"name": "coal_status", "arguments": {"workspace_id": want}})["result"]
+            self.assertFalse(r["isError"], r["content"][0]["text"])
+            self.assertEqual(r["structuredContent"]["workspace_id"], want)
+        r = self.call("tools/call", {"name": "coal_status", "arguments": {"workspace_id": ws + "-f2-f1"}})["result"]
+        self.assertIn("serves %s, %s-f1, %s-f1-f1, %s-f1-f2, %s-f2" % ((ws,) * 5), r["content"][0]["text"])
+        r = self.call("tools/call", {"name": "coal_branch_commit", "arguments": {"child": ws + "-f1-f2"}})["result"]
+        self.assertIn("commit it there first (workspace_id=%s-f1)" % ws, r["content"][0]["text"])
+        # a call to the copy of a copy keeps the outer branch: it is not idle
+        aborted = threading.Event()
+        top.branch_abort = lambda: (setattr(top, "branch", None), aborted.set())
+        for m in top.family():
+            m.last_used = time.monotonic() - 100
+        grand.last_used = time.monotonic() + 1000
+        vmfork._watch_idle(top, top.branch, 0.4)
+        self.assertFalse(aborted.wait(1), "the branch was aborted while a copy of a copy was in use")
+        grand.last_used -= 2000
+        self.assertTrue(aborted.wait(10))
+
+    def test_structured_diff_holds_the_diff(self):
+        d = {"diff_sha256": "ab", "changes": [{"path": "a", "status": "modified"}], "unsupported": [], "diff": "--- a/a\n+++ b/a\n+new\n"}
+        self.gw.machine.ctx = type("Ctx", (), {"client": None, "diff": lambda self, name: d})()
+        r = self.call("tools/call", {"name": "coal_context_diff", "arguments": {"name": "proj"}})["result"]
+        self.assertEqual(r["structuredContent"], d)
+        self.assertIn(d["diff"], r["content"][0]["text"])
+        self.gw.machine.agent = type("Agent", (), {"boot_seq": 1})()     # the VM was booted again or restored
+        r = self.call("tools/call", {"name": "coal_context_diff", "arguments": {"name": "proj"}})["result"]
+        self.assertIn("mount again", r["content"][0]["text"])
+        self.gw.machine.agent = None
+
+    def test_every_listed_argument_is_accepted(self):
+        for t in self.tools.TOOLS:
+            t.check_names(dict.fromkeys(t.listing()["inputSchema"]["properties"]))
 
     def test_bad_run_id_and_workspace_id(self):
         self.assertEqual(self.call("tools/call", {"name": "coal_status", "arguments": {"run_id": "../x"}})["error"]["code"], -32602)
@@ -251,6 +321,21 @@ class EndToEnd(unittest.TestCase):
         err, text = self.c.tool("coal_read_file", path=path, save_to=out, offset=1000000, max_bytes=200000, overwrite=True)
         self.assertEqual(read(out), payload[1000000:1200000])
 
+    def test_replacing_a_file_keeps_its_permissions(self):
+        path = os.path.join(self.tmp, "script.sh")
+
+        def mode():
+            return os.stat(path).st_mode & 0o7777
+        for args, want in (({}, 0o644), ({"mode": "755"}, 0o755), ({}, 0o755), ({"append": True}, 0o755), ({"mode": "600"}, 0o600),
+                           ({}, 0o600), ({"mode": 0o644}, 0o644)):
+            err, text = self.c.tool("coal_write_file", path=path, content="#!/bin/sh\necho hi\n", **args)
+            self.assertFalse(err, text)
+            self.assertEqual(oct(mode()), oct(want), "after a write with %s" % args)
+        link = os.path.join(self.tmp, "link.sh")                 # a link is replaced as before, not given the link's own 0777
+        os.symlink(path, link)
+        err, text = self.c.tool("coal_write_file", path=link, content="x")
+        self.assertEqual((os.path.islink(link), oct(os.stat(link).st_mode & 0o7777)), (False, oct(0o644)), text)
+
     def test_run_kills_the_whole_process_group_on_timeout(self):
         err, text = self.c.tool("coal_run", command="sleep 3137 & sleep 3138 | sleep 3139", timeout_ms=500)
         self.assertIn("timed out", text)
@@ -261,7 +346,6 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(left, [])
 
     def test_background_job_does_not_hold_the_call(self):
-        import time
         t = time.time()
         err, text = self.c.tool("coal_run", command="sleep 20 & echo started", timeout_ms=10000)
         self.assertLess(time.time() - t, 5)
@@ -346,6 +430,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("exited, exit code 0", text)
         err, text = self.c.tool("coal_job_output", job_id=handle)
         self.assertIn("started\nfinished", text)
+        self.assertEqual(self.c.result("coal_job_output", job_id=handle)["structuredContent"]["text"], "started\nfinished\n")
         err, text = self.c.tool("coal_job_output", job_id=handle, offset=8)
         self.assertTrue(text.endswith("finished\n"), text)
         err, text = self.c.tool("coal_job_status", job_id=handle, release=True)

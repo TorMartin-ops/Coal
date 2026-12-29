@@ -69,6 +69,10 @@ def main():
         # OOM test) run deterministically under `coaltest guest`; this test only covers the host side of the link.
         err, text = c.tool("coal_run", command="ping -c 2 127.0.0.1")
         check("2 received" in text, "ping 127.0.0.1 over the loopback interface", text)
+        err, text = c.tool("coal_run", command="echo over lo | nc -l -w 5 5555 & sleep 0.3; sleep 1 | nc -w 3 127.0.0.1 5555", timeout_ms=15000)
+        check("over lo" in text, "a server in the VM answers a client in the VM, as the guide says", text)
+        err, text = c.tool("coal_run", command="echo t > /var/t; ln -s t /var/s; ln /var/t /var/h; cat /var/s /var/h; rm /var/t /var/s /var/h")
+        check(text.split("--- stdout ---\n")[-1].split()[:2] == ["t", "t"], "symbolic and hard links work, as the guide says", text)
         err, text = c.tool("coal_run", command="cat /proc/mounts")
         check("/ ext2" in text, "/proc/mounts lists the root file system", text)
         err, text = c.tool("coal_run", command="dmesg")

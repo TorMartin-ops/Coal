@@ -4,6 +4,23 @@
 
 December 2026, newest first:
 
+- Gateway: a tool call with an argument the tool does not have is refused with the closest accepted name. It was ignored: `coal_run` with
+  `timeout` or `working_dir` ran with the defaults and reported success. A client that sends stray arguments must drop them.
+- Gateway: the structured result of `coal_job_output` has the output (`text`) and that of `coal_context_diff` the diff (`diff`). A client that shows
+  only the structured part had the model approve a diff it had not seen.
+- Gateway: `coal_write_file` and `coal_download` without `mode` keep the permissions of the file they replace. A script lost its executable bit.
+- Gateway: a VM booted, restored or forked by a call that ran as an MCP task, or over HTTP, was killed when that call was over (the parent-death
+  signal goes by thread). One thread that lives as long as the gateway now starts every VM.
+- Gateway: a `coal_fork` that fails (no room in `/dev/shm`, a copy that cannot be started) leaves the VM running and removes its files. The VM stayed
+  paused for good. `coal_branch_abort` removes the saved device state as well.
+- Gateway: `workspace_id` reaches the copies of a copy, as `docs/agent-vm/fork.md` says; before, only the Python API did. Using one counts as use of the
+  outer branch.
+- Gateway: the handle of a background job (`j1-3`) holds in the copies of a VM, after `coal_branch_commit` and after `coal_restore` of a whole-VM
+  snapshot; it was refused as one "of an earlier boot" although the job ran on.
+- Context mounts follow `coal_fork` and `coal_branch_commit`: mount, fork, edit in a copy, diff and apply works (`docs/agent-vm/context.md`). Before, nobody
+  answered when a copy opened a file that had not been fetched. agentd has a new request, `ctx.resend`.
+- `coal_guide` describes the kernel as it is: it denied threads, links, `chown`, loopback, git and python and gave 32 descriptors per process. A
+  unit test compares its system calls, applets, devices and limits with the sources.
 - Gateway: a VM is a QEMU `microvm` unless something it needs is only on `pc` or this QEMU has no `microvm`; before, `pc` was the default. Under KVM a
   sandbox starts in 121 ms instead of 178 and takes 33 MiB instead of 61. **`coal_screen` and `coal_keys` now need `coal_boot screen=true`**, and
   without `COAL_NET=open` the guest has no network card. `COAL_MACHINE=pc` gives the old machine. VM snapshots come back on the machine they were

@@ -2482,6 +2482,20 @@ static void ctx_refill(struct cpend *p) {
     while (p->nflight < CTX_WINDOW && p->next < e->nchunks) ctx_need(p, p->next++);
 }
 
+/* ctx.resend: asks again for every chunk that is on its way. The host of a copied VM is on a new link and never saw the
+ * events that asked for them; without this the opens would wait for the timeout and fail. */
+static void op_ctx_resend(const struct req *r) {
+    int had[CTX_PENDING], n = 0;
+    for (int k = 0; k < CTX_PENDING; k++) { had[k] = cpend[k].used ? cpend[k].nflight : 0; cpend[k].nflight = 0; }
+    for (int k = 0; k < CTX_PENDING; k++) {
+        if (!cpend[k].used) continue;
+        cpend[k].deadline = now_ms() + CTX_TIMEOUT_MS;
+        for (int i = 0; i < had[k]; i++, n++) ctx_need(&cpend[k], cpend[k].flight[i]);
+    }
+    ok_begin(r); put_kv_num("chunks", n); put('}');
+    send_out();
+}
+
 static void ctx_finish(struct cpend *p, int ok) {
     struct cent *e = &cents[p->ent];
     ctx_cmd("done", p->ent + 1, ok ? 0 : (unsigned long)p->err, (unsigned long)-1, NULL, 0);
@@ -2614,6 +2628,7 @@ static const struct { const char *op; void (*fn)(const struct req *); } ops[] = 
     { "sys.ps", op_sys_ps }, { "sys.info", op_sys_info },
     { "ctx.begin", op_ctx_begin }, { "ctx.add", op_ctx_add }, { "ctx.end", op_ctx_end },
     { "ctx.data", op_ctx_data }, { "ctx.refuse", op_ctx_refuse }, { "ctx.status", op_ctx_status },
+    { "ctx.resend", op_ctx_resend },
 };
 
 /* What a replay needs to check a request that changes guest state, without the host: the request line carries sha256 of the

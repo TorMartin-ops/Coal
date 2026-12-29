@@ -16,7 +16,8 @@ the guest side is written for Firecracker as well (same hooks, see "Firecracker 
 | `coal_branch_abort` | All children are discarded (and a paused parent runs again). |
 
 Every tool takes `workspace_id`; naming a child sends the call to that child. The children have their own workspace ids
-(`<parent>-f1`, `<parent>-f2`, ...). `coal_status` shows generation, forkable and the open children.
+(`<parent>-f1`, `<parent>-f2`, ...; a child of the first one is `<parent>-f1-f1`). To keep a grandchild, commit it into its parent
+(`coal_branch_commit child=<parent>-f1-f2 workspace_id=<parent>-f1`), then commit that child. `coal_status` shows generation, forkable and the open children.
 
 ## How it works
 
@@ -43,6 +44,9 @@ Every tool takes `workspace_id`; naming a child sends the call to that child. Th
 5. **Nested branches.** A child is a forkable VM like any other: `coal_fork` with its `workspace_id` freezes it (its RAM is
    private to it, so its state file carries the whole RAM stream, which costs a little more than the parent's case) and
    starts grandchildren. Ending the outer branch ends everything inside it. Committing a grandchild into a child makes it that child.
+
+**What an agent has going.** A background job runs on in every copy and its handle (`j1-3`) holds there. Mounted host directories follow
+([context.md](context.md)). A fork that fails leaves the parent running.
 
 **Leftovers.** Every work directory carries an `owner` file (gateway pid and start time). A gateway that boots a VM first
 removes the directories under `/dev/shm` named `coal-*` whose owner no longer exists (and kills a QEMU still running from
@@ -95,7 +99,8 @@ last digit as noise.
 four children fork, each sees all three; each writes a different file and sees only its own; kernel random numbers differ
 across children; the clone generation is 1; clocks are within 30 s of the host; commit makes one child the VM; abort
 discards the children's writes and the parent runs again; snapshot, change, restore brings back RAM and disk and bumps the
-generation. The run is deterministic apart from timing.
+generation. The run is deterministic apart from timing. `coaltest fork/mcp` forks through the tools, as an agent does: as tasks, with a job, a mount
+and a file on its way, copies of copies, and forks that fail.
 
 ## Limits
 

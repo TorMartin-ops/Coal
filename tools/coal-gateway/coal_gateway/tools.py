@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from .errors import ToolError
+from .errors import AgentError, ToolError
 from .frames import Base64, Raw, data_of, read_fields
 from .guide import GUIDE
 from . import hostfiles, recorder
@@ -48,6 +48,27 @@ class Call:
         return self.machine.need_agent()
 
 
+COMMON_PROPS = {                 # arguments of every tool, taken out by the dispatcher (mcp.py)
+    "workspace_id": {"type": "string", "description": "The VM to act on: a child from coal_fork, or a child of a child (default: the main VM, named by coal_status)."},
+    "run_id": {"type": "string", "description": "Name of the run this call belongs to; every call of a run is logged together (default: this session's run)."}}
+SYNONYMS = {"cwd": ("dir", "directory", "workdir", "working_dir", "working_directory"),      # names that no likeness finds
+            "path": ("file", "filename", "file_path"), "command": ("cmd", "script", "shell"),
+            "content": ("text", "data", "contents"), "url": ("uri", "link")}
+
+
+def closest_name(name, known):
+    """The accepted argument that `name` most likely stands for, or None: the same with or without a unit (timeout, timeout_ms),
+    a usual other name, or the most alike."""
+    low = name.lower().replace("-", "_")
+    for k in known:
+        if low == k or low in SYNONYMS.get(k, ()) or k.startswith(low + "_") or low.startswith(k + "_"):
+            return k
+    import difflib                                   # only for a mistake: ~1 MiB of a gateway process
+    stem = low.rsplit("_", 1)[0] + "_"
+    near = [k for k in known if k.startswith(stem)] or difflib.get_close_matches(low, known, 1, 0.6)
+    return near[0] if near else None
+
+
 class Tool:
     def __init__(self, name, description, props, required, annotations, fn, task=None):
         self.name = name
@@ -61,10 +82,23 @@ class Tool:
     def runs_as_task(self, args):
         return self.task == "always" or (callable(self.task) and self.task(args))
 
+    def check_names(self, args):
+        """Refuses an argument the tool does not have: ignored, `timeout` or `working_dir` would run the command with the default
+        and report success."""
+        known = list(self.props) + [k for k in COMMON_PROPS if k not in self.props]
+        unknown = [k for k in args if k not in known]
+        if not unknown:
+            return
+        hints = []
+        for k in unknown:
+            near = closest_name(k, known)
+            hints.append("unknown argument %s%s" % (json.dumps(k), "; did you mean %s?" % near if near else "."))
+        raise ToolError("%s: %s Nothing was done. Accepted: %s" % (self.name, " ".join(hints), ", ".join(known)))
+
     def listing(self):
         props = dict(self.props)
-        props.setdefault("workspace_id", {"type": "string", "description": "Workspace handle from coal_status (optional check)."})
-        props.setdefault("run_id", {"type": "string", "description": "Name of the run this call belongs to; every call of a run is logged together (default: this session's run)."})
+        for k, v in COMMON_PROPS.items():
+            props.setdefault(k, dict(v))
         schema = {"type": "object", "properties": props, "required": list(self.required),
                   "additionalProperties": False}
         return {"name": self.name, "title": self.annotations["title"], "description": self.description,
@@ -356,7 +390,7 @@ def coal_context_mount(call, a):
         info = s.mount_context(_str(a, "path"), _str(a, "name"), **kw)
     else:
         m = call.machine
-        if getattr(m, "ctx", None) is None or m.ctx.client is not call.agent():
+        if m.ctx is None or m.ctx.client is not call.agent():
             m.ctx = context.ContextMounts(call.agent())
         info = m.ctx.mount(_str(a, "path"), _str(a, "name"), **kw)
     sk = ", ".join("%s: %d" % kv for kv in info["skipped"].items())
@@ -368,13 +402,7 @@ def coal_context_mount(call, a):
       {"name": {"type": "string", "description": "Mount name."}}, ["name"], title="Context mount status", read_only=True, task="always")
 def coal_context_status(call, a):
     s = getattr(call.machine, "rec_session", None)
-    if s is not None:
-        st = s.context_status(_str(a, "name"))
-    else:
-        ctx = getattr(call.machine, "ctx", None)
-        if ctx is None:
-            raise ToolError("no context mount")
-        st = ctx.status(_str(a, "name"))
+    st = (s.context_status if s is not None else _ctx_for(call).status)(_str(a, "name"))
     return "%d files fetched, %d bytes of %d files (%d bytes), root %s" % (
         st.get("fetched_files", 0), st.get("fetched_bytes", 0), st.get("files", 0), st.get("bytes", 0), st.get("root_id")), st
 
@@ -385,10 +413,12 @@ def _ctx_for(call):
         if s.ctx is None:
             raise ToolError("no context mount in this session")
         return s.ctx
-    ctx = getattr(call.machine, "ctx", None)
-    if ctx is None:
-        raise ToolError("no context mount")
-    return ctx
+    m = call.machine
+    if m.ctx is None:
+        raise ToolError("no context mount in this VM; coal_context_mount makes one")
+    if m.ctx.client is not m.agent:
+        raise ToolError("the context mounts ended with the VM they were made in (coal_boot, coal_restore); mount again")
+    return m.ctx
 
 
 @tool("coal_context_diff", "What the guest changed under a context mount (/ctx/<name>), as a unified diff with its sha256 and the list of "
@@ -401,7 +431,8 @@ def coal_context_diff(call, a):
     head = "%d changed file%s; diff sha256 %s" % (n, "" if n == 1 else "s", d["diff_sha256"])
     if d["unsupported"]:
         head += "\nnot written back: " + "; ".join(d["unsupported"])
-    return head + ("\n\n" + d["diff"] if n else ""), {"diff_sha256": d["diff_sha256"], "changes": d["changes"], "unsupported": d["unsupported"]}
+    return head + ("\n\n" + d["diff"] if n else ""), {"diff_sha256": d["diff_sha256"], "changes": d["changes"], "unsupported": d["unsupported"],
+                                                       "diff": d["diff"]}      # a client may show the model this part only
 
 
 @tool("coal_context_apply", "Write the reviewed changes of a context mount to the host. Requires the sha256 of the diff coal_context_diff showed "
@@ -677,7 +708,7 @@ def coal_job_output(call, a):
     r = call.agent().request("job.tail", job_id=job_number(call, _str(a, "job_id")),
                              stream=a.get("stream", "stdout"), offset=_int(a, "offset", 0, 0, (1 << 31) - 1),
                              limit=_int(a, "max_bytes", 32768, 1, 90000))
-    data = {k: r[k] for k in ("offset", "len", "next_offset", "size", "eof")}
+    data = {k: r[k] for k in ("offset", "len", "next_offset", "size", "eof", "text")}
     return "%s: %d bytes from offset %d, next_offset %d%s\n%s" % (
         a.get("stream", "stdout"), r["len"], r["offset"], r["next_offset"],
         " (end of output)" if r["eof"] else "", r["text"]), data
@@ -826,8 +857,15 @@ def write_bytes(agent, path, data, mode=0o644, append=False):
         run()
 
 
-def _mode(a):
-    mode = a.get("mode", 0o644)
+def _mode(a, agent=None, path=None):
+    """The permissions to give a file: the `mode` argument, else those of the file at `path` that is about to be replaced, else 0644."""
+    mode = a.get("mode")
+    if mode is None:
+        try:
+            old = agent.request("fs.stat", path=path) if agent else {}
+        except AgentError:                                       # most often: there is no such file yet
+            old = {}
+        return old["mode"] & 0o777 if old.get("type") == "file" else 0o644
     try:
         return int(mode, 8) if isinstance(mode, str) else int(mode)
     except ValueError:
@@ -844,7 +882,7 @@ def _mode(a):
        "content_base64": {"type": "string", "description": "Binary content, base64 encoded."},
        "host_path": {"type": "string", "description": "Host file to upload."},
        "append": {"type": "boolean", "description": "Append instead of truncating."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions for a new file, e.g. \"755\" (octal string) or 493."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\" (octal string) or 493. Default: those of the file that is replaced, else 644."}},
       ["path"], title="Write file in Coal OS", destructive=True, idem=True)
 def coal_write_file(call, a):
     path = _str(a, "path")
@@ -860,7 +898,8 @@ def coal_write_file(call, a):
             raise ToolError("content_base64 is not valid base64")
     else:
         data = hostfiles.read_host_file(_str(a, "host_path"))
-    write_bytes(call.agent(), path, data, _mode(a), bool(a.get("append", False)))
+    append, agent = bool(a.get("append", False)), call.agent()
+    write_bytes(agent, path, data, _mode(a, None if append else agent, path), append)      # an append leaves the mode alone
     return "wrote %d bytes to %s" % (len(data), path)
 
 
@@ -872,7 +911,7 @@ def coal_write_file(call, a):
        "path": {"type": "string", "description": "Absolute destination path inside Coal."},
        "max_bytes": {"type": "integer", "description": "Abort above this size (default 16 MiB, max 256 MiB)."},
        "timeout_s": {"type": "integer", "description": "Network timeout in seconds (default 30)."},
-       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\"."}},
+       "mode": {"type": ["integer", "string"], "description": "Permissions, e.g. \"755\". Default: those of the file that is replaced, else 644."}},
       ["url", "path"], title="Download a URL into Coal OS", destructive=True, idem=True)
 def coal_download(call, a):
     url, path = _str(a, "url"), _str(a, "path")
@@ -881,7 +920,7 @@ def coal_download(call, a):
     if not re.match(r"https?://", url, re.I):
         raise ToolError("url must start with http:// or https://")
     data = hostfiles.fetch(url, timeout, limit)
-    write_bytes(call.agent(), path, data, _mode(a))
+    write_bytes(call.agent(), path, data, _mode(a, call.agent(), path))
     return "downloaded %d bytes from %s to %s" % (len(data), url, path)
 
 

@@ -22,7 +22,7 @@ Design and reasoning: reports/context_sync.md; this page is what is built.
 
 * Kernel: a tmpfs regular file can be a lazy stub (`/dev/ctxfs`, `kernel/fs/tmpfs/ctxfs.c`): size and mode are final, there is no data. `open()` of a stub
   (except `O_WRONLY|O_TRUNC`) queues a request and sleeps until agentd has filled the file; `stat`, `ls`, `find` never fetch.
-* agentd (`ctx.begin`, `ctx.add`, `ctx.end`, `ctx.data`, `ctx.refuse`, `ctx.status`; [protocol.md](protocol.md)): creates the tree on a tmpfs at `/ctx`, serves the kernel's requests by sending
+* agentd (`ctx.begin`, `ctx.add`, `ctx.end`, `ctx.data`, `ctx.refuse`, `ctx.status`, `ctx.resend`; [protocol.md](protocol.md)): creates the tree on a tmpfs at `/ctx`, serves the kernel's requests by sending
   `ctx.need` events (one per chunk, at most 8 in flight per file), and accepts a `ctx.data` chunk only if its sha256 is one that was asked for.
   60 s without data fails the open with EIO. Every completed file leaves a `ctx.fetch` audit line (sha256 of the path, size); the mount leaves `ctx.mounted root=`.
 * Writes (builds, edits) go to the guest's tmpfs and stay there. Write-back to the host is a separate explicit step (`coal_context_diff` and `coal_context_apply`, below).
@@ -39,6 +39,14 @@ Design and reasoning: reports/context_sync.md; this page is what is built.
 * Manifest lines carry the host's mtime, set on the stubs: `git status` and `make` compare times and sizes, so they do not open files. Mounting a tree that
   has `.git` writes a guest `/etc/gitconfig` with `core.checkStat = minimal`, `core.trustctime = false` (git otherwise compares inode and uid
   and would read every file).
+
+## Forked VMs
+
+The mounts follow `coal_fork`: each copy has them on its own link, with its own changes, its own diff and its own base after an apply, and asks once more
+for the chunks that were on their way (`ctx.resend`). The copy that `coal_branch_commit` keeps goes on with its own. Every copy mounts the same host
+directory: once one of them has applied a change to a file, another that changed the same file is refused ("changed on host since it was mounted"), and
+a stub of it that was never fetched anywhere can no longer be read. A diff must be made in the VM it is applied from. Mounts end with `coal_boot` and
+`coal_restore`.
 
 ## Live, on a distro root (`distro/context`)
 
@@ -94,4 +102,4 @@ diff is capped at 64 MiB of changed bytes.
 ## Not built yet
 
 Per-chunk fill on read/mmap (a stub is fetched whole at open), prefetch, fork of sessions with mounts (re-run from the stored
-manifest), CAS encryption, FastCDC, a real FUSE-like filesystem, a mount in a non-recorded VM through the same tool is wired but untested.
+manifest), CAS encryption, FastCDC, a real FUSE-like filesystem.

@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quiet                                             # noqa: E402,F401
 from coal_gateway import hostfiles, machine, tools       # noqa: E402
-from coal_gateway.errors import ToolError                # noqa: E402
+from coal_gateway.errors import AgentError, ToolError    # noqa: E402
 
 
 class Network(unittest.TestCase):
@@ -62,6 +62,8 @@ class FakeAgent:
             piece = base64.b64decode(kw["data"])
             self.written[kw["path"]] = self.written.get(kw["path"], b"") + piece
             return {"written": len(piece)}
+        if op == "fs.stat":
+            raise AgentError({"message": "stat failed", "errno": 2})
         raise AssertionError(op)
 
 

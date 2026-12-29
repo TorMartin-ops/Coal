@@ -162,12 +162,13 @@ class Gateway:
     def run_tool(self, t, args, run_id, workspace_id, started, cancel, task_id, who=None):
         """Runs one tool call to a result dict and appends it to the run log. Never raises ToolError."""
         try:
+            t.check_names(args)
             machine = self.machine
-            if workspace_id is not None and workspace_id != machine.workspace_id:
-                machine = machine.children.get(workspace_id)            # a child of an open branch
+            if workspace_id is not None:
+                family = {m.workspace_id: m for m in machine.family()}      # with the children of open branches, at any depth
+                machine = family.get(workspace_id)
                 if machine is None:
-                    raise ToolError("unknown workspace_id %r; this gateway serves %s%s" % (
-                        workspace_id, self.machine.workspace_id, "".join(", " + w for w in self.machine.children)))
+                    raise ToolError("unknown workspace_id %r; this gateway serves %s" % (workspace_id, ", ".join(family)))
             out = t.fn(toolset.Call(machine, run_id, cancel, who), args)
             text, data = out if isinstance(out, tuple) else (out, None)
             result = tool_result(text, data)

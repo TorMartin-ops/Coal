@@ -35,7 +35,7 @@ compares `include/libc/syscall_numbers.h` with the Linux headers.
 | 20 | writev | `sc_writev` |  |
 | 21 | access | `sc_access` |  |
 | 22 | pipe | `sc_pipe` |  |
-| 23 | select | `sc_select` | descriptors below 32 |
+| 23 | select | `sc_select` | descriptors below 1024 |
 | 24 | sched_yield | `sc_sched_yield` |  |
 | 25 | mremap | `sc_mremap` | private anonymous memory; growing may move the pages; `MREMAP_FIXED` is `ENOSYS` |
 | 26 | msync | `sc_msync` | argument checks only; nothing is shared file-backed |
@@ -233,7 +233,7 @@ Behaviour worth knowing:
   sockets carried by each other is freed when a descriptor closes.
 - `rmdir` and `rename` over an open directory follow Linux: the open descriptor then sees an
   empty directory with `st_nlink` 0.
-- `select` and `pselect6` accept descriptors below 32 (`EBADF` above) and report only read,
+- `select` and `pselect6` accept descriptors below 1024 (`EINVAL` above, as on Linux) and report only read,
   write and error readiness like `poll`.
 - `statfs`/`fstatfs` report cluster counts for FAT, block counts for ext2 and tmpfs and a type for devfs/procfs.
   FAT cannot hold links, symbolic links, owners or arbitrary modes: `link` and `symlink` return `EPERM` there.

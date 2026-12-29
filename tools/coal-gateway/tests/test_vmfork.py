@@ -1,4 +1,5 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
+import base64
 import os
 import shlex
 import shutil
@@ -7,10 +8,11 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from coal_gateway import vmfork  # noqa: E402
+from coal_gateway import context, vmfork  # noqa: E402
 
 
 class Sweep(unittest.TestCase):
@@ -98,6 +100,222 @@ class Uris(unittest.TestCase):
             frozen = vmfork.freeze(vm, "t")
             vmfork.load_child(frozen, vm)
         self.assertEqual([shlex.split(u[len("exec:"):]) for u in uris], [["cat", ">", frozen.state], ["cat", frozen.state]])
+STARTS = """
+import subprocess, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+from coal_gateway import machine, mcp, tasks, tools
+got = []
+def boot(call, a):
+    got.append(getattr(machine, "start_process", subprocess.Popen)(["sleep", "300"], preexec_fn=machine.qemu_child_setup(False)))
+    return "booted"
+tools.BY_NAME["coal_boot"].fn = boot
+gw = mcp.Gateway(type("M", (), {"agent": None, "workspace_id": "ws", "children": {}})(), type("L", (), {"record": lambda *a, **k: None})(), {})
+meta = {mcp.META_CAPS: {"extensions": {tasks.EXTENSION: {}}}}
+r = gw.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "coal_boot", "arguments": {}, "_meta": meta}})["result"]
+while gw.tasks.get(r["taskId"])["status"] == "working" or any(t.name.endswith("(_run)") and t.name.startswith("Thread-") for t in threading.enumerate()):
+    time.sleep(0.01)
+time.sleep(0.3)
+print(got[0].pid, got[0].poll(), flush=True)
+sys.stdin.read()
+"""
+
+
+class StartProcess(unittest.TestCase):
+    def test_a_vm_outlives_the_task_that_started_it_but_not_the_gateway(self):
+        p = subprocess.Popen([sys.executable, "-c", STARTS, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        pid, state = p.stdout.readline().split()
+        self.assertEqual(state, "None", "the VM died with the task's thread")
+        p.kill()
+        p.communicate()
+        end = time.monotonic() + 5
+        while time.monotonic() < end and vmfork._starttime(int(pid)) is not None:
+            time.sleep(0.01)
+        self.assertIsNone(vmfork._starttime(int(pid)), "the VM outlived the gateway")
+
+    def test_errors_reach_the_caller_and_a_forked_gateway_has_its_own_starter(self):
+        from coal_gateway import machine
+        with self.assertRaises(FileNotFoundError):
+            machine.start_process(["/no/such/program"])
+        r, w = os.pipe()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # "multi-threaded": that is the case under test
+            child = os.fork()
+        if child == 0:                                           # as shared.py does; the starter's thread is not in the copy
+            p = machine.start_process(["true"])
+            os.write(w, b"ok" if p.wait() == 0 else b"no")
+            os._exit(0)
+        os.close(w)
+        with os.fdopen(r, "rb") as f:
+            self.assertEqual(f.read(), b"ok")
+        os.waitpid(child, 0)
+
+
+class FakeQmp:
+    """QEMU's QMP socket as far as a fork uses it; `ran` lists the commands of all connections."""
+
+    ran = []
+
+    def __init__(self, path, timeout=30.0):
+        self.status = {}
+
+    def cmd(self, name, **args):
+        self.ran.append(name)
+        if name == "migrate":
+            with open(args["uri"].split("> ")[1], "w") as f:
+                f.write("state")
+        return {"status": "completed"} if name == "query-migrate" else {"status": "running"}
+
+    def close(self):
+        pass
+
+
+class FakeForks(unittest.TestCase):
+    """A machine whose QEMU is played by FakeQmp."""
+
+    def setUp(self):
+        from coal_gateway.machine import Machine
+        self.root = tempfile.mkdtemp(prefix="vmfork-fail-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        wd = os.path.join(self.root, "coal-mcp-x")
+        os.mkdir(wd)
+        with open(os.path.join(wd, "ram"), "w") as f:
+            f.write("ram")
+        m = self.m = Machine(attach=None)
+        m.build_dir, m.workdir, m.forkable, m.disk_file, m.qemu_cmd = self.root, wd, True, os.path.join(wd, "top0.qcow2"), ["qemu"]
+        m.running = lambda: True
+        m.agent = mock.Mock()
+        FakeQmp.ran = []
+        for name, value in (("Qmp", FakeQmp), ("fork_root", lambda: self.root), ("make_overlay", lambda *a, **k: None),
+                            ("shim_env", lambda *a: None)):
+            p = mock.patch.object(vmfork, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+    def answering(self):
+        """Children that start (a process that sleeps, with the sockets of a QEMU) and whose agentd answers."""
+        def overlay(base, top, base_format="raw"):
+            for name in ("qmp.sock", self.m.link_file):
+                open(os.path.join(os.path.dirname(top), name), "w").close()
+
+        class Client(vmfork.AgentClient):
+            def wait_ready(self, timeout, alive=None):
+                return True
+
+            def request(self, op, timeout=15.0, cancel=None, **fields):
+                self.sent = getattr(self, "sent", []) + [(op, fields)]
+                return {"job_id": 7}
+        self.m.agent = Client(None)
+        self.m.qemu_cmd = [sys.executable, "-c", "import time; time.sleep(300)"]
+        for name, value in (("make_overlay", overlay), ("AgentClient", Client), ("check_private", lambda pid, ram: None)):  # a sleep maps no RAM
+            p = mock.patch.object(vmfork, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(lambda: [vmfork._kill(c) for c in self.m.children.values()])
+
+
+class FailedFork(FakeForks):
+    """A fork that fails must leave the VM running, with no branch and nothing left in /dev/shm."""
+
+    def files(self):
+        return sorted(os.path.join(d, f) for d, dirs, names in os.walk(self.root) for f in dirs + names if f != "workspace_id")
+
+    def setUp(self):
+        super().setUp()
+        self.before = self.files()
+
+    def runs(self):
+        return FakeQmp.ran.count("cont") >= FakeQmp.ran.count("stop") and FakeQmp.ran[-1] == "cont"
+
+    def check_whole(self):
+        self.assertTrue(self.runs(), "the VM stays paused: %s" % FakeQmp.ran)
+        self.assertIsNone(self.m.branch)
+        self.assertEqual(self.files(), self.before)
+
+    def test_no_room_for_the_copy_of_the_memory(self):
+        full = subprocess.CompletedProcess([], 1, "", "cp: error writing 'ram': No space left on device")
+
+        def cp(cmd, check=False, **kw):
+            with open(cmd[-1], "w") as f:
+                f.write("half")
+            if check:                                            # as subprocess.run does
+                raise subprocess.CalledProcessError(1, cmd)
+            return full
+        with mock.patch.object(vmfork.subprocess, "run", cp), self.assertRaises(Exception) as e:
+            vmfork.fork(self.m, 2)
+        self.check_whole()
+        self.assertIsInstance(e.exception, vmfork.ToolError)     # a tool result, not an internal error of the server
+        self.assertIn("No space left", str(e.exception))
+
+    def test_a_child_that_cannot_be_started(self):
+        for paused in (True, False):
+            with self.subTest(pause_parent=paused), self.assertRaises(FileNotFoundError):
+                self.m.qemu_cmd = ["/no/such/qemu"]
+                vmfork.fork(self.m, 2, pause_parent=paused)
+            self.check_whole()
+
+    def test_a_child_that_does_not_answer(self):
+        self.m.qemu_cmd = [shutil.which("true")]                 # it starts and ends at once
+        for paused in (True, False):
+            with self.subTest(pause_parent=paused), self.assertRaises(vmfork.ToolError):
+                vmfork.fork(self.m, 2, pause_parent=paused)
+            self.check_whole()
+
+
+class Fork(FakeForks):
+    def test_job_handles_hold_in_the_copies_and_after_a_commit(self):
+        from coal_gateway import tools
+        self.answering()
+        self.m.agent.boot_seq = 3                                # the VM was rebooted twice
+        job = tools.job_handle(tools.Call(self.m, "r"), 7)
+        vmfork.fork(self.m, 1)
+        child = list(self.m.children.values())[0]
+        vmfork.fork(child, 1)
+        for m in (child, list(child.children.values())[0]):
+            self.assertEqual(tools.job_number(tools.Call(m, "r"), job), 7)
+        self.m.proc = None
+        vmfork.commit(self.m, child.workspace_id)
+        self.assertEqual(tools.job_number(tools.Call(self.m, "r"), job), 7)
+        self.m.agent._dispatch({"event": "hello"})               # the VM starts again: the job is gone
+        with self.assertRaisesRegex(vmfork.ToolError, "earlier boot"):
+            tools.job_number(tools.Call(self.m, "r"), job)
+        self.end()
+
+    def end(self):
+        """Ends the VM that a commit left as the main one."""
+        proc = self.m.proc
+        self.m.agent.close()
+        proc.kill()
+        proc.wait()
+        proc.stderr.close()
+
+    def test_context_mounts_follow(self):
+        self.answering()
+        proj, agent = os.path.join(self.root, "proj"), self.m.agent
+        os.mkdir(proj)
+        with open(os.path.join(proj, "a.txt"), "w") as f:
+            f.write("text of a")
+        self.m.ctx = context.ContextMounts(agent, roots=[proj], cas=os.path.join(self.root, "cas"))
+        manifest = context.scan(proj)
+        self.m.ctx.mounts["proj"] = context.Mount("proj", proj, manifest, self.m.ctx.cas)
+        vmfork.fork(self.m, 2)
+        one, two = self.m.children.values()
+        for c in (one, two):
+            self.assertIsNotNone(c.ctx, "the copy has no context mounts")
+            self.assertIs(c.ctx.client, c.agent)
+            self.assertIn(("ctx.resend", {}), c.agent.sent)      # what was on its way when the VM was copied
+        one.agent._dispatch({"event": "ctx.need", "mount": "proj", "sha": manifest["entries"][0]["chunks"][0]})
+        end = time.monotonic() + 10
+        while one.agent.sent[-1][0] != "ctx.data" and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(one.agent.sent[-1], ("ctx.data", {"data": base64.b64encode(b"text of a").decode()}))
+        self.assertNotIn("ctx.data", [op for op, _ in agent.sent + two.agent.sent])
+        one.ctx.mounts["proj"].base["a.txt"] = None              # an apply from one copy: the others still hold the old file
+        self.assertEqual((self.m.ctx.mounts["proj"].base, two.ctx.mounts["proj"].base), ({}, {}))
+        self.m.proc = None
+        vmfork.commit(self.m, one.workspace_id)
+        self.assertIs(self.m.ctx.client, self.m.agent)
+        self.assertEqual(self.m.ctx.mounts["proj"].base, {"a.txt": None})
+        self.end()
 
 
 HOLES = """
