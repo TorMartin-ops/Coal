@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- A replay bundle's input list can no longer name a file outside the bundle, and the inputs must be as recorded. A build directory with a space or
+  a shell character in its path no longer breaks snapshots and forks.
 - New replay bundles and the context cache are readable by their user only (mode 0700). Bundles from before keep their mode.
 - QEMU gets a few named variables of the gateway's environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `LD_LIBRARY_PATH`, `QEMU_MODULE_DIR`), not
   the API keys an MCP client may have there, and leaves no core dump.

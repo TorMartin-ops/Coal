@@ -16,6 +16,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -350,7 +351,7 @@ def freeze(machine, tag, keep_running=False):
         # the frozen layer is the file the disk was on until now; the new overlay is `top`
         frozen_disk = machine.disk_file
         machine.disk_file = top
-        q.cmd("migrate", uri="exec:cat > %s" % state)
+        q.cmd("migrate", uri="exec:cat > " + shlex.quote(state))
         _wait_migration(q, "completed")
         ram = os.path.join(wd, "ram")
         if keep_running and in_file:
@@ -471,7 +472,7 @@ def load_child(frozen, child):
         if frozen.ram_in_file:
             check_private(child.proc.pid, frozen.ram)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": frozen.ram_in_file}])
-        q.cmd("migrate-incoming", uri="exec:cat %s" % frozen.state)
+        q.cmd("migrate-incoming", uri="exec:cat " + shlex.quote(frozen.state))
         _wait_migration_incoming(q)
         t_loaded = time.monotonic()
         q.cmd("cont")

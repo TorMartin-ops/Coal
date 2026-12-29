@@ -203,6 +203,20 @@ def load(d):
     return m
 
 
+def _input(d, entry):
+    """The bytes of one entry of a manifest's input list. The bundle may be somebody else's: only its own files, as they were recorded."""
+    if not re.fullmatch(r"inputs/\d+\.bin", entry["file"]):
+        raise ToolError("the bundle names an input outside itself: %r" % entry["file"])
+    try:
+        with open(os.path.join(d, entry["file"]), "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
+            data = f.read()
+    except OSError as e:
+        raise ToolError("cannot read an input of the bundle: %s" % e)
+    if _sha(data) != entry["sha256"]:
+        raise ToolError("%s is not what the bundle was recorded with" % entry["file"])
+    return data
+
+
 def replay(build_dir, d):
     """Replays a bundle and compares. Returns {"identical": bool, "differences": [...], "output": str, "guest_ns": int}.
 
@@ -227,8 +241,7 @@ def replay(build_dir, d):
         raise ToolError("cannot replay: " + "; ".join(problems) + " (a bundle replays only against the same build)")
     files = {}
     for i in m["inputs"]:
-        with open(os.path.join(d, i["file"]), "rb") as f:
-            files[i["path"]] = f.read()
+        files[i["path"]] = _input(d, i)
     work = tempfile.mkdtemp(prefix="coal-replay-")
     try:
         r = qemu.run_guest(_spec(qemu, m, files), kernel, disk, m["seed"], mode="replay", rrfile=os.path.join(d, "rr.bin"),

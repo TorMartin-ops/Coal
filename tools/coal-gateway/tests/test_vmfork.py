@@ -1,5 +1,6 @@
 """vmfork host-side helpers that need no QEMU: the sweep of abandoned work directories, and the LD_PRELOAD shim."""
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,27 @@ class Sweep(unittest.TestCase):
         self.assertIsNone(p.poll())
         p.kill()
         p.wait()
+
+
+class Uris(unittest.TestCase):
+    def test_paths_in_a_migration_uri_are_quoted(self):
+        """QEMU gives them to a shell, and the build directory is part of them."""
+        d = tempfile.mkdtemp(prefix="coal it's $(touch x) ")
+        self.addCleanup(shutil.rmtree, d, True)
+        for n in ("qmp.sock", "com2.sock"):
+            open(os.path.join(d, n), "w").close()
+        uris = []
+
+        def cmd(name, **kw):
+            if "uri" in kw:
+                uris.append(kw["uri"])
+            return {"status": "completed"}
+        vm = mock.Mock(forkable=True, workdir=d, disk_file="d", memory_mb=1, link_file="com2.sock", fork_t0=0, ram_private=True)
+        with mock.patch.object(vmfork, "Qmp", lambda path: mock.Mock(cmd=cmd)), mock.patch.object(vmfork, "AgentClient"), \
+                mock.patch("coal_gateway.machine.holds_back"):
+            frozen = vmfork.freeze(vm, "t")
+            vmfork.load_child(frozen, vm)
+        self.assertEqual([shlex.split(u[len("exec:"):]) for u in uris], [["cat", ">", frozen.state], ["cat", frozen.state]])
 
 
 HOLES = """
