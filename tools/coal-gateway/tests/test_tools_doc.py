@@ -69,6 +69,19 @@ class Guide(unittest.TestCase):
         self.assertIn("bool net_is_loopback", source("kernel/net/net.c"))
         self.assertIn("Loopback (127.0.0.1) always works", GUIDE)
 
+    def test_the_default_vm_has_no_card_and_no_screen(self):
+        network = self.between("\nNETWORK\n", "\nTHE MACHINE\n")
+        without, _ = network.split("With a card: ")              # fails when the section does not say what needs one
+        for claim, where in (("no network interface", "userspace/coalbox/net.c"), ("Network is down", "userspace/libc/string.c")):
+            self.assertIn(claim, without)
+            self.assertIn(claim, source(where))
+        for claim in ("DHCP", "10.0.2.", "COAL_NET"):
+            self.assertNotIn(claim, without)
+        self.assertIn("By default a QEMU microvm: no screen, no keyboard, no network card", GUIDE)
+        for line in GUIDE.splitlines():
+            if "coal_screen" in line and not line.startswith("coal_screen and coal_keys, and a"):      # the sentence began with coal_boot screen=true
+                self.assertIn("screen=true", line)
+
     def test_devices_exist(self):
         have = set(re.findall(r'devfs_register_char\("(\w+)"', source("kernel/fs/devfs/devfs.c")))
         self.assertLessEqual(set(self.between("/dev           ", " and more").split(", ")), have)

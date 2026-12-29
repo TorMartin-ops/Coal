@@ -32,6 +32,8 @@ December 2026, newest first:
   outer branch.
 - Gateway: `coal_branch_abort` or `coal_branch_commit` while a fork was going on inside a copy left QEMU processes that no `workspace_id` reached. It now
   waits for that fork and ends its copies as well.
+- `coal_guide`: the network section says that only loopback works without a network card, which the default VM lacks, and `coal_screen` is
+  named with the `screen=true` it needs.
 - Gateway: after `coal_restore` the messages about a context mount say to mount under another name. "Mount again" failed, because the guest comes back with
   the mounts of the snapshot.
 - Gateway: an apply in the parent while `coal_fork` was loading a copy. The copy showed the parent's change backwards in its diff, and applying that

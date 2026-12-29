@@ -64,17 +64,20 @@ Not there: ptrace io_uring_setup inotify_init1 memfd_create rseq pidfd_open wait
 A call that is not there returns -ENOSYS.
 
 NETWORK
-TCP, UDP, ICMP over IPv4; DHCP at boot (falls back to 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
+Loopback (127.0.0.1) always works. Other addresses need a network card, which the default VM does not have (see THE MACHINE): without one
+ifconfig says "no network interface" and a connection "Network is down".
 Commands: ifconfig, ping -c N host, nslookup name, wget [-O file] http://host/path, nc host port, nc -l port.
-Coal speaks plain HTTP only: wget refuses https://. Use coal_download (the host fetches http and https, then
-writes the file into Coal) for HTTPS. By default the network is restricted (QEMU user networking with
-restrict=on): the guest reaches neither the host nor its LAN nor the internet. With COAL_NET=open on the gateway
-it is NAT'ed instead: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
-connects in unless QEMU forwards a port. Loopback (127.0.0.1) always works. No IPv6, no reassembly of IP fragments.
+Coal speaks plain HTTP only: wget refuses https://. coal_download needs no network card: the host fetches http and https, then
+writes the file into Coal.
+With a card: TCP, UDP and ICMP over IPv4, and DHCP at boot (falls back to 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Unless the gateway
+has COAL_NET=open the card is restricted (QEMU user networking with restrict=on): the guest reaches neither the host nor its LAN nor the internet.
+With COAL_NET=open it is NAT'ed: it reaches the host's loopback at 10.0.2.2, the host's LAN and the internet. Nothing
+connects in unless QEMU forwards a port. No IPv6, no reassembly of IP fragments.
 
 THE MACHINE
-A QEMU microvm: no screen, no keyboard, no network card; 127.0.0.1 works. coal_boot screen=true gives a VM with a screen and a keyboard for
-coal_screen and coal_keys; stop a running one with coal_shutdown first. COAL_NET=open on the gateway gives it a network card.
+By default a QEMU microvm: no screen, no keyboard, no network card. coal_boot screen=true gives a "pc" with a screen and a keyboard for
+coal_screen and coal_keys, and a restricted network card; stop a running VM with coal_shutdown first. COAL_NET=open on the gateway gives a pc
+with an open one. A gateway with COAL_MACHINE=pc, or a QEMU without microvm, always gives a pc. coal_status names the machine.
 
 LIMITS
 ext2 volume (256 MiB sparse image). 1024 descriptors per process (hard limit 4096). coal_run keeps the first 2000 and the last 6000
@@ -89,7 +92,7 @@ Files move in checked chunks; coal_read_file with save_to fetches the whole file
 default is 64 KiB (max 4 MiB). save_to and host_path only work under the gateway's COAL_HOST_ROOTS,
 and save_to replaces an existing file only with overwrite=true. coal_write_file is atomic: the file appears complete or not at all.
 
-SAFE: ls cat ps free uptime uname dmesg, writing under /tmp /home /root, coal_kernel_log, coal_screen.
+SAFE: ls cat ps free uptime uname dmesg, writing under /tmp /home /root, coal_kernel_log, coal_screen (with screen=true).
 DESTRUCTIVE: rm/mv/cp over existing files, coal_write_file over any existing file, writing /sbin/init,
 /sbin/agentd, /bin/sh or /bin/coalbox (breaks boot or the link to the VM), mount/umount, writing /dev/*.
 poweroff, halt and reboot inside Coal end or restart the session (use coal_reboot / coal_shutdown instead).
@@ -101,6 +104,6 @@ coal_snapshot NAME  saves the disk (runs sync first); on a VM booted with forkab
 NAME resumes it in about a tenth of a second.  coal_fork N  makes N copies of a forkable VM to try things in parallel (workspace_id
 names each child); coal_branch_commit CHILD keeps one, coal_branch_abort drops them all.  coal_restore otherwise puts the disk back and reboots.
 coal_reset  rebuilds the pristine image from the sources and reboots.  coal_reboot keeps the disk.
-If agentd does not answer: coal_kernel_log and coal_screen show the state; coal_restore/coal_reset recovers
+If agentd does not answer: coal_kernel_log (and coal_screen, with screen=true) show the state; coal_restore/coal_reset recovers
 even a broken /sbin/init. coal_boot with snapshot=true discards all disk writes when the VM stops.
 """
