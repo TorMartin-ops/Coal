@@ -55,13 +55,13 @@ def sha256_file(path):
 
 
 def _images(build_dir):
+    """The kernel and the disk a fresh guest starts from: never disk.img, which holds what earlier VMs wrote to it."""
     kernel = os.path.join(build_dir, "kernel.bin")
-    for name in ("disk.pristine.img", "disk.img"):
-        disk = os.path.join(build_dir, name)
-        if os.path.exists(disk):
-            break
-    else:
-        raise ToolError("no disk image in %s; build first" % build_dir)
+    disk = os.path.join(build_dir, "disk.pristine.img")
+    if not os.path.exists(disk):
+        raise ToolError("no disk.pristine.img in %s. Call coal_build, which makes it and keeps disk.img and the files on it unless a program "
+                        "changed; for a build directory made elsewhere copy the file from there. disk.img is not used instead: "
+                        "a VM may have written to it" % build_dir)
     if not os.path.exists(kernel):
         raise ToolError("no kernel.bin in %s; build first" % build_dir)
     return kernel, disk

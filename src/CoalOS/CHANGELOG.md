@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- Recorded runs and sessions start from `disk.pristine.img`, which the build now makes. In an ordinary build directory they used `disk.img` and so
+  whatever an earlier VM had changed on it. A build directory from before needs one `coal_build`, which leaves `disk.img` alone.
 - `coal_read_file` with `save_to` needs `COAL_HOST_ROOTS`: a directory that may only be mounted (`COAL_CONTEXT_ROOTS`) is no longer writable
   past the reviewed diff. It refuses `.git`, replaces an existing file only with `overwrite=true`, and the file appears when all bytes are there.
 - Admission slots lie in a directory of the user (`/tmp/coal-testkit-UID/`, mode 0700) instead of the shared `/tmp/coal-testkit/slots/`, and a slot

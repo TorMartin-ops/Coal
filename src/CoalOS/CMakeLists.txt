@@ -230,6 +230,7 @@ file(GLOB ROOTFS_ETC CONFIGURE_DEPENDS ${ROOTFS_DIR}/etc/*)
 
 set(DISK_IMAGE ${CMAKE_BINARY_DIR}/disk-fat.img)
 set(ROOT_IMAGE ${CMAKE_BINARY_DIR}/disk.img)
+set(PRISTINE_IMAGE ${CMAKE_BINARY_DIR}/disk.pristine.img)
 set(COAL_ROOT_SIZE_MB 256 CACHE STRING "Size of the ext2 root image in MiB (a sparse file)")
 set(IMG -i ${DISK_IMAGE})
 if(COAL_DEBUG_KERNEL)
@@ -281,6 +282,16 @@ add_custom_command(
     COMMENT "Creating ext2 root image"
     VERBATIM)
 
+# The same image once more, for guests that promise a fresh disk (coal_record_run): a VM that is not forkable writes to disk.img.
+# Made from the sources of disk.img, not from disk.img, which may have been written to, and so that making it leaves that one alone.
+add_custom_command(
+    OUTPUT ${PRISTINE_IMAGE}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/mkext2.py build --from-fat ${DISK_IMAGE} --out ${PRISTINE_IMAGE}
+            --size-mib ${COAL_ROOT_SIZE_MB}
+    DEPENDS ${DISK_IMAGE} ${CMAKE_SOURCE_DIR}/scripts/mkext2.py
+    COMMENT "Creating the pristine copy of the root image"
+    VERBATIM)
+
 # --- Bootable ISO (GRUB, Multiboot2) ------------------------------------------
 # The debug kernel's ISO boots with every sanitizer finding fatal, so a test run that touches a bug fails visibly.
 set(GRUB_CFG ${CMAKE_SOURCE_DIR}/boot/grub.cfg)
@@ -302,7 +313,7 @@ add_custom_command(
     COMMENT "Creating bootable ISO"
     VERBATIM)
 
-add_custom_target(image ALL DEPENDS ${ISO_IMAGE} ${ROOT_IMAGE} ${DISK_IMAGE})
+add_custom_target(image ALL DEPENDS ${ISO_IMAGE} ${ROOT_IMAGE} ${PRISTINE_IMAGE} ${DISK_IMAGE})
 # Kernel only; leaves the disk image (and the files on it) untouched.
 add_custom_target(iso DEPENDS ${ISO_IMAGE})
 

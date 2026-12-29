@@ -33,7 +33,7 @@ already running instead of managing QEMU; `--build-dir DIR` (default `build/coal
 `COAL_PREBUILT=1` runs a build directory that was made elsewhere: `coal_boot` then never runs CMake (by default it runs the
 `iso` target on every boot to pick up kernel changes), so the host needs QEMU and Python but neither CMake nor the compilers. It
 boots `kernel.bin` and `disk.img` from the build directory (`kernel.iso` and `disk.img` with `--virtio ""`) and fails with a
-message that names the missing file when one is not there. `coal_build`, `coal_boot rebuild=true` and `coal_reset` are refused
+message that names the missing file when one is not there. Recording needs `disk.pristine.img` from there as well. `coal_build`, `coal_boot rebuild=true` and `coal_reset` are refused
 (`coal_reset` before it touches the disk image); snapshots, `coal_restore` and everything else work as usual. `0` or empty means off.
 `--virtio blk,port,console,rng,vsock[=CID]` (or `$COAL_VIRTIO`, default `blk,port`) names the guest's virtio devices and with them the
 agentd link: vsock if listed, else `port` (port 1 of a virtio-console device, `/dev/vport0p1` in the guest), else `console` (the
