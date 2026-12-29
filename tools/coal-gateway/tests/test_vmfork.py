@@ -458,6 +458,23 @@ class Fork(FakeForks):
             child.fork(1)
         self.end()
 
+    def test_an_apply_after_the_freeze_is_not_in_the_copy(self):
+        """The copy has the files from before it. With the new base it would show them as edits, and an apply would undo the parent's."""
+        self.answering()
+        ctx = self.m.ctx = context.ContextMounts(self.m.agent, roots=[self.root], cas=os.path.join(self.root, "cas"))
+        ctx.mounts["proj"] = context.Mount("proj", self.root, {"entries": []}, ctx.cas)
+        ctx.mounts["proj"].base["before.txt"] = None
+        load = vmfork.load_child
+
+        def late(frozen, c):                                     # the parent runs on and applies while the copy loads
+            ctx.mounts["proj"].base["after.txt"] = None
+            ctx.writebacks.append("after")
+            return load(frozen, c)
+        with mock.patch.object(vmfork, "load_child", late):
+            vmfork.fork(self.m, 1)
+        copy = list(self.m.children.values())[0].ctx
+        self.assertEqual((copy.mounts["proj"].base, copy.writebacks), ({"before.txt": None}, []))
+
     def test_context_mounts_follow(self):
         self.answering()
         proj, agent = os.path.join(self.root, "proj"), self.m.agent

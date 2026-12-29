@@ -32,6 +32,8 @@ December 2026, newest first:
   outer branch.
 - Gateway: `coal_branch_abort` or `coal_branch_commit` while a fork was going on inside a copy left QEMU processes that no `workspace_id` reached. It now
   waits for that fork and ends its copies as well.
+- Gateway: an apply in the parent while `coal_fork` was loading a copy. The copy showed the parent's change backwards in its diff, and applying that
+  put the old text back on the host.
 - Gateway: two copies of a VM that ran `coal_context_apply` at the same moment. One could fail after it had written host files, with no audit record
   and a next diff against the old text. Applies now run one at a time, and an error of the host is recorded with what was written before it.
 - Gateway: `coal_branch_commit` of a copy that was itself paused (`coal_fork pause_parent=true` in it) left the VM paused for good. It now goes on.

@@ -356,7 +356,7 @@ class WriteBack(unittest.TestCase):
 
     def test_two_copies_apply_one_after_the_other(self):
         from coal_gateway import context_write
-        copy = self.mounts.for_copy(FakeGuest(os.path.join(self.t, "guest2")))
+        copy = self.mounts.for_copy(FakeGuest(os.path.join(self.t, "guest2")), self.mounts.frozen())
         self.addCleanup(copy.close)
         shutil.copytree(self.guest, copy.client.tree)
         for tree, names in ((self.guest, ("a1", "a2")), (copy.client.tree, ("b1", "b2"))):

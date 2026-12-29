@@ -330,6 +330,7 @@ class Frozen:
         self.mem_mb, self.workdir = mem_mb, workdir
         self.boot_seq = 0                         # AgentClient.boot_seq of the VM: the run log's boot number goes on
         self.lives = {}                           # AgentClient.lives() of the VM: the handles of its jobs hold in the copies as well
+        self.ctx = self.mounts = None             # the VM's ContextMounts, and what its frozen() gave while the VM stood still
         self.ram_copy = False                     # the RAM file is a copy made for the children (the parent runs on)
 
 
@@ -354,6 +355,8 @@ def freeze(machine, tag, keep_running=False):
         agent.request("exec", timeout=40, cmd="sync", timeout_ms=30000)   # guest buffers into the disk
         q.cmd("stop")
         lives = agent.lives()
+        ctx = machine.ctx if machine.ctx is not None and machine.ctx.client is agent else None
+        mounts = ctx.frozen() if ctx else None
         top = os.path.join(wd, "layer-%s.qcow2" % tag)
         in_file = not getattr(machine, "ram_private", False)
         q.cmd("migrate-set-capabilities", capabilities=[{"capability": "x-ignore-shared", "state": in_file}])
@@ -383,7 +386,7 @@ def freeze(machine, tag, keep_running=False):
             q.close()
     f = Frozen(state, ram if in_file else None, frozen_disk, in_file, machine.memory_mb, wd)
     f.ram_copy = bool(keep_running and in_file)
-    f.boot_seq, f.lives = agent.boot_seq, lives
+    f.boot_seq, f.lives, f.ctx, f.mounts = agent.boot_seq, lives, ctx, mounts
     return f
 
 
@@ -632,8 +635,8 @@ def fork(machine, n, pause_parent=False):
                 raise ToolError("child %d: agentd did not answer: %s" % (i + 1, c.qemu_fate()))
             notify_cloned(c, generation)
             c.generation = generation
-            if machine.ctx is not None and machine.ctx.client is machine.agent:
-                c.ctx = machine.ctx.for_copy(c.agent)
+            if frozen.ctx is not None:
+                c.ctx = frozen.ctx.for_copy(c.agent, frozen.mounts)
             kids[i] = c
             times[i] = time.monotonic() - t1
         except ToolError as e:

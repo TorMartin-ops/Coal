@@ -348,11 +348,16 @@ class ContextMounts:
         client.add_listener(self._event)
         threading.Thread(target=self._worker, daemon=True).start()
 
-    def for_copy(self, client):
+    def frozen(self):
+        """(mounts, records of applies) as they are now, for for_copy() later. Taken while the VM stands still: an apply after that changes the
+        base, and a copy with the older files would take them for edits that put the old text back."""
+        return {name: m.for_copy() for name, m in list(self.mounts.items())}, list(self.writebacks)
+
+    def for_copy(self, client, frozen):
         """The same mounts for a copy of the VM (coal_fork), which asks on its own link. A diff that was shown stays with the VM it was
         made of."""
-        c = ContextMounts(client, self.roots, self.cas, {name: m.for_copy() for name, m in self.mounts.items()})
-        c.writebacks = list(self.writebacks)
+        c = ContextMounts(client, self.roots, self.cas, {name: m.for_copy() for name, m in frozen[0].items()})
+        c.writebacks = list(frozen[1])
         try:
             client.request("ctx.resend", timeout=30)     # what the VM had asked for when it was copied
         except AgentError:
