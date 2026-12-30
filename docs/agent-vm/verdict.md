@@ -22,7 +22,7 @@ changed block of four that broke the test.
 
 `tools/release/make_release.py --build-dir build` packs a build into one archive of about 17 MB (`dist/`): tools, kernel, images and license texts. Unpacked, it needs
 Python, QEMU and e2fsprogs, and no compiler. People with the same archive have the same kernel and images, whatever tools they have, so this is the simple way to check
-each other's receipts. `coal` in it is `tools/coal`; `coal-mcp` is the MCP server. The files are checked against `build/release.json` when a verdict is computed. `smoke/release` tests all of this.
+each other's receipts. `coal` in it is `tools/coal`; `coal-mcp` is the MCP server. The files are checked against `build/release.json` when a verdict is computed. `replay/release` tests all of this.
 
 ## Use
 
