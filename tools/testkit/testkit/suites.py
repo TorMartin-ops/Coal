@@ -260,6 +260,9 @@ def replay_tests():
             # the same sources built once more in another directory: the same kernel and disk, and a receipt from one build holds in the other
             host("replay", "verdict_elsewhere", ["tools/harness/verdict_elsewhere_test.py", "--build-dir", "{build}"], 120, tags=("replay",),
                  qemu=True, deterministic=True, needs=("qemu", "e2fsprogs", "strip", "git"), count=re.compile(r"^(ok) ", re.M)),
+            # the archive that people download: works without a compiler, and its receipts are those of the build
+            host("smoke", "release", ["tools/harness/release_test.py", "--build-dir", "{build}"], 200, tags=("replay",),
+                 qemu=True, needs=("qemu", "e2fsprogs", "strip", "git", "gcc"), count=re.compile(r"^(ok) ", re.M)),
             # the same recordings with three busy-loop processes on the host: they must replay all the same
             host("replay", "load_sessions", ["tools/harness/under_load.py", "--burners", "3", "--", "{py}", "tools/harness/session_load_test.py",
                                              "--build-dir", "{build}", "--count", "16"], 240, tags=("replay", "load"),

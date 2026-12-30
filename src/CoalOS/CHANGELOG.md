@@ -4,6 +4,8 @@
 
 December 2026, newest first:
 
+- `tools/release/make_release.py` packs a build into one archive that runs without a compiler (`coal`, `coal-mcp`, images, license texts). Its receipts are byte for byte those of the build.
+- Verdicts were checked between two machines with different Intel CPUs and QEMU 6.2.0 and 8.2.2: the same bits in all 26 checks (`docs/agent-vm/verdict.md`).
 - The same sources give the same user programs, disk image and loaded kernel in any build directory: paths in macros start at the source tree. The Python test
   image no longer holds caches with the time of its unpacking.
 - Verdicts: `tools/coal verdict` (MCP: `coal_verdict`) runs a test command on a source tree in a fresh guest and writes a receipt of 1 to 2 KB;

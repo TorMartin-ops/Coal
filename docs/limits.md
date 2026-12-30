@@ -68,7 +68,7 @@ the host after some seconds; cached files stay ([memory.md](agent-vm/memory.md))
 
 ## Verdicts and receipts
 
-- A receipt can be checked only with the same kernel and base image. Both come from a build of this repository. Builds in two directories of one host give the same bytes; two machines, another CPU model, another QEMU version and other versions of the compiler, `nasm`, binutils or e2fsprogs have not been tested.
+- A receipt can be checked only with the same kernel and base image. Both come from a build of this repository, or from one release archive. Builds in two directories of one host give the same bytes; builds with other versions of the compiler, `nasm`, binutils or e2fsprogs have not been compared. With one archive, two Intel CPUs and QEMU 6.2.0 and 8.2.2 gave the same results; AMD and ARM hosts are untested.
 - `SAME` does not cover the contents of files that were left out of the tree: submodules, links that leave the tree and files that look like secrets (tracked ones only for the MCP tools). The answer names them and the receipt counts them. Files that git ignores are only named.
 - A directory and its commit have different hashes when git changes files on checkout (`eol=crlf`, LFS) or in a sparse checkout. Compare `DIR@REV` with `DIR@REV` then.
 - `coal why` finds a minimal set of changes that gives the same failure on the passing side; that is not always the cause. It knows a failure by exit status, failed tests and their messages. Two bugs with the same words look the same to it: where messages are missing, cut or bare the answer starts with `UNCERTAIN`. A renamed file is one deleted and one added file to it, so its answer can be a whole file.

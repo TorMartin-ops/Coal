@@ -1,0 +1,4 @@
+#!/bin/sh
+# coal verdict | verify | why: see docs/agent-vm/verdict.md
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+exec python3 "$here/tools/coal" "$@"

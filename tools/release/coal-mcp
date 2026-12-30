@@ -1,0 +1,10 @@
+#!/bin/sh
+# The MCP server of an unpacked release. It builds nothing. Every VM is forkable: its disk is a layer that goes away with it, so the
+# image in the release is never written to and several clients can share it. Set COAL_FORKABLE=0 for a VM that keeps its files.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+disk="$here/build/disk.img"
+if [ ! -e "$disk" ]; then
+    cp --sparse=always "$here/build/disk.pristine.img" "$disk.$$" && mv "$disk.$$" "$disk" || exit 1
+fi
+export COAL_PREBUILT=1 COAL_BUILD_DIR="$here/build" COAL_FORKABLE="${COAL_FORKABLE-1}"
+exec python3 "$here/tools/coal-mcp/server.py" "$@"

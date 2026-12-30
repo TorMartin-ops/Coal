@@ -137,12 +137,33 @@ def _build_image(disk, name, out):
         ext2img.rebuild(disk, out, extra, size_mib=IMAGE_MB[name])
 
 
+def _released_guest(build_dir, image):
+    """The guest of an unpacked release (tools/release/make_release.py), or None: its kernel and images are used as they are, so two
+    people with the same release have the same bytes whatever tools they have. The files are checked against the list each time."""
+    path = os.path.join(build_dir, "release.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        files = {n: os.path.join(build_dir, d["verdict"][n]["file"]) for n in ("kernel", image)}
+        for n, p in files.items():
+            if recorder.sha256_file(p) != d["verdict"][n]["sha256"]:
+                raise ToolError("%s is damaged: it does not have the SHA-256 in release.json. Unpack the release again" % p)
+        return Guest("coal", image, files["kernel"], files[image], built_with=d["verdict"]["built_with"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ToolError("this release is incomplete (%s: %s). Unpack it again" % (type(e).__name__, e))
+
+
 def coal_guest(build_dir, image="python"):
     """Coal's kernel (bare_elf) with a prepared base image: the build's pristine disk, made smaller, plus Python 3.12 and pytest
-    ("python"). Both are kept in ~/.cache/coal-verdict under the hash of what they are made from."""
+    ("python"). Both are kept in ~/.cache/coal-verdict under the hash of what they are made from. A release brings them along."""
     recorder._qemu()
     if image not in IMAGES:
         raise ToolError("unknown image %r (known: %s; for another one describe a guest in a file)" % (image, ", ".join(IMAGES)))
+    released = _released_guest(build_dir, image)
+    if released:
+        return released
     from testkit import python_suite
     kernel, disk = recorder._images(build_dir)
     made_by = "mke2fs %s, strip %s" % (_e2fsprogs(), _version("strip", "--version"))

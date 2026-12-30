@@ -4,8 +4,8 @@
 `coal verify` with that file, *their own* copy of the sources and *their own* build of Coal, and gets the same output, exit code and
 instruction count, or the name of the field that differs. `coal why` asks the next question: which change, seed, start time or variable flips the verdict?
 
-What has been measured: builds in two directories of one host, with one version of every tool. **Another host CPU, another QEMU version, another
-compiler and another e2fsprogs have not been tested.**
+What has been measured (30 December 2026, see [Another machine](#another-machine)): receipts from one machine held on a second one with another Intel CPU, with QEMU 8.2.2 and
+with 6.2.0, both using the images of one [release archive](#without-a-build). **AMD and ARM hosts and builds made with another compiler have not been tested.**
 
 There is no recording in this, no KVM and no trust in the person who made the receipt.
 
@@ -17,6 +17,12 @@ sh tools/coal-gateway/examples/verdict_demo.sh
 The demo takes 27 s on a 2-core host with the images in place (the first run also builds an image, and downloads Python once). It makes
 a repository with a commit that breaks a test, writes a receipt for both commits, checks it from a clone, edits it and is caught, and finds the one
 changed block of four that broke the test.
+
+## Without a build
+
+`tools/release/make_release.py --build-dir build` packs a build into one archive of about 17 MB (`dist/`): tools, kernel, images and license texts. Unpacked, it needs
+Python, QEMU and e2fsprogs, and no compiler. People with the same archive have the same kernel and images, whatever tools they have, so this is the simple way to check
+each other's receipts. `coal` in it is `tools/coal`; `coal-mcp` is the MCP server. The files are checked against `build/release.json` when a verdict is computed. `smoke/release` tests all of this.
 
 ## Use
 
@@ -102,7 +108,7 @@ image, seed, clock and environment. **Read them**: a receipt for `pytest || true
 - **another exit status**: `DIFFERENT VERDICT: the receipt says exit status 0, here it is exit status 1`, whatever QEMU is used;
 - **another output or instruction count**: different, for example `runs[0].guest_insn: the receipt says ...`;
 - **another kernel or image**: not checked (exit status 2), with the build tools of both sides;
-- **another QEMU or e2fsprogs version**: it runs. The same bits count as the same; other bits are "not checked", because the version may be the reason. No two versions have been compared so far;
+- **another QEMU or e2fsprogs version**: it runs. The same bits count as the same; other bits are "not checked", because the version may be the reason. QEMU 6.2.0 and 8.2.2, and e2fsprogs 1.46.5 and 1.47.0, gave the same bits;
 - **claims that no run can confirm**: the author's versions of QEMU, e2fsprogs and the build tools, and what was left out there. Where they are not true here the answer is `SAME ... EXCEPT these claims`, and lists them.
 
 A receipt says that this command gives this result on this tree. It does not say that the test is a good one: `true` passes everywhere. Prefer receipts that
@@ -192,7 +198,24 @@ include the wait for other guests.
 | A test that fails for some seeds (12 seeds, 3 start times, a variable) | 16 runs, 10 s | 19 runs, 45 s |
 
 Of a verdict's time, power-on to a finished `true` is 0.25 s; the rest is Python and pytest. A snapshot after boot could save at most that, so there is none.
-All runs were on one host: the same bits on another CPU model are expected (TCG emulates its own) but **have not been tested**, and neither has another QEMU version.
+The runs of this table were on one host.
+
+### Another machine
+
+Eight receipts were made on a Xeon at 2.1 GHz (QEMU 8.2.2, e2fsprogs 1.47.0) and checked on a desktop with a Core i5-13600KF (30 December 2026), both with the same release archive:
+
+| On the i5-13600KF | Result |
+|---|---|
+| the same QEMU and e2fsprogs programs | 8 of 8 `SAME` |
+| QEMU 8.2.2 with e2fsprogs 1.46.5 | 8 of 8 `SAME`, with the other version named |
+| QEMU 6.2.0 with e2fsprogs 1.46.5 (Ubuntu 22.04) | 8 of 8 `SAME`, with the other versions named |
+| a receipt with an edited exit status | `DIFFERENT VERDICT` |
+
+Two receipts made there with QEMU 6.2.0 were `SAME` on the Xeon. The eight: a test that passes, one that fails, the suites of toolz, jmespath, boltons and more-itertools (the last two
+reach the time limit after 9.4 billion instructions, and stop at the same one), and with two seeds a test that prints what a host could leak:
+the bits of floating point results and NaNs, hashes, random numbers, clocks, `/proc/cpuinfo`, the order of six threads and process ids. Each run took 2 to 18 s on the desktop.
+
+Both CPUs are from Intel. AMD, ARM hosts, macOS and QEMU versions other than these two are untested.
 
 `coal why` on real projects, each with its own test suite: the failing side is the older source with the newer tests, or the newer source with a known bug put back. Default limit of 100 runs, one host.
 

@@ -155,6 +155,9 @@ def shim_path():
     src = os.path.join(d, "qemu_shim_5.c")
     if os.path.exists(so):
         return so
+    ready = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shim", os.path.basename(so))
+    if os.path.exists(ready):                                    # a release brings it along: no compiler needed
+        return ready
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(src, "w") as f:
         f.write(SHIM_SOURCE)
