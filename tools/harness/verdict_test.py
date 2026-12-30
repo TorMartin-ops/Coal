@@ -188,6 +188,64 @@ def causes(build):
     check("a command that runs out of guest time has a repeatable verdict", o[0].timeout and o[0].output == "begin" and o[0].claims() == o[1].claims(), o)
 
 
+# One file switches to a new variant, harmless by itself, and another adds that variant with a wrong number: the bug needs both.
+NAME = "test_the_invoice_total_is_right_for_a_customer_with_an_address_in_another_country"      # so long that pytest cuts its summary line
+KINDS = "def rate(k):\n    if k == 'old':\n        return 25\n    return None\n"
+SWITCH = {"cfg.py": 'KIND = "new"\n', "kinds.py": KINDS.replace("    return None", "    if k == 'new':\n        return 52\n    return None")}
+PLAIN = {"cfg.py": 'KIND = "old"\n', "kinds.py": KINDS, "test_k.py": "import cfg, kinds\ndef %s():\n    assert kinds.rate(cfg.KIND) == 25\n" % NAME}
+MODES = "def rate(mode):\n    if mode == 'a':\n        return 25\n    return 0\n"
+V1 = "def v1(x):\n    return x * 125 // 100\n\n\n"
+RUN = "python3 -m pytest -q -p no:cacheprovider"
+PLANTED = {             # name -> (command, passing side, what the failing side changes, the files that the bug needs)
+    "plain": (RUN, PLAIN, SWITCH, ["cfg.py", "kinds.py"]),
+    "failed": (RUN, dict(PLAIN, **{"test_k.py": "import pytest, cfg, kinds\ndef %s():\n    r = kinds.rate(cfg.KIND)\n    if r is None:\n        pytest.fail('unknown kind of invoice')\n"
+                                   "    if r != 25:\n        pytest.fail('the rate is %%d' %% r)\n" % NAME}), SWITCH, ["cfg.py", "kinds.py"]),
+    "tbno": (RUN + " --tb=no", PLAIN, SWITCH, ["cfg.py", "kinds.py"]),
+    "script": ("python3 check.py", {"settings.py": 'MODE = "a"\n', "modes.py": MODES, "check.py": "from settings import MODE\nfrom modes import rate\nassert rate(MODE) > 0\nassert rate(MODE) == 25\n"},
+               {"settings.py": 'MODE = "b"\n', "modes.py": MODES.replace("    return 0", "    if mode == 'b':\n        return 52\n    return 0")}, ["modes.py", "settings.py"]),
+    "flag": ("python3 -m unittest", {"settings.py": 'ENGINE = "v1"\n', "engines.py": V1 + 'ENGINES = {"v1": v1}\n', "label.py": "def l(n):\n    return n.title()\n",
+                                     "price.py": "from engines import ENGINES\nfrom settings import ENGINE\n\ndef is_right(net, gross):\n    f = ENGINES.get(ENGINE)\n    return f is not None and f(net) == gross\n",
+                                     "test_price.py": "import unittest\nimport price\nclass P(unittest.TestCase):\n    def test_vat(self):\n        self.assertTrue(price.is_right(200, 250))\n"},
+             {"settings.py": 'ENGINE = "v2"\n', "engines.py": V1 + 'def v2(x):\n    return x * 120 // 100\n\n\nENGINES = {"v1": v1, "v2": v2}\n', "label.py": "def l(n):\n    return n.capitalize()\n"},
+             ["engines.py", "settings.py"]),
+    "newcomer": (RUN, {"cart.py": "def total(xs):\n    return sum(xs) + 1\n", "tests/test_day.py": "def test_day():\n    assert True\n"},
+                 {"cart.py": "def total(xs):\n    return sum(xs) - 1\n", "tests/test_cart.py": "import sys; sys.path.insert(0, '.')\nimport cart\ndef test_total():\n    assert cart.total([1, 2]) == 3\n"},
+                 ["cart.py", "tests/test_cart.py"]),
+}
+SHOP = {"shop/__init__.py": '__version__ = "2.0.0"\n', "shop/rate.py": "RATE = 25\n", "test_shop.py": "from shop.core import vat\ndef test_vat():\n    assert vat(200) == 50\n",
+        "shop/core.py": "from shop import __version__\nfrom shop.rate import RATE\n\nclass ShopError(Exception):\n    pass\n\ndef vat(x):\n    if RATE < 20:\n"
+                        "        raise ShopError('shop %s: rate %d is too low' % (__version__, RATE))\n    return x * RATE // 100\n"}
+
+
+def planted(build):
+    """The answer names every file that the bug needs, or says that it is uncertain."""
+    guest = verdict.coal_guest(build)
+
+    def why(command, good, changes):
+        case = verdict.Case(command, timeout_s=120)
+        sides = [cause.Side({p: ("f", t.encode()) for p, t in files.items()}, case) for files in (dict(good, **changes), good)]
+        r = cause.why_flipped(guest, *sides)
+        return r, sorted(c["name"] for c in r["changes"]), verdict_text.flipped(r)
+    for name, (command, good, changes, need) in PLANTED.items():
+        r, got, text = why(command, good, changes)
+        print("   %s: %s%s, %d runs" % (name, "UNCERTAIN, " if text.startswith("UNCERTAIN") else "", " ".join(got), r["runs"]), flush=True)
+        check("a bug that needs two files (%s): both are named, or the answer is uncertain" % name, got == need or text.startswith("UNCERTAIN"), text)
+    r, got, text = why(RUN, SHOP, {"shop/__init__.py": '__version__ = "2.1.0"\n', "shop/rate.py": "RATE = 15\n"})
+    check("a version in the message: needed only for the wording, and the answer says so", got == ["shop/__init__.py", "shop/rate.py"] and
+          [c["name"] for c in r["wording"]] == ["shop/__init__.py"] and text.startswith("UNCERTAIN") and "Needed only for the wording" in text, text)
+
+
+def docs(build, tmp):
+    """The commands under "Use" in the documentation, word for word."""
+    top = os.path.join(HERE, "..", "..")
+    with open(os.path.join(top, "docs", "agent-vm", "verdict.md"), encoding="utf-8") as f:
+        block = f.read().split("## Use\n")[1].split("```sh\n")[1].split("```")[0]
+    r = subprocess.run(["sh", "-ec", block], capture_output=True, text=True, cwd=top, env=dict(os.environ, COAL_BUILD_DIR=build, TMPDIR=tmp, COAL_RECEIPT_DIR=os.path.join(tmp, "docs")))
+    check("the documented commands run word for word", r.returncode == 0, r.stdout + r.stderr)
+    for part in ("base: fails (exit 1)", "tree: passes", "\nSAME: ", "The verdict flips with one change", "+    return sum(xs) - 1", "clock MATTERS"):
+        check("the documented commands print %r" % part, part in r.stdout, r.stdout[-3000:])
+
+
 def mcp(build, tmp):
     from mcpclient import McpClient
     root = os.path.join(tmp, "root")
@@ -217,7 +275,7 @@ def mcp(build, tmp):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", required=True)
-    ap.add_argument("part", nargs="?", choices=("receipts", "causes", "mcp"))
+    ap.add_argument("part", nargs="?", choices=("receipts", "causes", "planted", "docs", "mcp"))
     a = ap.parse_args()
     build = os.path.abspath(a.build_dir)
     tmp = tempfile.mkdtemp(prefix="verdict-test-")
@@ -226,6 +284,10 @@ def main():
             receipts(build, tmp)
         if a.part in (None, "causes"):
             causes(build)
+        if a.part in (None, "planted"):
+            planted(build)
+        if a.part in (None, "docs"):
+            docs(build, tmp)
         if a.part in (None, "mcp"):
             mcp(build, tmp)
     finally:

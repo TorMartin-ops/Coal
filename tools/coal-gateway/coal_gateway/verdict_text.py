@@ -64,6 +64,9 @@ def verified(v, sides=()):
     claims = v["receipt"]["runs"]
     if v["same"]:
         head = "SAME: the inputs, output, exit status and instruction count of the receipt were computed again here"
+        missing = sum(len(getattr(tree, "left_out", {})) for _, tree in sides)
+        if missing:
+            head += " (not compared: the contents of %d file%s left out, named below)" % (missing, "" if missing == 1 else "s")
         if v["unchecked"]:
             head += ", EXCEPT these claims, which are not true of this machine and were not checked:"
     elif v["other_verdict"]:
@@ -88,7 +91,7 @@ def _change(c):
 
 
 COMPARED = {"messages": "Two failures count as the same when exit status, failed tests and error messages agree.",
-            "names": "Two failures count as the same when exit status, failed tests and kinds of errors agree; the messages differ from run to run or with every change, so they were not compared.",
+            "names": "Two failures count as the same when exit status, failed tests and kinds of errors agree; the messages move with the random numbers, so they were not compared.",
             "part": "THESE GIVE ONLY SOME OF THE FAILURES of the failing side, with the same messages, and no other failure. The others have causes of their own, "
                     "which were not found: all of them together were too many for the runs. Run it again with one failing test.",
             "status": "The output names no failed test and no error that this tool knows, so ONLY THE EXIT STATUS was compared: this may be another failure than yours."}
@@ -106,9 +109,18 @@ def flipped(r):
         "one change" if n == 1 else "%d changes together" % n, r["of_files"], r["of_settings"], r["runs"], r["host_s"])]
     out += [_change(c) for c in r["changes"]]
     out.append(COMPARED[r["compared"]])
+    if r["compared"] == "messages" and r["vague"]:
+        out[-1] = "Two failures count as the same when exit status, failed tests and messages agree, BUT THE MESSAGES DO NOT TELL THIS FAILURE FROM OTHERS:"
+        out += ["  " + v for v in r["vague"]] + ["  A change that is not listed may be the bug, or a part of it."]
+    if r["wording"]:
+        out.append("Needed only for the wording: without these the failure is the same but for numbers, versions or names of tests in its messages:")
+        for c in r["wording"]:
+            lines = [x for x in c.get("diff", "").split("\n")[2:] if x[:1] in ("+", "-")]
+            out += ["  %s%s" % (c["name"], ", %d of its %d changed blocks" % (c["blocks"], c["of_blocks"]) if c.get("blocks") else "")]
+            out += ["    " + x[:200] for x in lines[:SHOWN]] + (["    and %d more lines" % (len(lines) - SHOWN)] if len(lines) > SHOWN else [])
     if r["whole"]:
-        out.append("NOTHING WAS NARROWED DOWN: no part of the difference gives this failure alone, so this is all of it and not a cause that was found.")
-    out.append("Minimal: without any one of these (files, settings, blocks of lines) this failure does not appear. A smaller set of other changes may exist." if r["minimal"] else
+        out.append("All of these changes together: that is the whole difference. No part of it gives this failure, so nothing was narrowed down.")
+    out.append("Minimal: without any one of these (files, settings, blocks of lines) this failure does not appear%s. A smaller set of other changes may exist." % (", word for word" if r["wording"] else "") if r["minimal"] else
                "NOT minimal: the runs were used up; this set fails, a smaller one may too.")
     if r["undo_passes"]:
         out.append("The failing side without them passes.")
@@ -151,7 +163,8 @@ def probed(r):
             line = "%s is not to blame: the verdict moved for some values (%s), but that holds under only %d of %d other seeds, so it is chance" % (
                 a["name"], _values(a["fails"] if b.exit_code == 0 else a["passes"]), a.get("holds", 0), a.get("of_seeds", 0))
         else:
-            line = "%s does not matter for the %d values tried" % (a["name"], len(a["fails"] + a["passes"]))
+            tried = len(a["fails"] + a["passes"]) - 1           # without the given one
+            line = "%s does not matter for the %d other value%s tried" % (a["name"], tried, "" if tried == 1 else "s") if tried > 0 else "%s: no other value was tried" % a["name"]
         out.append(line)
         if a.get("between"):
             out.append("  the verdict changes when the guest starts between %s and %s UTC; the whole run takes %.0f guest seconds, so the moment the "

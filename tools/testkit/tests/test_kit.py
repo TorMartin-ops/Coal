@@ -81,6 +81,13 @@ class Slots(SlotDir):
         self.assertTrue(slots.status()[s.index]["overdue"])
         s.release()
 
+    def test_a_waiter_is_told_once(self):
+        a, b, told = slots.acquire(), slots.acquire(), []
+        c = slots.acquire(waiting=lambda: (told.append(1), a.release(), b.release()))
+        c.release()
+        slots.acquire(waiting=lambda: told.append(2)).release()
+        self.assertEqual(told, [1])
+
     def test_two_slots_then_queue(self):
         a, b = slots.acquire(), slots.acquire()
         self.assertEqual({a.index, b.index}, {0, 1})

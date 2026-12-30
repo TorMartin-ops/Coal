@@ -97,9 +97,9 @@ def _declare(slot, label, lease_s):
     return slot
 
 
-def acquire(label="", lease_s=DEFAULT_LEASE_S):
+def acquire(label="", lease_s=DEFAULT_LEASE_S, waiting=None):
     """Blocks until a slot is free and returns it. `label` is only for diagnostics; `lease_s` is the longest the
-    holder intends to keep the slot (`coaltest --slots` reports a holder past it)."""
+    holder intends to keep the slot (`coaltest --slots` reports a holder past it). waiting(): called once when no slot is free, before the wait."""
     if HELD_ENV in os.environ:
         return _Inherited()
     start = time.monotonic()
@@ -115,6 +115,8 @@ def acquire(label="", lease_s=DEFAULT_LEASE_S):
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
                     raise
                 fds.append(fd)
+        if waiting:
+            waiting()
         fcntl.flock(fds[0], fcntl.LOCK_EX)       # every slot is busy: queue on slot 0
         return _declare(Slot(fds.pop(0), 0, time.monotonic() - start), label, lease_s)
     finally:

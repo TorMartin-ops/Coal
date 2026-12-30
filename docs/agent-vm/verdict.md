@@ -20,12 +20,29 @@ changed block of four that broke the test.
 
 ## Use
 
+These lines run as they stand, from the top of a checkout of Coal that has been built. They make a small project first; with your own, `$coal` is the path of `tools/coal`
+in your checkout of Coal, and you stand in your project.
+
 ```sh
-# "fails on the old code, passes on the new": the new test is put on the old tree too
-tools/coal verdict --base .@main --tree . --overlay tests/test_cart.py -o ../cart.json 'python3 -m pytest -q'
-tools/coal verify ../cart.json --base .@main --tree .               # exit status 0: same, 1: different, 2: cannot be checked here
-tools/coal why --fails . --passes .@main 'python3 -m pytest -q'  # a minimal change that flips it
-tools/coal why --fails . --try-env TZ=Asia/Tokyo 'python3 -m pytest -q tests/test_day.py'      # one tree: which setting matters?
+coal=$PWD/tools/coal
+shop=$(mktemp -d)/shop && mkdir -p "$shop/tests" && cd "$shop" && git init -q -b main
+printf 'def total(xs):\n    return sum(xs[1:])\n' >cart.py
+printf 'import datetime\n\n\ndef test_day():\n    assert datetime.datetime.now().hour < 23\n' >tests/test_day.py
+git add -A && git -c user.name=me -c user.email=me@example.org commit -qm 'old code'
+printf 'def total(xs):\n    return sum(xs)\n' >cart.py
+printf 'import cart\n\n\ndef test_total():\n    assert cart.total([3, 4]) == 7\n' >tests/test_cart.py
+
+# "fails on the old code, passes on the new": the new test is put on the old tree too. The receipt lies outside of the tree.
+$coal verdict --base .@main --tree . --overlay tests/test_cart.py -o ../cart.json 'python3 -m pytest -q'
+$coal verify ../cart.json --base .@main --tree .                 # exit status 0: same, 1: different, 2: cannot be checked here
+
+# something breaks after a good commit: a minimal change that flips the verdict
+git add -A && git -c user.name=me -c user.email=me@example.org commit -qm 'new code'
+printf 'def total(xs):\n    return sum(xs) - 1\n' >cart.py
+$coal why --fails . --passes .@main 'python3 -m pytest -q'
+
+# one tree: which seed, start time or variable matters?
+$coal why --fails . --try-seed 2 --try-clock 2026-01-01T23:30:00 --try-env TZ=Asia/Tokyo 'python3 -m pytest -q tests/test_day.py'
 ```
 
 `tools/coal` needs Python 3.9+, QEMU, `e2fsprogs` and a build of Coal; no MCP client. An agent calls `coal_verdict`, `coal_verify` and
@@ -36,20 +53,21 @@ later, `verify` leaves that one file out and says so.
 **A tree** is a directory or `DIR@REVISION`. In a git repository it is the files that git does not ignore; elsewhere it is every file. The hash covers paths, contents,
 links and the executable bit, not times or owners. At most 256 MiB, and it must fit into the image: the `python` image has room for about 50 MiB and about 11,000 files.
 
-**Left out**, and named in the answer (`LEFT OUT of tree: ...`): submodules, other repositories inside the tree, links that leave it, files that a sparse checkout lacks, and
+**Left out**, and named in the answer (`LEFT OUT of tree: ...`): submodules, other repositories inside the tree, links that leave it, files that a sparse checkout lacks, empty directories (named only where the directory is no repository, since git does not know them), and
 files that look like secrets (the filter of [context.md](context.md): `credentials.*`, `*.pem`, `token` and so on). On the command line that filter spares
 files that git tracks, since they are part of the source; the MCP tools withhold those too, and the receipt says which rule was used (`secrets_filter`). In a directory
 that is no repository nothing is tracked, so the filter applies to every file. The receipt holds
-the number of files left out and a hash of their *names*, not of their contents. So `SAME` says nothing about the contents of a file that was left out.
+the number of files left out and a hash of their *names*, not of their contents. So `SAME` says nothing about the contents of a file that was left out, and its first line says so when there is one.
 Files that git ignores are named in the answer but not counted in the receipt, since they are the business of each machine: when the test needs one (a generated
 `_version.py`), it fails here. Caches (`__pycache__`, `*.pyc`, `.pytest_cache`) are dropped without a word unless git tracks them.
 
 A directory is read as it lies on the disk. With `.gitattributes eol=crlf`, `core.autocrlf` or a filter (LFS) that is not what the commit holds, and `DIR` and `DIR@REV` have
-different hashes. In a sparse checkout they differ too. Use `DIR@REV` on both sides then.
+different hashes. In a sparse checkout they differ too. Use `DIR@REV` on both sides then. With `core.fileMode=false` or `core.symlinks=false` (checkouts on Windows or FAT) the modes and links of
+tracked files are taken from git's index.
 
 **The guest** has one CPU, a RAM root, no network, no disk and no input. The tree lies in `/tree`, and the command runs there as root under `/bin/sh`.
 `--image python` (the default) has Python 3.12, pytest 8.3.4 and Coal's shell and tools; `--image base` has only the latter. Both are kept in `~/.cache/coal-verdict` under the hash of what they are made from. One guest runs at a time: a run waits for other Coal guests of the
-same user, and the answer gives that waiting apart from the seconds of the run.
+same user, prints a line on stderr when it does, and gives that waiting apart from the seconds of the run. The queue is not fair: beside a long test run a run of 7 s once waited 398 s.
 
 ## Why the bits are the same
 
@@ -99,14 +117,22 @@ The command in a receipt comes from somebody else and runs in your guest, withou
 is delta debugging (Zeller's `ddmin`): first over changed files and settings, then over the changed blocks of lines in the files that remain. It answers with
 a set that makes the passing side fail *in the same way*, and of which nothing can be left out. That is minimal, not always the smallest that exists.
 
-"In the same way" is decided from the output, because exit status 1 means nearly anything: the exit status, the failed tests and the error messages must agree (pytest, unittest, Python
-exceptions, `not ok`, Go's `--- FAIL`, compiler errors; addresses are removed). So half of a renaming, which fails with an `AttributeError` of its own, is not taken for the failure. The fallbacks are stated in the answer:
+"In the same way" is decided from the output, because exit status 1 means nearly anything: the exit status, the failed tests and all of their messages must agree (pytest, unittest, Python
+tracebacks, compiler errors; from TAP and Go only the names of the tests; addresses are removed). So half of a renaming, which fails with an `AttributeError` of its own, is not taken for the failure.
 
-- messages that change with the seed or with every change: only the names of the failed tests and the kinds of errors are compared;
-- an output without any such line: only the exit status is compared, and the answer begins with `UNCERTAIN`;
-- several tests fail and the runs are used up, or nothing gets smaller: every change that is left is tried alone, and the first one that gives *some* of the failures and no other is the answer. It begins with
-  `UNCERTAIN (gives only some of the failures ...)`. A quarter of the runs (100 by default) is kept for this. To find the other causes, run it again with one failing test;
-- no part of the difference gives this failure: `NOTHING WAS NARROWED DOWN`, and all of it is listed.
+**An answer without `UNCERTAIN` needs evidence**: a complete message for every failed test that tells this failure from another one. Otherwise the answer begins with `UNCERTAIN` and the reason:
+
+- a message is missing (`--tb=no`), cut (pytest's summary line when that is all there is) or hides the values: `AssertionError` alone, `False is not true`, `assert None`. Two bugs then look the same.
+  Where the output shows the source line of a bare message, it is compared too. A bare `ValueError` counts as evidence when the traceback goes through the same source lines, since a `raise` says which one it is;
+- a number in a message moves with the random numbers (every search runs the failing side under a second seed): the messages of that test are compared without numbers, and count as evidence only when a line
+  that stays names an error. When more than numbers moves, only the names of the failed tests and the kinds of errors are compared;
+- the output has no message at all: only the exit status is compared;
+- several tests fail and the runs are used up, or nothing gets smaller: every change that is left is tried alone, and the first one that gives *some* of the failures and no other is the answer
+  (`gives only some of the failures`). A quarter of the runs (100 by default) is kept for this. To find the other causes, run it again with one failing test;
+- some of the changes are needed only for the wording. When a message holds a version, a line number or the name of a test, a harmless change of these belongs to "the same message". So an answer of several changes is
+  searched once more with numbers and test names removed from the messages (not from assertions, whose numbers are the values), and those that are then not needed are named.
+
+When every change is needed, the answer is `All of these changes together`: right, but nothing was narrowed down.
 
 Two more questions are asked at the end: does the failing side pass *without* the set, and does the answer hold under three other seeds? If not, or if the runs were used up, the answer begins with
 `UNCERTAIN` and the reason. The last lines of both failures are printed one after the other: **compare them**. The answer is a set of changes that is enough

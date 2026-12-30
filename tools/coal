@@ -42,6 +42,10 @@ def case(a):
     return verdict.Case(a.command, a.seed, a.clock, dict(a.env), a.memory_mb, a.timeout_s).check()
 
 
+def waiting():
+    print(cause.WAITING, file=sys.stderr, flush=True)
+
+
 def receipt_goes_to(a, *trees_used):
     """The path for a receipt (None: a new file in the receipt directory). Checked before anything runs."""
     path = getattr(a, "output", None)
@@ -53,13 +57,14 @@ def do_verdict(a):
     if a.overlay and not a.base:
         raise ToolError("--overlay needs --base")
     path = receipt_goes_to(a, a.tree, a.base)
-    g, c, tree = guest(a), case(a), trees.read(a.tree)
+    c, tree = case(a), trees.read(a.tree)
+    g = guest(a)
     sides, overlay = [("tree", tree)], []
     if a.base:
         base = trees.read(a.base)
         overlay = verdict.used_overlay(base, tree, a.overlay)
         sides.insert(0, ("base", verdict.with_overlay(base, tree, overlay)))
-    runs = [(name, side, verdict.run(g, side, c)) for name, side in sides]
+    runs = [(name, side, verdict.run(g, side, c, waiting)) for name, side in sides]
     print(verdict_text.verdict(c, [(name, o) for name, _, o in runs], sides))
     path = verdict.save(verdict.make_receipt(g, c, [(side, o) for _, side, o in runs], overlay), path)
     print("receipt: %s (%d bytes)" % (path, os.path.getsize(path)))
@@ -75,14 +80,17 @@ def do_verify(a):
         path = verdict.inside(a.receipt, spec)
         if tree.pop(path, None):                            # a receipt cannot be part of the tree whose hash is in it
             print("note: %s is the receipt itself, and does not count as a file of the %s" % (path, name))
-    v = verdict.verify(r, guest(a, r["guest"]["image"]), sides[-1][1], sides[0][1] if a.base else None)
+    v = verdict.verify(r, guest(a, r["guest"]["image"]), sides[-1][1], sides[0][1] if a.base else None, waiting)
     print(verdict_text.verified(v, sides))
     return {True: 0, False: 1, None: 2}[v["same"]]
 
 
 def do_why(a):
     receipt_goes_to(a, a.fails, a.passes)
-    g, c = guest(a), case(a)
+    c = case(a)
+    seeds, clocks = a.try_seed or tuple(range(1, 11)), a.try_clock or cause.CLOCKS
+    cause.check_values(seeds, clocks, ("--try-seed", "--try-clock"))
+    g = guest(a)
     say = (lambda text: print(text, file=sys.stderr, flush=True)) if not a.quiet else None
     failing, passing = trees.read(a.fails), trees.read(a.passes) if a.passes else None
     for line in verdict_text.left_out([("the failing side", failing)] + ([("the passing side", passing)] if a.passes else [])):
@@ -95,7 +103,7 @@ def do_why(a):
         env = {}
         for name, value in a.try_env:
             env.setdefault(name, []).append(value)
-        r = cause.probe(g, failing, c, a.try_seed or tuple(range(1, 11)), a.try_clock or cause.CLOCKS, env, a.max_runs, say)
+        r = cause.probe(g, failing, c, seeds, clocks, env, a.max_runs, say)
         print(verdict_text.probed(r))
         sides = [(s.tree, o, s.case) for s, o in zip(r["pair"], r["outcomes"])] if r["pair"] else []
     for word, (tree, outcome, c) in zip(("failing", "passing"), sides):
@@ -135,6 +143,9 @@ def main():
     p.add_argument("--max-runs", type=int, default=cause.MAX_RUNS)
     p.add_argument("--quiet", action="store_true", help="no line per run on stderr")
     a = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):                 # a terminal that is not UTF-8 is no reason to lose an answer
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # by an exception, so that the guest and its files go away
     try:
         return {"verdict": do_verdict, "verify": do_verify, "why": do_why}[a.what](a)
@@ -144,6 +155,9 @@ def main():
     except KeyboardInterrupt:
         print("coal: interrupted", file=sys.stderr)
         return 130
+    except BrokenPipeError:                                 # `coal ... | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 2
     except Exception:                                       # noqa: BLE001 - status 1 is an answer ("different"), a crash is none
         traceback.print_exc()
         print("coal: this is a bug in coal, not an answer", file=sys.stderr)

@@ -7,6 +7,7 @@ The tree goes into the RAM root before power-on. There is no recording, no netwo
 instructions (QEMU TCG with -icount), and the random numbers come from a seed. So the same inputs give the same bits; that is QEMU's
 doing, and it holds for another kernel too: a Guest is a kernel, an image and a command line (see guest_from_file).
 A receipt is a claim, not a proof: verify() takes nothing from it but names, and runs the command on the checker's own files."""
+import datetime
 import fcntl
 import hashlib
 import json
@@ -246,6 +247,24 @@ def _into_cpio(image, files, out):
 # --- one run ------------------------------------------------------------------------------------------------------------
 
 
+SEEDS = (0, 1 << 31)
+
+
+def bad_number(name, v, lo, hi):
+    """What is wrong with a whole number, or None."""
+    return None if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else "%s (a whole number from %d to %d, not %s)" % (name, lo, hi, json.dumps(v, default=str)[:40])
+
+
+def bad_clock(name, v):
+    """What is wrong with a start time, or None. The 30th of February has the right form and is none."""
+    try:
+        if isinstance(v, str) and CLOCK_FORM.fullmatch(v) and datetime.datetime.fromisoformat(v):
+            return None
+    except ValueError:
+        pass
+    return "%s (a time that exists, in UTC and without a zone, like %s, not %s)" % (name, CLOCK, json.dumps(v, default=str)[:40])
+
+
 def _is_text(v):
     """A string that can go into a UTF-8 file and a shell script."""
     try:
@@ -265,12 +284,10 @@ class Case:
     timeout_s: int = 600                # guest seconds: 15.6 million instructions each
 
     def check(self):
-        def number(v, lo, hi):
-            return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
-        bad = [] if _is_text(self.command) and self.command.strip() else ["command"]
-        bad += [n for n, lo, hi in (("seed", 0, 1 << 31), ("memory_mb", 64, 2048), ("timeout_s", 1, 7200)) if not number(getattr(self, n), lo, hi)]
-        if not isinstance(self.clock, str) or not CLOCK_FORM.fullmatch(self.clock):
-            bad.append("clock (like %s, UTC)" % CLOCK)
+        """ToolError that names every unusable field and says what is allowed."""
+        bad = [] if _is_text(self.command) and self.command.strip() else ["command (text that is not empty)"]
+        bad += filter(None, [bad_number("seed", self.seed, *SEEDS), bad_number("memory_mb", self.memory_mb, 64, 2048), bad_number("timeout_s", self.timeout_s, 1, 7200),
+                             bad_clock("clock", self.clock)])
         if not isinstance(self.env, dict) or not all(isinstance(k, str) and ENV_NAME.fullmatch(k) and _is_text(v) for k, v in self.env.items()):
             bad.append("env (names to strings)")
         if bad:
@@ -319,8 +336,9 @@ def args_sha256(guest, case):
     return _sha(json.dumps([args, case.script()]).encode())
 
 
-def run(guest, tree, case):
-    """The command's verdict on the tree. NoVerdict when there is none (the guest crashed or hung)."""
+def run(guest, tree, case, waiting=None):
+    """The command's verdict on the tree. NoVerdict when there is none (the guest crashed or hung). waiting(): called when another guest has
+    the slot, before the wait."""
     case.check()
     qemu = recorder._qemu()
     t0 = time.monotonic()
@@ -338,7 +356,7 @@ def run(guest, tree, case):
             with open(guest.init, "rb") as f:
                 files["/coal-init"] = ("x", f.read())
             _into_cpio(guest.image, files, image)
-        with qemu.slots.acquire("verdict") as slot:
+        with qemu.slots.acquire("verdict", waiting=waiting) as slot:
             waited = slot.waited
             r = qemu.run_guest(_spec(qemu, guest, case, key), guest.kernel, image, case.seed, workdir=work, ram_root=True, slot=slot)
     finally:
@@ -516,7 +534,7 @@ def differs(name, claimed, seen):
     return "%s: the receipt says %s, here it is %s" % (name, short(claimed), short(seen))
 
 
-def verify(r, guest, tree, base=None):
+def verify(r, guest, tree, base=None, waiting=None):
     """Runs a receipt that check_form has passed on the checker's own guest and trees. {"same": True | False | None, "differences": [...],
     "unchecked": [...], "notes": [...], "runs": [Outcome], "receipt": r}. None: it could not be checked here (another kernel, image, QEMU
     or e2fsprogs). `unchecked`: claims about the author's machine that are not true here and that no run can confirm."""
@@ -533,7 +551,7 @@ def verify(r, guest, tree, base=None):
         return out
     out["unchecked"] = machine("qemu", "e2fsprogs", "built_with")
     if len(r["runs"]) == 2 and base is None:
-        raise ToolError("this receipt compares two trees: give the older one with --base DIR (or DIR@REV)")
+        raise ToolError("this receipt compares two trees: name the older one too (base_tree; on the command line --base DIR or DIR@REV)")
     if len(r["runs"]) == 1 and base is not None:
         raise ToolError("this receipt is about one tree: leave the older one out")
     if r["guest"]["args_sha256"] != args_sha256(guest, case):
@@ -557,7 +575,7 @@ def verify(r, guest, tree, base=None):
             out["notes"].append("this check withholds files that look like secrets even when git tracks them, and the author's did not: `tools/coal verify` reads them")
         return out
     for i, (side, claim) in enumerate(zip(sides, r["runs"])):
-        o = run(guest, side, case)
+        o = run(guest, side, case, waiting)
         out["runs"].append(o)
         seen = o.claims()
         wrong = [k for k in seen if claim[k] != seen[k]]

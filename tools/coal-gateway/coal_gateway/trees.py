@@ -100,10 +100,10 @@ def _from_commit(top, rev, roots):
 
 
 def _listed(top, left_out):
-    """What git says about a working tree: (paths to read, the tracked ones among them, ignored paths)."""
+    """What git says about a working tree: (paths to read, the tracked ones among them with the kind that git knows, ignored paths)."""
     def ls(*args):
         return [os.fsdecode(p) for p in _need(_git(top, "ls-files", "-z", *args), top).split(b"\0") if p]
-    tracked = set()
+    tracked = {}
     for row in ls("-t", "-s"):
         meta, path = row.split("\t", 1)
         tag, mode = meta.split()[:2]
@@ -112,7 +112,7 @@ def _listed(top, left_out):
         elif tag == "S" and not os.path.lexists(os.path.join(top, path)):
             left_out[path] = "not checked out (sparse checkout)"
         else:
-            tracked.add(path)
+            tracked[path] = KINDS[mode]
     paths = set(tracked)
     for path in ls("-o", "--exclude-standard"):
         if path.endswith("/"):
@@ -130,6 +130,8 @@ def _walked(top, left_out):
         raise ToolError("cannot read all of %s: %s" % (top, e))
     for root, dirs, files in os.walk(top, onerror=fail):
         rel = os.path.relpath(root, top)
+        if not dirs and not files and rel != ".":
+            left_out[rel] = "empty directory"
         for name in list(dirs):
             path = name if rel == "." else os.path.join(rel, name)
             why = None if _cached(path) else context.denied(path, True)
@@ -144,9 +146,11 @@ def _walked(top, left_out):
 
 
 def _from_directory(top, secrets):
-    left_out, tracked, ignored = {}, set(), []
+    left_out, tracked, ignored, no_modes, no_links = {}, {}, [], False, False
     if _is_repository(top):
         paths, tracked, ignored = _listed(top, left_out)
+        # A file system without executable bits or links (Windows, FAT): git takes them from the index then, and calls the tree clean.
+        no_modes, no_links = (_git(top, "config", "--type=bool", key).stdout.strip() == b"false" for key in ("core.fileMode", "core.symlinks"))
     else:
         paths = _walked(top, left_out)
     files, total = {}, 0
@@ -165,7 +169,10 @@ def _from_directory(top, secrets):
                 if total > MAX_BYTES:
                     raise ToolError("the tree holds more than %d MiB" % (MAX_BYTES >> 20))
                 with open(full, "rb") as f:
-                    files[path] = ("x" if st.st_mode & 0o100 else "f", f.read())
+                    kind, known = "x" if st.st_mode & 0o100 else "f", tracked.get(path)
+                    if no_links and known == "l" or no_modes and known in ("x", "f"):
+                        kind = known
+                    files[path] = (kind, f.read())
         except FileNotFoundError:
             continue                                    # tracked by git, deleted in the working tree
         except OSError as e:
@@ -198,12 +205,12 @@ def read(spec, roots=None, secrets=None):
 def digest(tree):
     """Fields end with a zero byte, which no path can hold: a line feed in a name cannot make two trees look alike."""
     h = hashlib.sha256()
-    for path, (kind, data) in sorted(tree.items()):
-        h.update(("%s %s %s\0" % (kind, hashlib.sha256(data).hexdigest(), path)).encode("utf-8", "surrogateescape"))
+    for path, (kind, data) in sorted((os.fsencode(path), entry) for path, entry in tree.items()):          # its bytes on the disk, whatever the locale
+        h.update(("%s %s " % (kind, hashlib.sha256(data).hexdigest())).encode() + path + b"\0")
     return h.hexdigest()
 
 
 def left_out_claims(tree):
     """What a receipt says about the files that were left out: how many, and a hash of their names, "" for none (not of their contents: they may be secrets)."""
-    names = sorted(getattr(tree, "left_out", {}))
-    return {"left_out": len(names), "left_out_sha256": names and hashlib.sha256("".join(n + "\0" for n in names).encode("utf-8", "surrogateescape")).hexdigest() or ""}
+    names = sorted(os.fsencode(n) for n in getattr(tree, "left_out", {}))
+    return {"left_out": len(names), "left_out_sha256": names and hashlib.sha256(b"".join(n + b"\0" for n in names)).hexdigest() or ""}

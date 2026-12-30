@@ -17,7 +17,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-from coal_gateway import cause, tools, trees, verdict, verdict_text  # noqa: E402
+from coal_gateway import cause, failure, tools, trees, verdict, verdict_text  # noqa: E402
 from coal_gateway.errors import ToolError  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "init.defaultBranch=main"]
@@ -103,13 +103,41 @@ class Trees(unittest.TestCase):
         self.assertEqual(trees.read(self.top).left_out, {"sub": "submodule", "far/y": "not checked out (sparse checkout)"})
         self.assertEqual(trees.read(self.top + "@HEAD").left_out, {"sub": "submodule"})
 
+    def test_a_name_has_the_same_hash_in_every_locale(self):
+        self.put({"d\u00e6/\u00f8.txt": "1\n", "z": "2\n"})
+        script = "import sys; sys.path.insert(0, %r); from coal_gateway import trees; t = trees.read(%r); print(trees.digest(t), len(t))" % (os.path.join(HERE, ".."), self.top)
+        seen = {subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=dict(os.environ, **env)).stdout
+                for env in ({}, {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})}
+        self.assertEqual(seen, {"%s 2\n" % trees.digest(trees.read(self.top))})
+        latin = {p.encode().decode("latin-1"): v for p, v in trees.read(self.top).items()}                # what a Latin-1 locale makes of the names
+        with mock.patch.object(trees.os, "fsencode", side_effect=lambda p: p.encode("latin-1")):
+            self.assertEqual(trees.digest(latin) + " 2\n", next(iter(seen)))
+
+    def test_git_knows_the_modes_that_the_disk_does_not(self):
+        self.put({"run": "#!/bin/sh\n", "a": "1\n"})
+        os.chmod(os.path.join(self.top, "run"), 0o755)
+        os.symlink("a", os.path.join(self.top, "link"))
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x")
+        want = trees.read(self.top + "@HEAD")
+        os.chmod(os.path.join(self.top, "run"), 0o644)                      # a checkout on Windows
+        os.unlink(os.path.join(self.top, "link"))
+        with open(os.path.join(self.top, "link"), "w") as f:
+            f.write("a")
+        self.assertNotEqual(trees.read(self.top), want)
+        self.git("config", "core.fileMode", "false")
+        self.git("config", "core.symlinks", "false")
+        self.assertEqual(trees.read(self.top), want)
+
     def test_a_plain_directory(self):
         self.put({"a.py": "1\n", ".ssh/id": "x", "keys/a.key": "x", "__pycache__/a.pyc": "x", "d/b.py": "2\n"})
+        os.makedirs(os.path.join(self.top, "data", "empty"))
         os.symlink("d", os.path.join(self.top, "link"))
         os.symlink("..", os.path.join(self.top, "up"))
         tree = trees.read(self.top)
         self.assertEqual(sorted(tree), ["a.py", "d/b.py", "link"])
-        self.assertEqual(tree.left_out, {".ssh": "secret directory .ssh", "keys/a.key": "secret file pattern *.key", "up": "link that leaves the tree"})
+        self.assertEqual(tree.left_out, {".ssh": "secret directory .ssh", "data/empty": "empty directory", "keys/a.key": "secret file pattern *.key", "up": "link that leaves the tree"})
 
     def test_refused(self):
         self.put({"a.py": "1\n"})
@@ -262,7 +290,7 @@ class Causes(unittest.TestCase):
     def search(self, fails, bad, good, bad_case=None, **kw):
         case = verdict.Case("t")
 
-        def outcome(guest, tree, c):
+        def outcome(guest, tree, c, waiting=None):
             r = fails(tree, c)
             code, output = r if isinstance(r, tuple) else (int(r), "ValueError: it is broken" if r else "")
             return verdict.Outcome(code, False, output, 0)
@@ -315,7 +343,7 @@ class Causes(unittest.TestCase):
 
     def test_two_causes_are_both_named(self):
         def fails(t, c):
-            bad = ["FAILED t::%s - AssertionError" % n for n in "ab" if t[n][1] == b"2"]
+            bad = ["FAILED t::%s - assert 1 == 2" % n for n in "ab" if t[n][1] == b"2"]
             return int(bool(bad)), "\n".join(bad)
         r = self.search(fails, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
         self.assertEqual(([c["name"] for c in r["changes"]], r["doubts"]), (["a", "b"], []))
@@ -325,13 +353,13 @@ class Causes(unittest.TestCase):
             draw = hashlib.sha256(repr((sorted(t.items()), c.seed)).encode()).hexdigest()[:4]
             return t["b"][1] == b"2", "FAILED t::x - assert %s\nKeyError: %s" % (draw, draw)
         r = self.search(lambda t, c: (int(fails(t, c)[0]), fails(t, c)[1]), {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
-        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", []))
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", ["messages were not compared"]))
 
         def steady(t, c):                               # the seed leaves the message alone, a change does not
             draw = hashlib.sha256(repr(sorted(t.items())).encode()).hexdigest()[:4]
             return int(t["b"][1] == b"2"), "KeyError: " + draw
         r = self.search(steady, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
-        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"]), (["b"], "names", []))
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["whole"]), (["a", "b", "c"], "messages", True))
 
     def test_some_of_many_failures(self):
         """Two files that only work together hold a cause for every test. All causes are too many for the runs; one of them is an answer."""
@@ -354,8 +382,8 @@ class Causes(unittest.TestCase):
             n = sum(v[1] == b"2" for v in t.values())
             return int(n > 0), {0: "", 3: "KeyError: 'all'"}.get(n, "NameError: half")
         r = self.search(fails, {n: ("f", b"2") for n in "abc"}, {n: ("f", b"1") for n in "abc"})
-        self.assertEqual((len(r["changes"]), r["whole"], r["doubts"]), (3, True, ["no part of the changes gives this failure"]))
-        self.assertRegex(verdict_text.flipped(r), "\\AUNCERTAIN(.|\n)*NOTHING WAS NARROWED DOWN")
+        self.assertEqual((len(r["changes"]), r["whole"], r["doubts"]), (3, True, []))
+        self.assertRegex(verdict_text.flipped(r), "\\AThe verdict flips with 3 changes together(.|\n)*nothing was narrowed down")
 
     def test_an_output_that_says_nothing(self):
         r = self.search(lambda t, c: (int(t["b"][1] == b"2"), "oops"), {n: ("f", b"2") for n in "ab"}, {n: ("f", b"1") for n in "ab"})
@@ -370,16 +398,87 @@ class Causes(unittest.TestCase):
         r = self.search(fails, {n: ("f", b"2") for n in "ab"}, {n: ("f", b"1") for n in "ab"})
         self.assertEqual([c["name"] for c in r["changes"]], ["b"])
 
+    def switch(self, outputs, **kw):
+        """Two files changed: the switch alone gives another failure (outputs[0]) than both together (outputs[1])."""
+        def fails(t, c):
+            a, b = (t[n][1] == b"2" for n in ("cfg", "kinds"))
+            return (1, outputs[b]) if a else (0, "1 passed")
+        return self.search(fails, {n: ("f", b"2") for n in ("cfg", "kinds")}, {n: ("f", b"1") for n in ("cfg", "kinds")}, **kw)
+
+    def test_the_right_answer_or_uncertain(self):
+        name = "test_k.py::test_the_invoice_total_is_right_for_a_customer_with_an_address_in_another_country"
+        title, end = "_ %s _" % name.split("::")[1], "=== short test summary info ===\nFAILED %s\n1 failed in 0.01s" % name
+        plain = ["=== FAILURES ===\n%s\n\n>       assert rate() == 25\nE       AssertionError: assert %s == 25\nE        +  where 9 = rate()\n\ntest_k.py:3: AssertionError\n%s" % (title, v, end) for v in ("None", "52")]
+        failed = ["=== FAILURES ===\n%s\n\n>       pytest.fail(x)\nE       Failed: %s\n\ntest_k.py:3: Failed\n%s" % (title, v, end) for v in ("unknown kind", "the rate is 52")]
+        line = ["=== FAILURES ===\nE   AssertionError: assert %s == 25\n     +  where 9 = rate()\n/tree/test_k.py:3: AssertionError: assert %s == 25\n%s" % (v, v, end) for v in ("None", "52")]
+        trace = 'Traceback (most recent call last):\n  File "/tree/check.py", line 4, in <module>\n    assert rate(MODE) %s\n           ^^^^^^^^^^^^^^^\nAssertionError'
+        flag = "F\n" + "=" * 70 + "\nFAIL: test_vat (t.P.test_vat)\n" + "-" * 70 + '\nTraceback (most recent call last):\n  File "/tree/t.py", line 5, in test_vat\n    self.assertTrue(right())\nAssertionError: False is not true\n\n' + "-" * 70 + "\nRan 1 test in 0.001s\n\nFAILED (failures=1)"
+        for case, outputs, files, doubt in (("plain", plain, 2, None), ("failed", failed, 2, None), ("--tb=line", line, 2, None), ("--tb=no", [end, end], 1, "no message"),
+                                            ("script", [trace % "> 0", trace % "== 25"], 2, "hides the values"), ("flag", [flag, flag], 1, "hides the values (AssertionError: False is not true)")):
+            with self.subTest(case):
+                r = self.switch(outputs)
+                text = verdict_text.flipped(r)
+                self.assertEqual(len(r["changes"]), files, text)
+                self.assertEqual(text.startswith("UNCERTAIN"), doubt is not None, text)
+                self.assertIn(doubt or "All of these changes together", text)
+                self.assertNotIn("differ from run to run", text)
+
+    def test_what_a_message_must_say(self):
+        def why(message, code="raise ValueError()", other=None):
+            def out(line):
+                return "=== FAILURES ===\n___ t ___\n>   %s\nE   %s\n=== short test summary info ===\nFAILED a.py::t" % (line, message)
+            return failure.vague(out(code), out(other or code))
+        for message in ("Failed: no", "assert 1 == 2", "KeyError: 'x'", "TypeError: f() takes 1 argument", "ValueError", "AssertionError: 'a' != 'b'", "assert None == 25", "StopIteration"):
+            self.assertEqual(why(message), [], message)
+        for message in ("AssertionError", "assert False", "AssertionError: assert None", "AssertionError: False is not true", "AssertionError: False is not true : the invoice", "assert not True",
+                        "AssertionError: unexpectedly None", "AssertionError: False != True", "assert [] == [1, 2...", "AssertionError: assert '' == ''"):
+            self.assertEqual(len(why(message)), 1, message)
+        self.assertIn("on another way", why("ValueError", other="raise ValueError(  )")[0])
+        self.assertIn("is cut", failure.vague("FAILED a.py::t - ValueError: the ra...")[0])
+        self.assertEqual(failure.vague("FAILED a.py::t - ValueError: the rate"), [])
+
+    def test_a_number_that_moves_with_the_seed(self):
+        """One test of two counts errors of threads. Its number is not compared, the rest is; it is evidence when a line that stays names the error."""
+        def fails(line):
+            def f(t, c):
+                if t["b"][1] == b"1":
+                    return 0, ""
+                n = 100 + c.seed % 97 + (t["a"][1] == b"2")
+                return 1, "=== FAILURES ===\n___ x ___\nE   TypeError: no\n___ y ___\nE   AssertionError: %d != 0\nE   %s\n=== short test summary info ===\nFAILED t.py::x\nFAILED t.py::y" % (n, line)
+            return f
+        sides = [{n: ("f", v) for n in "ab"} for v in (b"2", b"1")]
+        r = self.search(fails("First extra element 0: TypeError('no')"), *sides)
+        self.assertEqual(([c["name"] for c in r["changes"]], r["compared"], r["doubts"], r["holds"]), (["b"], "messages", [], 3))
+        r = self.search(fails("First extra element 0:"), *sides)
+        self.assertEqual(([c["name"] for c in r["changes"]], r["doubts"]), (["b"], ["t.py::y: its message moves with the random numbers"]))
+
+    def test_only_the_wording(self):
+        def outcome(t, c, message):
+            return (1, message) if t["bug"][1] == b"2" else (0, "")
+        new, old = ({n: ("f", v) for n in ("bug", "version", "z")} for v in (b"2", b"1"))
+        r = self.search(lambda t, c: outcome(t, c, "ShopError: shop 2.%s.0: rate 15 is too low" % t["version"][1].decode()), new, old)
+        self.assertEqual(([c["name"] for c in r["changes"]], [c["name"] for c in r["wording"]]), (["bug", "version"], ["version"]))
+        self.assertRegex(verdict_text.flipped(r), "\\AUNCERTAIN \\(some of the changes are needed only for the wording\\)(.|\n)*Needed only for the wording: .*\n  version\n    -1\n")
+        r = self.search(lambda t, c: outcome(t, c, "FAILED t.py::test_%s - assert -1 == 3" % t["version"][1].decode()), new, old)           # a renamed test
+        self.assertEqual([c["name"] for c in r["wording"]], ["version"])
+        # the numbers of an assertion are not wording: this is another failure
+        r = self.search(lambda t, c: outcome(t, c, "FAILED t.py::t - assert %s == 3" % t["version"][1].decode()), new, old)
+        self.assertEqual((len(r["changes"]), r["wording"], r["doubts"]), (2, [], []))
+
     def test_signature(self):
-        text = "x\nFAILED a.py::t - assert <A at 0x7f01> == 3\nE   NameError: name 'info'\nERROR: test_q (m.T.test_q)\nerror in a log\nFAILED (failures=2)\nERROR    root:a.py:3 log\nm.c:3:5: error: no x"
-        self.assertEqual(cause.signature(text), {"FAILED a.py::t - assert <A at 0x> == 3", "NameError: name 'info'", "ERROR: test_q (m.T.test_q)", "error: no x"})
-        self.assertEqual(cause.signature(text, False), {"a.py::t", "NameError", "ERROR: test_q (m.T.test_q)", "error: no x"})
-        self.assertEqual(cause.signature("1 passed in 0.02s"), set())
+        text = "x\nFAILED a.py::t - assert <A at 0x7f01> == 3\nE   NameError: name 'info'"
+        self.assertEqual(failure.signature(text), (("a.py::t", "assert <A at 0x> == 3"),))
+        self.assertEqual(failure.signature(text, "names"), (("a.py::t", "AssertionError"),))
+        self.assertEqual(failure.signature("1 passed in 0.02s"), ())
+        text = "--- FAIL: TestA (0.00s)\nnot ok 3 - x\nm.c:3:5: error: no x\nERROR    root:a.py:3 log\nerror in a log\nshop.RateError: too low"
+        self.assertEqual(failure.signature(text), (("", "error: no x"), ("", "shop.RateError: too low"), ("--- FAIL: TestA",), ("not ok 3 - x",)))
+        short = "=== ERRORS ===\n___ ERROR collecting tests/a.py ___\ntests/a.py:1: in <module>\n    import m\nE   ImportError: no m\n--- Captured stdout ---\nE   KeyError: 1\n=== short test summary info ===\nERROR tests/a.py"
+        self.assertEqual([(f.test, f.messages, f.code) for f in failure.read(short)], [("tests/a.py", ["ImportError: no m"], ["import m"])])
 
     def test_the_signature_stays_out_of_verdicts(self):
         a, b = verdict.Outcome(1, False, "KeyError: 1", 5), verdict.Outcome(1, False, "KeyError: 2", 5)
         self.assertEqual(a.verdict(), b.verdict())
-        with mock.patch.object(cause, "signature", side_effect=AssertionError("used")), mock.patch.object(verdict, "run", return_value=a):
+        with mock.patch.object(failure, "read", side_effect=AssertionError("used")), mock.patch.object(verdict, "run", return_value=a):
             cause.probe(None, {"a": ("f", b"")}, verdict.Case("t"), (1, 2), (), {})
 
     def test_diffs(self):
@@ -398,7 +497,7 @@ class Causes(unittest.TestCase):
         self.assertIn("passes with: 2 bytes, SHA-256", diff(("f", b"\0a"), ("f", b"\0b")))
 
     def test_the_seed_is_not_told_from_timing(self):
-        def run(guest, tree, c):
+        def run(guest, tree, c, waiting=None):
             return verdict.Outcome(int(c.seed % 2 == 0 or c.env.get("L") == "x" and c.seed == 1), False, "", 0)
         with mock.patch.object(verdict, "run", side_effect=run):
             text = verdict_text.probed(cause.probe(None, {"a": ("f", b"")}, verdict.Case("t"), (1, 2, 3), (), {"L": ["x"]}))
@@ -464,6 +563,19 @@ class CommandLine(unittest.TestCase):
                 code, out = self.coal(*args)
                 self.assertEqual(code, 2)
                 self.assertIn("inside the tree", out)
+
+    def test_unusable_values_are_named_before_anything_runs(self):
+        for args, why in ((("--clock", "2026-02-30T00:00:00"), "clock (a time that exists"), (("--seed", "-1"), "seed (a whole number from 0 to 2147483648, not -1)"),
+                          (("--memory-mb", "8"), "memory_mb (a whole number from 64 to 2048, not 8)"), (("--try-clock", "2026-02-30T00:00:00"), "--try-clock (a time that exists"),
+                          (("--try-seed", "-5"), "--try-seed (a whole number")):
+            code, out = self.coal("why", "--fails", "/x", *args, "true")
+            self.assertEqual(code, 2)
+            self.assertIn(why, out)
+        for key, value, why in (("try_seeds", "1", "must be a list"), ("try_seeds", ["2"], 'not "2"'), ("try_clocks", ["noon"], 'not "noon"'), ("try_clocks", "noon", "must be a list"),
+                                ("clock", "2026-02-30T00:00:00", "a time that exists"), ("fails_with", {"seed": "x"}, "not usable: seed")):
+            with self.subTest(key), mock.patch.object(tools, "_tree", return_value={}), mock.patch.object(verdict, "coal_guest"), mock.patch.object(verdict, "out_of_the_trees"), \
+                    self.assertRaisesRegex(ToolError, "%s.*%s" % (key, why)):
+                tools.coal_why_flipped(mock.Mock(), {"tree_fail": "x", "command": "true", key: value})
 
     def test_a_crash_is_not_the_answer_different(self):
         loader = importlib.machinery.SourceFileLoader("coal_cli", self.COAL)

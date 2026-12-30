@@ -632,7 +632,10 @@ def coal_verify(call, a):
       ["tree_fail", "command"], title="What flips a verdict", task="always")
 def coal_why_flipped(call, a):
     from . import cause, verdict, verdict_text
-    case, failing, runs = _case(a), _tree(a, "tree_fail"), _int(a, "max_runs", cause.MAX_RUNS, 2, 500)
+    case, runs = _case(a), _int(a, "max_runs", cause.MAX_RUNS, 2, 500)
+    seeds, clocks = (default if a.get(key) is None else a[key] for key, default in (("try_seeds", tuple(range(1, 11))), ("try_clocks", cause.CLOCKS)))
+    cause.check_values(seeds, clocks)
+    failing = _tree(a, "tree_fail")
     verdict.out_of_the_trees(verdict.receipt_dir(), [a["tree_fail"]])
     guest = verdict.coal_guest(call.machine.build_dir, a.get("image") or "python")
     if a.get("tree_pass") or a.get("passes_with") or a.get("fails_with"):
@@ -640,13 +643,13 @@ def coal_why_flipped(call, a):
             (failing, "fails_with"), (_tree(a, "tree_pass") if a.get("tree_pass") else failing, "passes_with"))]
         r = cause.why_flipped(guest, sides[0], sides[1], runs, cancelled=call.cancel.is_set)
         text, pairs = verdict_text.flipped(r), list(zip(sides, (r["failing"], r["passing"])))
-        data = {k: r[k] for k in ("changes", "doubts", "compared", "minimal", "undo_passes", "holds", "of_seeds", "other_failures", "runs")}
+        data = {k: r[k] for k in ("changes", "doubts", "wording", "compared", "minimal", "undo_passes", "holds", "of_seeds", "other_failures", "runs")}
         data["left_out"] = {name: side.tree.left_out for name, side in zip(("failing", "passing"), sides) if side.tree.left_out}
     else:
         env = a.get("try_env") or {}
         if not isinstance(env, dict) or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in env.values()):
             raise ToolError("try_env must map names to lists of strings")
-        r = cause.probe(guest, failing, case, tuple(a.get("try_seeds") or range(1, 11)), tuple(a.get("try_clocks") or cause.CLOCKS), env, runs,
+        r = cause.probe(guest, failing, case, tuple(seeds), tuple(clocks), env, runs,
                         cancelled=call.cancel.is_set)
         text, pairs = verdict_text.probed(r), list(zip(r["pair"], r["outcomes"])) if r["pair"] else []
         data = {"axes": r["axes"], "complete": r["complete"], "runs": r["runs"]}
@@ -665,7 +668,10 @@ def _changed(case, a, key):
     d = a.get(key) or {}
     if not isinstance(d, dict) or set(d) - {"seed", "clock", "env"}:
         raise ToolError("%s takes seed, clock and env" % key)
-    return replace(case, **dict({k: d[k] for k in ("seed", "clock") if k in d}, env=dict(case.env, **_variables(d)))).check()
+    try:
+        return replace(case, **dict({k: d[k] for k in ("seed", "clock") if k in d}, env=dict(case.env, **_variables(d)))).check()
+    except ToolError as e:
+        raise ToolError("%s: %s" % (key, e))
 
 
 @tool("coal_fork", "Start n copies of the VM (1 to 64) as it is now. Each child is the VM exactly as it was, with its "

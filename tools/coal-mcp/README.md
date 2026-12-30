@@ -62,6 +62,7 @@ managing QEMU, and `--log-dir DIR` moves the per-run JSONL logs (default `<build
 | `coal_screen` | The 80x25 VGA text screen as text (needs `coal_boot screen=true`) |
 | `coal_keys` | Type text and named keys (arrows, Enter, Ctrl-C) on the console keyboard (needs `coal_boot screen=true`) |
 | `coal_status` | Whether the VM is running |
+| `coal_verdict`, `coal_verify`, `coal_why_flipped` | Run a test command on a host source tree (under `COAL_CONTEXT_ROOTS`) in a fresh guest and get a receipt; compute a receipt again; find which change, seed, start time or variable flips the verdict ([verdict.md](../../docs/agent-vm/verdict.md)) |
 
 The server speaks MCP 2026-07-28 (stateless, `server/discover`) and the
 `initialize` handshake of 2025-11-25 and earlier.
