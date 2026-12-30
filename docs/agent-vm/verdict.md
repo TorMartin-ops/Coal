@@ -183,13 +183,13 @@ include the wait for other guests.
 |---|---|---|
 | The same case, run again and again: distinct results (output with random numbers, addresses and clocks; exit code; instruction count) | 1 in 20 runs | 1 in 10 runs |
 | The same with two busy loops on the host | 5 of 5 equal to the idle runs | not run |
-| One pytest verdict, image and boot included | 3.6 to 3.8 s | 6.5 to 6.8 s |
+| One pytest verdict, image and boot included | 3.5 to 3.8 s | 6.5 to 6.9 s |
 | Its guest instructions (failing side) | 885 M | 907 M |
 | Receipt with one verdict, with two | 1168, 1744 bytes | 1108, 1684 bytes |
-| `verify` of a receipt with two verdicts | 7.1 s | 13.5 s |
-| Which of 3 changed files breaks pytest, controls included | 14 runs, 49 s | 14 runs, 93 s |
-| A test that fails after 23:00 (3 seeds, 3 start times, a variable, search to a minute) | 20 runs, 12 s | 20 runs, 44 s |
-| A test that fails for some seeds (12 seeds, 3 start times, a variable) | 16 runs, 9 s | 19 runs, 42 s |
+| `verify` of a receipt with two verdicts | 7.1 s | 13.0 s |
+| Which of 3 changed files breaks pytest, controls included | 14 runs, 51 s | 14 runs, 93 s |
+| A test that fails after 23:00 (3 seeds, 3 start times, a variable, search to a minute) | 20 runs, 12 s | 20 runs, 46 s |
+| A test that fails for some seeds (12 seeds, 3 start times, a variable) | 16 runs, 10 s | 19 runs, 45 s |
 
 Of a verdict's time, power-on to a finished `true` is 0.25 s; the rest is Python and pytest. A snapshot after boot could save at most that, so there is none.
 All runs were on one host: the same bits on another CPU model are expected (TCG emulates its own) but **have not been tested**, and neither has another QEMU version.
@@ -200,11 +200,19 @@ All runs were on one host: the same bits on another CPU model are expected (TCG 
 |---|---|---|
 | toolz 0.11.2 -> 0.12.1, bug #387 put back, 16 changed files | the block with the bug; no doubt stated | 21 |
 | Markdown 3.5.2 / 3.6, 19 files | the changed blocks of `abbr` and `toc` that give the same four failures; `UNCERTAIN`, because the old `toc` fails in other ways without them | 62 |
-| freezegun 1.4.0 / 1.5.1, 12 files | the two lines that give the same four failures; `UNCERTAIN`, rightly: a third block is a cause of its own for one of the four tests, which the first block hides | 21 |
+| freezegun 1.4.0 / 1.5.1, 12 files | all three changed blocks of `config.py`, one behind each kind of failure; no doubt stated | 21 |
+| jmespath 1.0.0 / 1.0.1, `test_parser.py`, 7 files | the one line with `random.sample`; no doubt stated | 15 |
+| more-itertools 10.5.0 / 10.6.0, 45 tests, 16 files | 3 of 27 blocks, all of `is_sorted`; no doubt stated | 54 |
+| more-itertools, a wrong argument order put into `is_sorted` | the right block of 27; `UNCERTAIN`: the message is `False != True`, and the block belongs to a rewrite in three places | 25 |
+| parse 1.20.1 / 1.20.2, 4 files | one of two causes; `UNCERTAIN`, both tests still fail without it | 18 |
+| sqlparse 0.5.0 / 0.5.1, `test_split.py`, 14 files | one block of the fix; `UNCERTAIN` | 19 |
+| the same with `test_tokenize.py` | both causes; `UNCERTAIN` | 44 |
+| the same, `test_format.py` | three changes in three files; `UNCERTAIN`, not checked one by one | 44 |
+| boltons 24.0.0 / 24.1.0, 3 test files, 16 files | 8 blocks in two files, two of them white space; `UNCERTAIN`, the runs were used up | 78 |
 | inflection 0.4.0 -> 0.5.1, a bug put back, 9 files | the right file, all 426 lines of it, because the file was renamed; `UNCERTAIN` | 15 |
 | cachetools 5.0.0 / 5.3.3, 16 files, 18 failing tests | one block of `__init__.py`, which removes `cache`, `cache_key`, `cache_lock` and `cache_clear` from `cachedmethod`: 4 of the 18 failures and no other; `UNCERTAIN`, the other 14 are not explained | 89 |
 
-So one of five gave a single cause without a doubt. Two versions that differ in many features have many causes, and the answer is then long or covers only a part.
+So 4 of 13 answers came without a doubt, and those four are right; we know of no wrong one among the others, which are incomplete or longer than needed. Two versions that differ in many features have many causes, and the answer is then long or covers only a part.
 
 Tests: `smoke/verdict_demo`, `replay/verdict` (planted causes: one of 12 files, one of 6 blocks, two blocks and two variables that only flip together, a wrong constant beside a renamed function, a clock, a seed, and a
 variable that must not be blamed; edited receipts), `replay/verdict_elsewhere` (two builds) and `unit/gateway_verdict`.
